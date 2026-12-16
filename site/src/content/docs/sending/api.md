@@ -91,7 +91,7 @@ code to read.
 | Code | Reasons |
 |---|---|
 | `unauthenticated` | `missing_token`, `invalid_token` |
-| `permission_denied` | `missing_scope_<scope>`, `sender_not_allowed`, `sender_reserved`, `reply_to_not_allowed`, `on_behalf_of_not_allowed`, `live_token_required`, `zone_not_allowed` |
+| `permission_denied` | `missing_scope_<scope>`, `sender_not_allowed`, `sender_reserved`, `default_from_not_allowed` (the request had no From and the application's default is no longer allowed), `reply_to_not_allowed`, `on_behalf_of_not_allowed`, `live_token_required`, `zone_not_allowed` |
 | `failed_precondition` | `domain_not_ready` |
 | `invalid_argument` | `invalid_idempotency_key`, `invalid_from`, `invalid_from_name`, `invalid_recipient_count`, `invalid_to`, `invalid_reply_to`, `invalid_subject`, `missing_body`, `invalid_body`, `too_many_attachments`, `invalid_attachment`, `attachments_too_large`, `too_many_tags`, `invalid_tag`, `header_not_allowed`, `invalid_header_value`, `bypass_requires_critical`, `invalid_message_id`, `invalid_cursor`, `invalid_limit`, `invalid_address` |
 | `already_exists` | `idempotency_key_reused` |

@@ -51,9 +51,12 @@ A message is refused when the sender is not allowed (`sender_not_allowed`). Thre
 
 With a default From, a request may leave out `from`: the message goes out from the default address with the default
 display name. A request with an address but no name gets the default name, over the API and over SMTP submission.
-The default address must still pass the sender rules when a message uses it, like any other sender: if no rule allows it
-any more, or another application reserved it, such a request is refused (`sender_not_allowed`, `sender_reserved`). The
-admin UI and API check it when it is set (`default_from_not_allowed`), so set the sender rules first. The policies that
+The default address must still pass the sender rules every time a message uses it, like any other sender: if no rule
+allows it any more, or another application reserved it since, a request that relies on it is refused with
+`default_from_not_allowed` (a request with its own From is not affected). The admin UI and API check it when it is set
+(`default_from_not_allowed` too), so set the sender rules first, and they flag an application whose default is no longer
+allowed (`default_from_issue` in the admin API). Over SMTP the default address never applies: a submitted message always
+has its own `From`. The policies that
 apply are those of the token's application, also when it sends `on_behalf_of` another one.
 
 ## Reply-To policy

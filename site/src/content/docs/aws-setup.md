@@ -44,7 +44,8 @@ ways.
 With `OPENOUTBOX_SENDER=ses` the leader then checks the domain like any manual domain (see mixed mode below). It only
 reads an identity you created, never changes it, and follows its settings: the `MX` and SPF records it looks for are
 those of your MAIL FROM domain, whatever its name, and none when you set no custom MAIL FROM. While SES and public DNS
-agree the domain stays `ready`; when they stop agreeing it becomes `broken`.
+agree the domain stays `ready`; when they stop agreeing it becomes `broken`. The MAIL FROM records are not part of that:
+see [MAIL FROM domain](#mail-from-domain).
 
 With the AWS CLI, steps 1 and 2 are:
 
@@ -65,10 +66,12 @@ domain (every minute while it is being set up, every 6 hours once it is ready) a
    `send.<DOMAIN>`, or to the domain's [MAIL FROM setting](#mail-from-domain);
 3. creates the missing DNS records: the three DKIM `CNAME` records, the MAIL FROM domain's `MX` and SPF `TXT` records, and
    `_dmarc.<DOMAIN>` (`v=DMARC1; p=none;`) only at the zone apex and only when no DMARC record exists;
-4. marks the domain `ready` once SES reports it verified, with DKIM and MAIL FROM successful.
+4. marks the domain `ready` once SES reports it verified, with DKIM successful. The MAIL FROM domain's state is shown
+   but never holds the domain back (see [MAIL FROM domain](#mail-from-domain)).
 
-It never overwrites a DNS record with different content. A conflicting record marks the domain `broken` (detail
-`dns_conflict:<name>`) for you to fix. A `ready` domain that stops passing the SES checks also becomes `broken`, and
+It never overwrites a DNS record with different content. A conflicting DKIM record marks the domain `broken` (detail
+`dns_conflict:<name>`) for you to fix. At the MAIL FROM name it writes nothing while another `MX` or another SPF record
+is there (see [A name already in use](#a-name-already-in-use)). A `ready` domain that stops passing the SES checks also becomes `broken`, and
 sending from it stops.
 
 Register a domain with `openoutbox admin domain-set -domain <DOMAIN> -status pending`, or let an application register
@@ -87,11 +90,13 @@ no other switch. A manual domain is set up like an automatic one, except for the
    settings (its MAIL FROM domain, or no `MX` and SPF records when it has no custom MAIL FROM). The one exception is an
    admin changing the domain's MAIL FROM setting;
 2. you publish the records it lists (for an identity it created, the same records option B writes on Cloudflare);
-3. the leader looks the records up in public DNS on its usual schedule and marks the domain `ready` once they resolve
-   and SES reports the identity verified, with DKIM and MAIL FROM successful. Until then the domain stays `pending`, with
-   the first missing record in its detail (for example `dns_missing:send.<DOMAIN>`).
+3. the leader looks the records up in public DNS on its usual schedule and marks the domain `ready` once the DKIM
+   records resolve and SES reports the identity verified, with DKIM successful. Until then the domain stays `pending`,
+   with the first missing DKIM record in its detail (for example `dns_missing:<token>._domainkey.<DOMAIN>`). The MAIL
+   FROM records are listed too, but they never hold the domain back.
 
-The records, with their real values and what public DNS has for each (`ok`, `missing` or `differs`):
+The records, with their real values and what public DNS has for each (`ok`, `missing`, `differs`, or `in_use` when the
+MAIL FROM name has another `MX` or SPF record):
 
 ```sh
 openoutbox admin domain-dns -domain <DOMAIN>
@@ -99,9 +104,9 @@ openoutbox admin domain-dns -domain <DOMAIN>
 
 | Name | Type | Value |
 |---|---|---|
-| `<token>._domainkey.<DOMAIN>` (three) | CNAME | `<token>.dkim.amazonses.com` |
-| `send.<DOMAIN>` (or the existing identity's MAIL FROM domain) | MX | `10 feedback-smtp.<REGION>.amazonses.com` |
-| `send.<DOMAIN>` (or the existing identity's MAIL FROM domain) | TXT | `v=spf1 include:amazonses.com ~all` |
+| `<token>._domainkey.<DOMAIN>` (three) | CNAME | `<token>.dkim.amazonses.com`; required for `ready` |
+| `send.<DOMAIN>` (or the existing identity's MAIL FROM domain) | MX | `10 feedback-smtp.<REGION>.amazonses.com`; for the custom MAIL FROM |
+| `send.<DOMAIN>` (or the existing identity's MAIL FROM domain) | TXT | `v=spf1 include:amazonses.com ~all`; for the custom MAIL FROM. One SPF record that already includes `amazonses.com` will do |
 | `_dmarc.<DOMAIN>` | TXT | `v=DMARC1; p=none;`, listed only when neither the domain nor a parent domain has a DMARC record; recommended, not required |
 
 The DKIM tokens come from SES, so the CNAME records appear after the domain's first check. The admin API has the same
@@ -146,10 +151,44 @@ checked at once:
 - auto (Cloudflare): the new `MX` and SPF records are written;
 - manual: the record list asks for the new records. Publish them before you change the setting.
 
-SES checks the new MAIL FROM domain again. Until it succeeds, a ready domain becomes `broken`
-(`mail_from_pending`) and its mail waits in the queue, so change it at a quiet time. Records of the previous MAIL FROM
-domain are never removed. If the domain has no SES identity yet, the identity is created with the setting at the next
-check.
+Records of the previous MAIL FROM domain are never removed. If the domain has no SES identity yet, the identity is
+created with the setting at the next check.
+
+#### While SES checks it
+
+SES checks a new MAIL FROM domain (a changed one, or the first one of a new domain) for its `MX` record. Until it
+succeeds, and also when it fails, SES sends with its own MAIL FROM domain (`amazonses.com`): that is what "use default
+MAIL FROM domain" on MX failure means. So the MAIL FROM state never holds a domain back. A `ready` domain stays `ready`
+and keeps sending; only the bounce domain of its messages is SES's for a while. The domain's page shows the state as a
+badge:
+
+| State | Meaning |
+|---|---|
+| `pending` | SES is checking the `MX` record. Mail uses SES's default bounce domain meanwhile. |
+| `retrying` | SES had a temporary failure and checks again. |
+| `verified` | SES uses the custom MAIL FROM domain. |
+| `failed` | SES stopped checking (it gives up after 72 hours). Mail keeps using SES's default bounce domain. |
+
+After `failed`, fix the record (one `MX` record, SES's, and one SPF record), then use **Retry MAIL FROM setup** on the
+domain's page, or `POST /admin/api/domains/<DOMAIN>/mail-from/retry`. It sets the identity's MAIL FROM domain once more,
+so SES checks it again for 72 hours. It is in the audit log (`domain.mail_from_retry`, or
+`domain.mail_from_retry_failed` when SES refuses it). It is refused unless the state is `failed`
+(`mail_from_not_failed`).
+
+#### A name already in use
+
+A MAIL FROM domain needs exactly one `MX` record, SES's, and must not receive mail; a second `MX` record makes SES's
+check fail, and SES's `MX` next to your own would break your inbound mail. It also may have only one SPF record: two are
+a permanent SPF error. So when the name already has another `MX` record, or an SPF record that does not include
+`amazonses.com` (or several SPF records):
+
+- an admin's change to that name is refused before SES is touched, with `mail_from_name_in_use` and the records found
+  (from the Cloudflare zone of an automatic domain, from public DNS otherwise);
+- on Cloudflare, OpenOutbox writes no record at that name;
+- the domain's page names the records found, in both modes, and the record list marks them `in_use`.
+
+The domain is not held back by this either: SES sends with its own MAIL FROM domain until the name is fixed. Pick
+another label, or remove those records. One SPF record that already includes `amazonses.com` is used as it is.
 
 When you upgrade, every domain keeps `send`, except a manual domain whose existing identity already uses another
 single label (its setting becomes that label) or no custom MAIL FROM (its setting becomes off), so the setting says what

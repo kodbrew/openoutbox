@@ -59,8 +59,8 @@ Read the release notes before you upgrade: a migration may need to run before th
 
 ### Upgrading to the release with the Reply-To policy
 
-Migrations `00016` to `00018` add the MAIL FROM label, the default From and the Reply-To policy. Nothing changes for
-existing applications and domains until you change these settings:
+Migrations `00016` to `00020` add the MAIL FROM label, the default From, the Reply-To policy, and the MAIL FROM state
+and conflicts of each domain. Nothing changes for existing applications until you change these settings:
 
 - **Reply-To.** Every existing application is on the Reply-To mode `any`, so its requests are accepted as before. The
   admin UI marks these applications (`Reply-To: any`) and recommends a stricter mode; `sender_domains` suits most. New
@@ -68,7 +68,17 @@ existing applications and domains until you change these settings:
   `reply_to_not_allowed`. See [Reply-To policy](/openoutbox/concepts/applications/#reply-to-policy).
 - **MAIL FROM.** Every domain keeps `send.<DOMAIN>`. A manual domain whose existing SES identity uses another single
   label, or no custom MAIL FROM, gets that as its setting. Nothing is sent to SES by the upgrade.
-- **Default From.** No application has one until you set it.
+- **MAIL FROM no longer holds a domain back.** A domain is `ready` once SES verified it and DKIM succeeded; a MAIL FROM
+  that is pending, failing or failed no longer makes it `pending` or `broken` (SES sends with its own MAIL FROM domain
+  meanwhile), and a manual domain no longer waits for its MAIL FROM records. So at the first check after the upgrade a
+  domain that was held back only by its MAIL FROM (detail `mail_from_pending`, or a missing MAIL FROM record) becomes
+  `ready` and sends again. Its MAIL FROM state shows as a badge; a `failed` one has a retry. See
+  [MAIL FROM domain](/openoutbox/aws-setup/#while-ses-checks-it).
+- **MAIL FROM names in use.** On Cloudflare, OpenOutbox no longer adds its SPF record at a MAIL FROM name that already
+  has another SPF record, or anything at a name with another `MX` record; the domain's page names those records. A
+  Cloudflare conflict there used to make the domain `broken` (`dns_conflict:<name>`); now only DKIM conflicts do.
+- **Default From.** No application has one until you set it. A request that relies on a default the sender rules no
+  longer allow is refused with `default_from_not_allowed`.
 - **Sender rules.** A rule may now be `prefix*@domain`. A stored rule with a `*` at the end of its local part, which
   earlier releases read as an exact address, is read as a prefix rule.
 - **Admin API.** Reserving an address that another application reserved is refused (`reserved_by_other`) instead of
