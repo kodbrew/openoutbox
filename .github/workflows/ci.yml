@@ -126,6 +126,9 @@ jobs:
       - run: npm run build
       - name: Declarations compile on TypeScript 5 and 6
         run: ../../scripts/check-sdk-types.sh 5.9.3 6.0.3
+      - name: Stub package for the old npm name packs
+        working-directory: sdk/npm-stub
+        run: npm pack --dry-run
 
   web:
     name: Admin UI (typecheck, test, build)
