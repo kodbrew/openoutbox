@@ -1,0 +1,28 @@
+# gitleaks configuration: default rules plus the service's token secrets. A token id (oobk_live_..., oobk_test_..., and
+# kbmk_... from earlier releases) is not a secret and is not matched. A real secret is "oobs_live_" / "oobs_test_" (or
+# "kbms_live_" / "kbms_test_" from earlier releases) plus 43 base64url characters; the rules match from 16 characters on
+# so a truncated copy is caught too.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "openoutbox-live-secret"
+description = "Live application token secret (oobs_live_..., or kbms_live_... from earlier releases): sends mail. Critical."
+regex = '''(?:oobs|kbms)_live_[A-Za-z0-9_-]{16,}'''
+keywords = ["oobs_live_", "kbms_live_"]
+tags = ["openoutbox", "critical"]
+
+[[rules]]
+id = "openoutbox-test-secret"
+description = "Test application token secret (oobs_test_..., or kbms_test_... from earlier releases)."
+regex = '''(?:oobs|kbms)_test_[A-Za-z0-9_-]{16,}'''
+keywords = ["oobs_test_", "kbms_test_"]
+tags = ["openoutbox"]
+
+[allowlist]
+description = "Fabricated test values only: the all-A secret of the API tests, the test pepper, and the idempotency key of the API doc example. None is a real credential."
+regexes = [
+  '''^(?:oobs|kbms)_live_A{43}$''',
+  '''^test-pepper-test-pepper-test-pep$''',
+  '''^order-1042-receipt$''',
+]

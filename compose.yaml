@@ -1,0 +1,147 @@
+# OpenOutbox with PostgreSQL, for local use or a single self-hosted machine.
+#
+# Out of the box it runs with OPENOUTBOX_SENDER=log: mail is accepted, queued and logged, but never sent, and no AWS
+# account is needed. See "Sending through Amazon SES" below to send for real (https://kodbrew.github.io/openoutbox/aws-setup/).
+#
+# 1. Create the secret files once (they stay on this machine; config/ is git-ignored):
+#
+#      mkdir -p config
+#      openssl rand -base64 24 | tr -d '/+=' > config/postgres_password
+#      printf 'postgres://openoutbox:%s@postgres:5432/openoutbox?sslmode=disable\n' "$(cat config/postgres_password)" > config/database_url
+#      openssl rand -base64 48 > config/token_pepper    # 32+ bytes; never change it later (it invalidates every token)
+#      chmod 644 config/*                               # the container runs as uid 65532 and must read them
+#      chmod 700 config                                 # other host users cannot reach them; containers still can
+#                                                       # (Docker mounts each file, so only the file mode counts inside)
+#
+# 2. Start (the migrate service applies the schema, then openoutbox starts):
+#
+#      docker compose up -d
+#      curl -i http://127.0.0.1:8080/healthz             # 204 No Content
+#
+# 3. Create an application and a test token (OPENOUTBOX_ENV=development lets token-create print the secret):
+#
+#      docker compose run --rm openoutbox admin app-create -app shop -name Shop -max-priority 1 -default-priority 2
+#      docker compose run --rm openoutbox admin rule-add -app shop -value 'no-reply@example.com'
+#      docker compose run --rm openoutbox admin domain-set -domain example.com -status ready
+#      docker compose run --rm -e OPENOUTBOX_ENV=development openoutbox admin token-create -app shop -mode test
+#
+# Every OPENOUTBOX_* variable also has a _FILE form that reads the value from a file. The README lists all variables.
+
+x-openoutbox: &openoutbox
+  image: openoutbox:dev
+  build:
+    context: .
+    args:
+      VERSION: dev
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  secrets:
+    - source: database_url
+      target: /run/openoutbox/database_url
+    - source: token_pepper
+      target: /run/openoutbox/token_pepper
+    # - source: aws_credentials
+    #   target: /run/openoutbox/aws_credentials
+    # - source: cloudflare_token
+    #   target: /run/openoutbox/cloudflare_token
+  environment: &openoutbox-env
+    OPENOUTBOX_DATABASE_URL_FILE: /run/openoutbox/database_url
+    OPENOUTBOX_TOKEN_PEPPER_FILE: /run/openoutbox/token_pepper
+    OPENOUTBOX_ENV: production
+    LOG_LEVEL: info
+    # Delete old data on the 7-day / 30-day / 13-month windows. Without it the binary only counts (dry-run).
+    OPENOUTBOX_RETENTION: "on"
+
+    # ---- Sending through Amazon SES ----
+    # Needs a verified sender domain, SES production access, and an IAM user with the policy in
+    # docs/guides/aws-ses-policy.json. Uncomment the aws_credentials secret above and the top-level one below, and
+    # put an INI file in config/aws_credentials:
+    #   [default]
+    #   aws_access_key_id = <ACCESS_KEY_ID>
+    #   aws_secret_access_key = <SECRET_ACCESS_KEY>
+    OPENOUTBOX_SENDER: log                          # ses to send
+    # OPENOUTBOX_SES_REGION: <REGION>               # default eu-central-1
+    # AWS_SHARED_CREDENTIALS_FILE: /run/openoutbox/aws_credentials
+    # AWS_EC2_METADATA_DISABLED: "true"             # not on EC2: skip the instance metadata lookup
+
+    # Bounce, complaint and delivery events: SES configuration set -> SNS topic -> SQS queue. Without these two
+    # variables no events are read, so bounces are not suppressed and reputations are not kept.
+    # OPENOUTBOX_SES_CONFIG_SET: <CONFIG_SET_NAME>
+    # OPENOUTBOX_SQS_QUEUE_URL: https://sqs.<REGION>.amazonaws.com/<ACCOUNT_ID>/<QUEUE_NAME>
+
+    # Your SES account's sending rate (recipients per second) and 24-hour quota. The quota is read from SES every
+    # 15 minutes; the value here is only used until then.
+    # OPENOUTBOX_MAX_RATE: "12"
+    # OPENOUTBOX_ACCOUNT_DAILY: "50000"
+
+    # Optional: sender domains set up automatically (SES identity + DNS records on Cloudflare). Uncomment the
+    # cloudflare_token secret above and below.
+    # OPENOUTBOX_CLOUDFLARE_TOKEN_FILE: /run/openoutbox/cloudflare_token
+
+    # Test tokens really send only to the SES mailbox simulator and these addresses.
+    # OPENOUTBOX_TEST_ALLOW: you@example.com
+
+services:
+  postgres:
+    image: postgres:18-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d
+    environment:
+      POSTGRES_USER: openoutbox
+      POSTGRES_DB: openoutbox
+      POSTGRES_PASSWORD_FILE: /run/openoutbox/postgres_password
+    secrets:
+      - source: postgres_password
+        target: /run/openoutbox/postgres_password
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "openoutbox", "-d", "openoutbox"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # Applies the database migrations and exits. Runs on every `docker compose up`; it is a no-op when the schema is
+  # current.
+  migrate:
+    <<: *openoutbox
+    command: ["migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  openoutbox:
+    <<: *openoutbox
+    command: ["serve"]
+    environment:
+      <<: *openoutbox-env
+      OPENOUTBOX_LISTEN: ":8080"
+      # SMTP submission and relay (STARTTLS required). Needs a certificate: OPENOUTBOX_SMTP_ACME=1 with a Cloudflare
+      # token, or OPENOUTBOX_SMTP_CERT_PATH / OPENOUTBOX_SMTP_KEY_PATH. Also publish port 587 below.
+      # OPENOUTBOX_SMTP_LISTEN: ":587"
+      # OPENOUTBOX_SMTP_DOMAIN: smtp.example.com
+      # OTLP/HTTP endpoint for traces and metrics; nothing is exported without it.
+      # OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    ports:
+      - "127.0.0.1:8080:8080"
+      # - "587:587"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+secrets:
+  postgres_password:
+    file: ./config/postgres_password
+  database_url:
+    file: ./config/database_url
+  token_pepper:
+    file: ./config/token_pepper
+  # aws_credentials:
+  #   file: ./config/aws_credentials
+  # cloudflare_token:
+  #   file: ./config/cloudflare_token
+
+volumes:
+  pgdata:

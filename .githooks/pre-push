@@ -1,0 +1,11 @@
+#!/bin/sh
+# No direct pushes to master. Every change lands through a task/<n> branch and a pull
+# request merged only after CI is green. Enabled with `make hooks`.
+while read -r local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/master|refs/heads/main)
+      echo "pre-push: direct push to ${remote_ref#refs/heads/} is blocked. Push a task/<n> branch and open a PR." >&2
+      exit 1 ;;
+  esac
+done
+exit 0

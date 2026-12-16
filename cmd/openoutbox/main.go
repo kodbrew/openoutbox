@@ -1,0 +1,592 @@
+// Command openoutbox is the OpenOutbox service and its operator commands.
+//
+//	openoutbox serve                 API (gRPC / Connect) + sender; two or more replicas, one leader sends
+//	openoutbox migrate               apply database migrations
+//	openoutbox healthcheck           exit 0 when the local API answers (container health check)
+//	openoutbox admin <command> ...   applications, sender rules, tokens and operator actions
+//
+// Configuration is read from the environment (OPENOUTBOX_*, see package env); every variable also has a _FILE form
+// (Docker secret path).
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"os"
+	"os/signal"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"filippo.io/age"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/sesv2"
+	"github.com/aws/aws-sdk-go-v2/service/sqs"
+	"github.com/emersion/go-smtp"
+	"golang.org/x/crypto/acme"
+
+	"github.com/kodbrew/openoutbox/internal/api"
+	"github.com/kodbrew/openoutbox/internal/certs"
+	"github.com/kodbrew/openoutbox/internal/cloudflare"
+	"github.com/kodbrew/openoutbox/internal/db"
+	"github.com/kodbrew/openoutbox/internal/dispatch"
+	"github.com/kodbrew/openoutbox/internal/domains"
+	"github.com/kodbrew/openoutbox/internal/dsn"
+	"github.com/kodbrew/openoutbox/internal/env"
+	"github.com/kodbrew/openoutbox/internal/feedback"
+	"github.com/kodbrew/openoutbox/internal/limiter"
+	"github.com/kodbrew/openoutbox/internal/obs"
+	"github.com/kodbrew/openoutbox/internal/retention"
+	"github.com/kodbrew/openoutbox/internal/sched"
+	"github.com/kodbrew/openoutbox/internal/secretbox"
+	"github.com/kodbrew/openoutbox/internal/sendctl"
+	"github.com/kodbrew/openoutbox/internal/ses"
+	"github.com/kodbrew/openoutbox/internal/smtpsrv"
+	"github.com/kodbrew/openoutbox/internal/store"
+	"github.com/kodbrew/openoutbox/internal/token"
+	"github.com/kodbrew/openoutbox/internal/vaultcopy"
+)
+
+var version = "dev" // set with -ldflags "-X main.version=<sha>"
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	// Operator commands log with the plain JSON logger; serve initialises full telemetry (spans, metrics) itself.
+	log := obs.NewLogger(os.Stdout, obs.ParseLevel(os.Getenv("LOG_LEVEL")))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var err error
+	switch os.Args[1] {
+	case "serve":
+		err = serve(ctx)
+	case "migrate":
+		err = migrate(ctx)
+	case "admin":
+		err = admin(ctx, os.Args[2:], os.Stdout)
+	case "healthcheck":
+		err = healthcheck()
+	default:
+		usage()
+		os.Exit(2)
+	}
+	if err != nil {
+		log.Error("openoutbox failed", obs.Err(err), slog.String("event", "process.error"))
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | admin <noop|app-create|rule-add|reserve|domain-set|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
+}
+
+// devMode: OPENOUTBOX_ENV=development (KB_ENV=development is accepted for compatibility).
+func devMode() bool { return env.Get("ENV") == "development" || os.Getenv("KB_ENV") == "development" }
+
+// limiterConfig is the sending rate state machine's configuration, the same in the leader's limiter and in every
+// replica's view of the shared state (send_control).
+func limiterConfig() limiter.Config {
+	return limiter.Config{MaxRate: env.Float("MAX_RATE", 12), WarmupStart: 1, WarmupStep: 30 * time.Second,
+		CooldownBase: 60 * time.Second, CooldownMax: 15 * time.Minute}
+}
+
+// sharedControl is the send_control reader / writer. Shares: the account's 24-hour quota (read from SES by the leader;
+// OPENOUTBOX_ACCOUNT_DAILY until then) less a 3% margin, of which the relay gets OPENOUTBOX_RELAY_DAILY and the queue
+// the rest.
+func sharedControl(st *store.Store, log *slog.Logger) *sendctl.Shared {
+	return &sendctl.Shared{Store: st, Limits: limiterConfig(), Log: log, Shares: sendctl.Shares{
+		Margin: 0.03, RelayDaily: env.Int("RELAY_DAILY", 5000), FallbackAccount: env.Float("ACCOUNT_DAILY", 50000)}}
+}
+
+func openStore(ctx context.Context, extra ...db.Option) (*store.Store, func(), error) {
+	url, err := env.String("DATABASE_URL", "")
+	if err != nil || url == "" {
+		return nil, nil, errors.Join(errors.New("OPENOUTBOX_DATABASE_URL (or _FILE) is required"), err)
+	}
+	pepper, err := env.String("TOKEN_PEPPER", "")
+	if err != nil || len(pepper) < 32 {
+		return nil, nil, errors.Join(errors.New("OPENOUTBOX_TOKEN_PEPPER (or _FILE) of 32+ characters is required"), err)
+	}
+	opts := extra
+	if env.Get("DB_POOLER") == "1" {
+		opts = append(opts, db.WithPooler())
+	}
+	pool, err := db.Open(ctx, url, opts...)
+	if err != nil {
+		return nil, nil, err
+	}
+	return store.New(pool, []byte(pepper)), pool.Close, nil
+}
+
+func migrate(ctx context.Context) error {
+	url, err := env.String("DATABASE_URL", "")
+	if err != nil || url == "" {
+		return errors.Join(errors.New("OPENOUTBOX_DATABASE_URL (or _FILE) is required"), err)
+	}
+	pool, err := db.Open(ctx, url) // direct connection, not through the pooler
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	return db.MigrateUp(ctx, pool)
+}
+
+// logSender is the sender for development and the test environment: it logs and never calls SES.
+type logSender struct{ log *slog.Logger }
+
+func (l logSender) Send(_ context.Context, m ses.Raw) (string, error) {
+	l.log.Info("message not sent (OPENOUTBOX_SENDER=log)", slog.Int("rcpt_count", len(m.To)), slog.Int("bytes", len(m.Data)), slog.String("event", "message.dry_run"))
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "dry-" + hex.EncodeToString(b), nil
+}
+
+func serve(ctx context.Context) error {
+	tel, err := obs.Init(ctx, version)
+	if err != nil {
+		return fmt.Errorf("telemetry: %w", err)
+	}
+	defer func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = tel.Shutdown(sctx) // flush spans and metrics
+	}()
+	log := tel.Logger()
+	metricsPrefix, err := obs.MetricsPrefix(env.Get("METRICS_PREFIX"))
+	if err != nil {
+		return fmt.Errorf("%s: %w", env.Name("METRICS_PREFIX"), err)
+	}
+	metrics := obs.NewMetrics(tel.MeterProvider(), metricsPrefix)
+
+	st, closeDB, err := openStore(ctx, db.WithTracer(obs.DBTracer()))
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+
+	var sender ses.Sender
+	var feedbackSQS feedback.SQS
+	var sesDomains domains.SES
+	var sesAccount sendctl.AccountAPI
+	switch mode := env.Get("SENDER"); mode {
+	case "ses":
+		region, _ := env.String("SES_REGION", "eu-central-1")
+		// Credentials: the standard chain (AWS_SHARED_CREDENTIALS_FILE pointing at a Docker secret in production).
+		// obs.Transport: client spans and out_count / out_ms; the base transport honours HTTPS_PROXY (an egress proxy).
+		// Timeout is only a backstop: every call has its own deadline (the sender 30 s, the relay smtpsrv.RelaySendTimeout).
+		httpClient := &http.Client{Transport: obs.Transport(http.DefaultTransport), Timeout: smtpsrv.RelaySendTimeout + 30*time.Second}
+		awsCfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(region), config.WithHTTPClient(httpClient))
+		if err != nil {
+			return fmt.Errorf("aws config: %w", err)
+		}
+		sesClient := sesv2.NewFromConfig(awsCfg)
+		sender = ses.Client{API: sesClient}
+		sesDomains = sesClient
+		sesAccount = sesClient
+		feedbackSQS = sqs.NewFromConfig(awsCfg)
+	case "log", "":
+		sender = logSender{log: log}
+	default:
+		return fmt.Errorf("OPENOUTBOX_SENDER must be ses or log, not %q", mode)
+	}
+
+	host, _ := os.Hostname()
+	rb := make([]byte, 4)
+	_, _ = rand.Read(rb)
+	holder := host + "-" + hex.EncodeToString(rb)
+
+	limCfg := limiterConfig()
+	limCfg.OnChange = func(from, to limiter.State, at time.Time) {
+		log.Warn("sending state changed", slog.String("from", string(from)), slog.String("to_state", string(to)), slog.String("event", "sender.state"))
+		metrics.State(context.Background(), string(to))
+	}
+	lim := limiter.New(limCfg, time.Now())
+	ctl := sharedControl(st, log)
+	metrics.State(ctx, string(limiter.Normal))
+	// One SES configuration set (OPENOUTBOX_SES_CONFIG_SET) routes delivery events to SNS → SQS; the application is
+	// told apart by its message tag (ses.TagApp). Empty: no configuration set, no events.
+	configSet, _ := env.String("SES_CONFIG_SET", "")
+	d := dispatch.New(dispatch.Config{Holder: holder, Metrics: metrics, Control: ctl,
+		ConfigSetFor: func(string) string { return configSet }},
+		st, lim, sched.New(sched.Config{Starve: 10 * time.Minute, StarveEvery: time.Second}), sender, log)
+
+	if sesAccount != nil { // the leader reads the account's 24-hour quota (the shares' base) every 15 minutes
+		obs.Go(ctx, "account-quota", func(ctx context.Context) { ctl.RunAccountRefresh(ctx, sesAccount, d.Leader, 15*time.Minute) })
+	}
+
+	mux := http.NewServeMux()
+	// The SMTP relay (a mail server's outgoing human mail) sends during the transaction, outside the sender's queue: its
+	// rate is held by the relay application's limits and the mail server's own throttle; SES throttling answers 451 and
+	// the mail server retries.
+	apiSrv := &api.Server{Store: st, Log: log, TestAllow: api.TestAllow(strings.Split(env.Get("TEST_ALLOW"), ",")...), Metrics: metrics, Sender: sender,
+		ConfigSetFor: func(string) string { return configSet }, RelayRate: env.Float("RELAY_RATE", 2), Control: ctl}
+	api.Mount(mux, apiSrv) // openoutbox.v1 and the legacy kodbrew.mail.v1 service names
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	addr, _ := env.String("LISTEN", ":8080")
+	// Telemetry outermost, the mux directly inside it (route templates); continues an incoming traceparent.
+	srv := &http.Server{Addr: addr, Handler: obs.Middleware(mux, obs.MiddlewareOptions{}), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10}
+	srv.Protocols = new(http.Protocols)
+	srv.Protocols.SetHTTP1(true)
+	srv.Protocols.SetUnencryptedHTTP2(true) // gRPC inside the internal overlay network (h2c)
+
+	errc := make(chan error, 2)
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- err
+		}
+	}()
+	// SMTP submission: enabled when OPENOUTBOX_SMTP_LISTEN is set. Certificate: OPENOUTBOX_SMTP_ACME=1 obtains it from Let's
+	// Encrypt (DNS-01 on Cloudflare; the leader renews, every replica serves it from Postgres), otherwise a file pair.
+	var smtpSrv *smtp.Server
+	var acmeMgr *certs.Manager
+	if smtpAddr, _ := env.String("SMTP_LISTEN", ""); smtpAddr != "" {
+		domain, _ := env.String("SMTP_DOMAIN", "")
+		if domain == "" {
+			return errors.New("OPENOUTBOX_SMTP_DOMAIN (the submission host name in the greeting and the certificate) is required with OPENOUTBOX_SMTP_LISTEN")
+		}
+		// OPENOUTBOX_SMTP_ALT_NAMES: further host names (comma separated) on the ACME certificate, so one endpoint answers
+		// under an old and a new name. A file certificate covers whatever names it was issued for.
+		var altNames []string
+		for _, n := range strings.Split(env.Get("SMTP_ALT_NAMES"), ",") {
+			if n = strings.TrimSpace(n); n != "" {
+				altNames = append(altNames, n)
+			}
+		}
+		var getCert func(*tls.ClientHelloInfo) (*tls.Certificate, error)
+		if env.Get("SMTP_ACME") == "1" {
+			pepper, _ := env.String("TOKEN_PEPPER", "")
+			box, err := secretbox.New([]byte(pepper), "acme")
+			if err != nil {
+				return err
+			}
+			cfToken, err := env.String("CLOUDFLARE_TOKEN", "")
+			if err != nil || cfToken == "" {
+				return errors.Join(errors.New("OPENOUTBOX_CLOUDFLARE_TOKEN (or _FILE) is required with OPENOUTBOX_SMTP_ACME=1"), err)
+			}
+			outbound := &http.Client{Transport: obs.Transport(http.DefaultTransport), Timeout: 30 * time.Second}
+			directory, _ := env.String("ACME_DIRECTORY", certs.LetsEncrypt)
+			acmeMgr = &certs.Manager{
+				Domain: domain, AltNames: altNames, Store: st, Box: box, Log: log,
+				DNS:    cloudflare.ACMEDNS{Client: &cloudflare.Client{Token: cfToken, HTTP: outbound, Log: log}},
+				Client: &acme.Client{DirectoryURL: directory, HTTPClient: outbound},
+			}
+			getCert = (&certs.Source{Domain: domain, Store: st, Box: box}).GetCertificate
+		} else {
+			certFile, _ := env.String("SMTP_CERT_PATH", "")
+			keyFile, _ := env.String("SMTP_KEY_PATH", "")
+			files, err := smtpsrv.NewCertReloader(certFile, keyFile)
+			if err != nil {
+				return fmt.Errorf("smtp: %w", err)
+			}
+			getCert = files.GetCertificate
+		}
+		smtpSrv = smtpsrv.NewServer(smtpAddr, domain, &smtpsrv.Backend{
+			Auth: func(ctx context.Context, id, secret string) (store.Principal, error) {
+				return st.Authenticate(ctx, secret, id)
+			},
+			Submit: apiSrv.Submit, Log: log, Metrics: metrics,
+			RelaySender: apiSrv.RelaySender, RelayBlocked: apiSrv.RelayRecipientBlocked, Relay: apiSrv.Relay,
+		}, getCert)
+		go func() {
+			if err := smtpSrv.ListenAndServe(); err != nil && !errors.Is(err, smtp.ErrServerClosed) {
+				errc <- fmt.Errorf("smtp: %w", err)
+			}
+		}()
+		log.Info("smtp submission listening", slog.String("listen", smtpAddr), slog.String("domain", domain),
+			slog.String("alt_names", strings.Join(altNames, ",")), slog.Bool("acme", acmeMgr != nil), slog.String("event", "smtp.start"))
+	}
+	// Sender domains: with SES and a Cloudflare token, the leader sets up registered domains and checks them again.
+	if cfToken, _ := env.String("CLOUDFLARE_TOKEN", ""); cfToken != "" && sesDomains != nil {
+		region, _ := env.String("SES_REGION", "eu-central-1")
+		prov := &domains.Provisioner{SES: sesDomains, Store: st, Log: log, Region: region,
+			DNS: &cloudflare.Client{Token: cfToken, Log: log, HTTP: &http.Client{Transport: obs.Transport(http.DefaultTransport), Timeout: 30 * time.Second}}}
+		obs.Go(ctx, "domains", func(ctx context.Context) {
+			t := time.NewTicker(30 * time.Second)
+			defer t.Stop()
+			for {
+				if d.Leader() {
+					if err := prov.RunDue(ctx); err != nil && ctx.Err() == nil {
+						log.WarnContext(ctx, "domain checks failed", obs.Err(err), slog.String("event", "domain.run_error"))
+					}
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		})
+		log.Info("sender domain automation started", slog.String("event", "domain.start"))
+	}
+	// SES delivery events: the leader long-polls the SQS queue and keeps the application reputations.
+	if queueURL, _ := env.String("SQS_QUEUE_URL", ""); queueURL != "" && feedbackSQS != nil {
+		fb := &feedback.Consumer{SQS: feedbackSQS, QueueURL: queueURL, Store: st, Log: log, Metrics: metrics}
+		// OPENOUTBOX_DSN_DOMAINS: sender domains whose relay bounces get a DSN from the service (those without SES email
+		// feedback forwarding). Comma-separated; empty = none.
+		if v, _ := env.String("DSN_DOMAINS", ""); v != "" {
+			doms := map[string]bool{}
+			for _, d := range strings.Split(v, ",") {
+				if d = strings.ToLower(strings.TrimSpace(d)); d != "" {
+					doms[d] = true
+				}
+			}
+			smtpDomain, _ := env.String("SMTP_DOMAIN", "")
+			fb.DSN = &dsn.Notifier{Sender: sender, Domains: doms, Log: log, ReportingMTA: smtpDomain}
+			log.Info("relay delivery status notifications on", slog.String("event", "relay.dsn_start"),
+				slog.String("domains", strings.Join(slices.Sorted(maps.Keys(doms)), ",")))
+		}
+		obs.Go(ctx, "feedback", func(ctx context.Context) { fb.Run(ctx, d.Leader) })
+		log.Info("ses feedback consumer started", slog.String("event", "feedback.start"))
+	}
+	// Retention: the leader applies the 7-day / 30-day / 13-month windows hourly. OPENOUTBOX_RETENTION:
+	// dry-run (default; counts only), on, off.
+	retMode, err := retention.ParseMode(env.Get("RETENTION"))
+	if err != nil {
+		return err
+	}
+	ret := &retention.Job{Store: st, Log: log, Mode: retMode}
+	obs.Go(ctx, "retention", func(ctx context.Context) { ret.Run(ctx, d.Leader) })
+	log.Info("retention job started", slog.String("event", "retention.start"), slog.String("mode", string(retMode)))
+	if acmeMgr != nil {
+		// The leader checks the certificate at start and every 6 hours; Ensure renews 30 days before expiry.
+		obs.Go(ctx, "acme-renewer", func(ctx context.Context) {
+			t := time.NewTicker(time.Minute)
+			defer t.Stop()
+			var next time.Time
+			for {
+				if d.Leader() && time.Now().After(next) {
+					if err := acmeMgr.Ensure(ctx); err != nil {
+						next = time.Now().Add(15 * time.Minute) // retry sooner after a failure
+					} else {
+						next = time.Now().Add(6 * time.Hour)
+					}
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+				}
+			}
+		})
+	}
+	dctx, cancelD := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer obs.Recover(dctx, "sender") // a panic becomes one process.crashed line, not a multi-line stack
+		_ = d.Run(dctx)
+		close(done)
+	}()
+	log.Info("openoutbox started", slog.String("version", version), slog.String("listen", addr), slog.String("event", "process.start"))
+
+	select {
+	case <-ctx.Done():
+	case err = <-errc:
+	}
+	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(sctx)
+	if smtpSrv != nil {
+		_ = smtpSrv.Shutdown(sctx)
+	}
+	cancelD()
+	<-done
+	log.Info("openoutbox stopped", slog.String("event", "process.stop"))
+	return err
+}
+
+func healthcheck() error {
+	addr, _ := env.String("LISTEN", ":8080")
+	if strings.HasPrefix(addr, ":") {
+		addr = "127.0.0.1" + addr // the IPv4 loopback, not "localhost" (K-43: it may resolve to ::1 first)
+	}
+	c := http.Client{Timeout: 3 * time.Second}
+	res, err := c.Get("http://" + addr + "/healthz")
+	if err != nil {
+		return err
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("healthz: %d", res.StatusCode)
+	}
+	return nil
+}
+
+func admin(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		usage()
+		return errors.New("admin: command required")
+	}
+	st, closeDB, err := openStore(ctx)
+	if err != nil {
+		return err
+	}
+	defer closeDB()
+	fs := flag.NewFlagSet("admin "+args[0], flag.ContinueOnError)
+	appSlug := fs.String("app", "", "application slug")
+	switch args[0] {
+	case "noop":
+		// A deployment can run this as a one-off job on every deploy: it proves the image, the secrets and the database
+		// are reachable, and changes nothing.
+		if err := st.Pool().Ping(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "admin noop: database reachable")
+		return nil
+	case "app-create":
+		name := fs.String("name", "", "display name")
+		maxP := fs.Int("max-priority", 2, "highest class allowed: 1 critical, 2 transactional, 3 bulk")
+		defP := fs.Int("default-priority", 0, "class when the request names none (default: max-priority, at least 2)")
+		weight := fs.Int("weight", 1, "fair-queue weight")
+		hourly := fs.Int("hourly-limit", 1000, "messages per hour")
+		daily := fs.Int("daily-limit", 10000, "messages per day")
+		actsFor := fs.String("acts-for", "", "comma-separated applications this one may send on behalf of")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		var af []string
+		if *actsFor != "" {
+			af = strings.Split(*actsFor, ",")
+		}
+		a, err := st.CreateApp(ctx, store.App{Slug: *appSlug, Name: *name, MaxPriority: *maxP, DefaultPriority: *defP,
+			Weight: *weight, HourlyLimit: *hourly, DailyLimit: *daily, ActsFor: af})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "app %s created (%s)\n", a.Slug, a.ID)
+		return nil
+	case "rule-add", "reserve":
+		val := fs.String("value", "", "rule (local@domain or *@domain) or address to reserve")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		a, err := st.AppBySlug(ctx, *appSlug)
+		if err != nil {
+			return err
+		}
+		if args[0] == "rule-add" {
+			err = st.AddSenderRule(ctx, a.ID, *val)
+		} else {
+			err = st.ReserveSender(ctx, a.ID, *val)
+		}
+		if err == nil {
+			fmt.Fprintf(out, "%s %s: %s\n", args[0], a.Slug, *val)
+		}
+		return err
+	case "domain-set":
+		domain := fs.String("domain", "", "domain")
+		status := fs.String("status", "ready", "pending | verifying | ready | broken | external")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		return st.SetDomainStatus(ctx, *domain, *status, "set by admin")
+	case "token-create":
+		mode := fs.String("mode", "test", "live or test")
+		scopes := fs.String("scopes", "send,read", "comma-separated scopes")
+		label := fs.String("label", "", "label shown in the panel")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		a, err := st.AppBySlug(ctx, *appSlug)
+		if err != nil {
+			return err
+		}
+		// The secret never leaves in plaintext (an admin job's stdout usually ends up in a log store): it is sealed to the
+		// operator's age recipients (OPENOUTBOX_VAULT_AGE_RECIPIENTS) and printed as one KBMAIL-SECRET-AGE line. Only a local
+		// development run (OPENOUTBOX_ENV=development) may print it plainly.
+		recipientsText, _ := env.String("VAULT_AGE_RECIPIENTS", "")
+		var rs []age.Recipient
+		if !devMode() {
+			if rs, err = vaultcopy.Recipients(recipientsText); err != nil {
+				return fmt.Errorf("token-create refused: %w", err)
+			}
+		}
+		id, secret, err := st.CreateToken(ctx, a.ID, token.Mode(*mode), strings.Split(*scopes, ","), *label, nil)
+		if err != nil {
+			return err
+		}
+		// The secret's name in the operator's vault. Kept from earlier releases: host wrappers file the sealed copy under it.
+		name := a.Slug + ".kbmail_" + *mode + "_token"
+		fmt.Fprintf(os.Stderr, "token %s created for %s (secret name %s); the secret is not stored\n", id, a.Slug, name)
+		if rs == nil {
+			fmt.Fprintln(out, secret)
+			return nil
+		}
+		line, err := vaultcopy.Line(name, secret, rs)
+		if err != nil {
+			_ = st.RevokeToken(ctx, id) // never leave a token whose secret nobody can recover
+			return err
+		}
+		fmt.Fprintln(out, line)
+		return nil
+	case "zone-allow":
+		zone := fs.String("zone", "", "zone the application may register senders in (DomainService), e.g. acme.example")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if err := st.AllowZone(ctx, *appSlug, *zone); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s may register senders in %s\n", *appSlug, *zone)
+		return nil
+	case "unsuppress":
+		addr := fs.String("address", "", "suppressed address")
+		domain := fs.String("domain", "", "sender domain (e.g. globex.example)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		n, err := st.UnsuppressAny(ctx, *addr, *domain)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "unsuppress %s: %d entries removed\n", *domain, n)
+		return nil
+	case "reputation-reset":
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if err := st.ResetReputation(ctx, *appSlug); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "reputation stop lifted for %s\n", *appSlug)
+		return nil
+	case "pause", "resume":
+		// Stops (or resumes, with a warmup) ALL sending, queue and relay, on every replica within a second. Who and why
+		// are required: they stay on the send_control row and are logged as the audit line (sender.manual_pause|resume).
+		by := fs.String("by", "", "who (operator or agent name)")
+		why := fs.String("reason", "", "why (short text, no personal data)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		ctl := sharedControl(st, obs.NewLogger(os.Stdout, obs.ParseLevel(os.Getenv("LOG_LEVEL"))))
+		op := ctl.Pause
+		if args[0] == "resume" {
+			op = ctl.Resume
+		}
+		c, err := op(ctx, time.Now(), strings.TrimSpace(*by), strings.TrimSpace(*why))
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "sending state: %s\n", c.State)
+		return nil
+	case "token-revoke":
+		id := fs.String("id", "", "token id (oobk_... or kbmk_...)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		return st.RevokeToken(ctx, *id)
+	}
+	usage()
+	return fmt.Errorf("admin: unknown command %q", args[0])
+}

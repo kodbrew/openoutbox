@@ -1,0 +1,32 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SendFromOwnIdentities",
+      "Effect": "Allow",
+      "Action": ["ses:SendEmail", "ses:SendRawEmail"],
+      "Resource": [
+        "arn:aws:ses:<REGION>:<ACCOUNT_ID>:identity/<DOMAIN>",
+        "arn:aws:ses:<REGION>:<ACCOUNT_ID>:configuration-set/<CONFIG_SET_NAME>"
+      ]
+    },
+    {
+      "Sid": "ReadAccountQuota",
+      "Effect": "Allow",
+      "Action": ["ses:GetAccount"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadFeedbackQueue",
+      "Effect": "Allow",
+      "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage"],
+      "Resource": "arn:aws:sqs:<REGION>:<ACCOUNT_ID>:<QUEUE_NAME>"
+    },
+    {
+      "Sid": "OptionalDomainAutomation",
+      "Effect": "Allow",
+      "Action": ["ses:GetEmailIdentity", "ses:CreateEmailIdentity", "ses:PutEmailIdentityMailFromAttributes"],
+      "Resource": "arn:aws:ses:<REGION>:<ACCOUNT_ID>:identity/*"
+    }
+  ]
+}

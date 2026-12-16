@@ -1,0 +1,52 @@
+# OpenOutbox developer entrypoints. Generated-code tools are pinned here and installed into ./bin (never globally).
+
+PROTOC_GEN_GO_VERSION         := v1.36.12
+PROTOC_GEN_CONNECT_GO_VERSION := v1.21.1
+BUF_VERSION                   := v1.75.0
+GOVULNCHECK_VERSION           := v1.10.0
+STATICCHECK_VERSION           := v0.8.2
+
+SHELL := /bin/bash
+.SHELLFLAGS := -ec
+BIN := $(CURDIR)/bin
+GO_SOURCES = $(shell git ls-files --cached --others --exclude-standard -- '*.go' | grep -v -e '^gen/')
+
+.PHONY: tools gen lint test build hooks vulncheck security breaking
+
+tools:
+	mkdir -p $(BIN)
+	GOBIN=$(BIN) go install google.golang.org/protobuf/cmd/protoc-gen-go@$(PROTOC_GEN_GO_VERSION)
+	GOBIN=$(BIN) go install connectrpc.com/connect/cmd/protoc-gen-connect-go@$(PROTOC_GEN_CONNECT_GO_VERSION)
+	GOBIN=$(BIN) go install github.com/bufbuild/buf/cmd/buf@$(BUF_VERSION)
+
+gen:
+	$(BIN)/buf lint proto
+	$(BIN)/buf generate proto --template proto/buf.gen.yaml
+
+breaking:
+	$(BIN)/buf breaking proto --against '.git#ref=origin/master,subdir=proto'
+
+lint:
+	@out="$$(gofmt -l $(GO_SOURCES))"; if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+	go vet ./...
+	$(BIN)/buf lint proto
+
+# Integration tests start a postgres:18-alpine container (Docker) unless OPENOUTBOX_TEST_DATABASE_URL is set.
+test:
+	go test -race ./...
+
+build:
+	CGO_ENABLED=0 go build -trimpath -o $(BIN)/openoutbox ./cmd/openoutbox
+
+hooks:
+	git config core.hooksPath .githooks
+
+# govulncheck fails only on a vulnerability the code calls (its default); a module-level entry the code does not reach
+# is reported but does not fail.
+vulncheck:
+	GOBIN=$(BIN) go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+	$(BIN)/govulncheck ./...
+
+security: vulncheck
+	GOBIN=$(BIN) go install honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION)
+	$(BIN)/staticcheck ./...

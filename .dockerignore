@@ -1,0 +1,15 @@
+# Keep the build context small; the build needs only Go sources, go.mod/go.sum, gen/ and deploy/ (embedded migrations).
+.git/
+.github/
+.githooks/
+bin/
+coverage.out
+.DS_Store
+.env
+*.local
+sdk/ts/node_modules/
+sdk/ts/dist/
+Dockerfile
+.dockerignore
+compose.yaml
+config/

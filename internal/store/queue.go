@@ -1,0 +1,577 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/kodbrew/openoutbox/internal/policy"
+)
+
+// Message statuses (the messages.status column).
+const (
+	StatusQueued     = "queued"
+	StatusSending    = "sending"
+	StatusSent       = "sent"
+	StatusDelivered  = "delivered"
+	StatusBounced    = "bounced"
+	StatusComplained = "complained"
+	StatusSuppressed = "suppressed"
+	StatusRejected   = "rejected"
+	StatusFailed     = "failed"
+	StatusTest       = "test"
+)
+
+// Message kinds (the messages.kind column).
+const (
+	KindApp   = "app"   // queued and built by the service from the request's fields
+	KindRelay = "relay" // SMTP relay: sent byte for byte during the transaction, content never stored
+)
+
+type Attachment struct {
+	Filename    string
+	ContentType string
+	Content     []byte
+}
+
+// NewMessage is a validated Send request.
+type NewMessage struct {
+	AppID          uuid.UUID // caller
+	ForAppID       uuid.UUID // owner (on_behalf_of or the caller)
+	TokenID        string
+	Mode           string
+	IdempotencyKey string
+	RequestHash    []byte
+	Priority       int
+	RecordOnly     bool // test mode without allowlisted recipients: store as "test", never send
+	FromAddr       string
+	FromName       string
+	ReplyTo        string
+	Recipients     []string // normalised addresses
+	Subject        string
+	HTML           string
+	Text           string
+	Tags           map[string]string
+	Attachments    []Attachment
+	HourlyLimit    int // of the owner application; 0 = no limit
+	DailyLimit     int
+	TraceCarrier   map[string]string // obs.Inject of the queuing request
+	Headers        map[string]string // allow-listed extra headers
+	// BypassSuppression sends to suppressed recipients too (critical mail only; the API enforces that).
+	BypassSuppression bool
+	// Relay records an SMTP relay message that the caller sends to SES itself, now: it is stored as "sending" (never
+	// queued, no content) and ends with MarkSent, Fail or AbortRelay.
+	Relay bool
+}
+
+type Enqueued struct {
+	ID       uuid.UUID
+	Status   string
+	Priority int
+	Existing bool // the idempotency key matched an earlier request
+}
+
+// HashRequest returns the fingerprint stored with an idempotency key.
+func HashRequest(parts ...[]byte) []byte {
+	h := sha256.New()
+	for _, p := range parts {
+		var n [8]byte
+		l := len(p)
+		for i := 0; i < 8; i++ {
+			n[i] = byte(l >> (8 * i))
+		}
+		h.Write(n[:])
+		h.Write(p)
+	}
+	return h.Sum(nil)
+}
+
+// Enqueue stores a message (queued, test or suppressed) with its first event. A repeated idempotency key returns the
+// first message; with a different request it returns ErrIdempotencyConflict.
+func (s *Store) Enqueue(ctx context.Context, m NewMessage) (Enqueued, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Enqueued{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a no-op after Commit
+
+	if e, ok, err := s.existing(ctx, tx, m); err != nil || ok {
+		return e, err
+	}
+
+	if !m.RecordOnly {
+		// Owner application limits, for every message that will really be sent (a test token sending to the allowlist
+		// included). Approximate under concurrency; good enough for a guard rail.
+		var hour, day int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE created_at > now() - interval '1 hour'),
+				count(*) FROM messages WHERE for_app_id = $1 AND status <> 'test'
+				AND created_at > now() - interval '24 hours'`, m.ForAppID).Scan(&hour, &day); err != nil {
+			return Enqueued{}, err
+		}
+		if m.HourlyLimit > 0 && hour >= m.HourlyLimit {
+			return Enqueued{}, ErrHourlyLimit
+		}
+		if m.DailyLimit > 0 && day >= m.DailyLimit {
+			return Enqueued{}, ErrDailyLimit
+		}
+	}
+
+	status := StatusQueued
+	if m.Relay {
+		status = StatusSending
+	}
+	recipients := m.Recipients
+	suppressedCount := 0
+	if m.RecordOnly {
+		status = StatusTest
+	} else if !m.BypassSuppression && !m.Relay { // the relay refuses permanently suppressed recipients at RCPT TO
+		sup, err := s.suppressed(ctx, tx, m.Recipients, policy.DomainOf(m.FromAddr))
+		if err != nil {
+			return Enqueued{}, err
+		}
+		if len(sup) > 0 {
+			kept := make([]string, 0, len(recipients))
+			for _, r := range recipients {
+				if !sup[r] {
+					kept = append(kept, r)
+				}
+			}
+			suppressedCount = len(recipients) - len(kept)
+			if len(kept) == 0 {
+				status = StatusSuppressed
+			} else {
+				recipients = kept
+			}
+		}
+	}
+
+	id, err := uuid.NewV7()
+	if err != nil {
+		return Enqueued{}, err
+	}
+	tags := m.Tags
+	if tags == nil {
+		tags = map[string]string{}
+	}
+	tagJSON, err := json.Marshal(tags)
+	if err != nil {
+		return Enqueued{}, err
+	}
+	carrier := m.TraceCarrier
+	if carrier == nil {
+		carrier = map[string]string{}
+	}
+	carrierJSON, err := json.Marshal(carrier)
+	if err != nil {
+		return Enqueued{}, err
+	}
+	hdr := m.Headers
+	if hdr == nil {
+		hdr = map[string]string{}
+	}
+	headersJSON, err := json.Marshal(hdr)
+	if err != nil {
+		return Enqueued{}, err
+	}
+	kind, attempts := KindApp, 0
+	if m.Relay {
+		kind, attempts = KindRelay, 1
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO messages (id, app_id, for_app_id, token_id, mode, idempotency_key, request_hash, priority,
+			status, from_addr, from_name, reply_to, recipients, recipient_domain, recipient_count, subject, html, body_text, tags,
+			trace_carrier, headers, bypass_suppression, kind, content_purged, attempts)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+		ON CONFLICT (app_id, idempotency_key) DO NOTHING`,
+		id, m.AppID, m.ForAppID, m.TokenID, m.Mode, m.IdempotencyKey, m.RequestHash, m.Priority, status,
+		m.FromAddr, m.FromName, m.ReplyTo, recipients, policy.DomainOf(recipients[0]), len(recipients),
+		m.Subject, m.HTML, m.Text, tagJSON, carrierJSON, headersJSON, m.BypassSuppression, kind, m.Relay, attempts)
+	if err != nil {
+		return Enqueued{}, err
+	}
+	if tag.RowsAffected() == 0 { // a concurrent request with the same key won
+		_ = tx.Rollback(ctx)
+		e, ok, err := s.existing(ctx, s.pool, m)
+		if err == nil && !ok {
+			err = errors.New("store: idempotent insert lost and no row found")
+		}
+		return e, err
+	}
+	for i, a := range m.Attachments {
+		if _, err := tx.Exec(ctx, `INSERT INTO message_attachments (message_id, idx, filename, content_type, content) VALUES ($1,$2,$3,$4,$5)`,
+			id, i, a.Filename, a.ContentType, a.Content); err != nil {
+			return Enqueued{}, err
+		}
+	}
+	detail := ""
+	if suppressedCount > 0 && status == StatusQueued {
+		detail = "suppressed_recipients=" + itoa(suppressedCount)
+	}
+	if err := addEvent(ctx, tx, id, m.AppID, status, detail); err != nil {
+		return Enqueued{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Enqueued{}, err
+	}
+	return Enqueued{ID: id, Status: status, Priority: m.Priority}, nil
+}
+
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+func (s *Store) existing(ctx context.Context, q rowQuerier, m NewMessage) (Enqueued, bool, error) {
+	var e Enqueued
+	var hash []byte
+	err := q.QueryRow(ctx, `SELECT id, status, priority, request_hash FROM messages WHERE app_id = $1 AND idempotency_key = $2
+		AND created_at > now() - interval '24 hours'`, m.AppID, m.IdempotencyKey).Scan(&e.ID, &e.Status, &e.Priority, &hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return e, false, nil
+	}
+	if err != nil {
+		return e, false, err
+	}
+	if string(hash) != string(m.RequestHash) {
+		return Enqueued{}, false, ErrIdempotencyConflict
+	}
+	e.Existing = true
+	return e, true, nil
+}
+
+func addEvent(ctx context.Context, tx pgx.Tx, msgID, appID uuid.UUID, typ, detail string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO events (message_id, app_id, type, detail) VALUES ($1,$2,$3,$4)`, msgID, appID, typ, detail)
+	return err
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(b[i:])
+}
+
+// ---- the sender's side ----
+
+// Head is the oldest due message of one application in one class.
+type Head struct {
+	Priority int
+	AppID    uuid.UUID
+	AppSlug  string
+	Oldest   time.Time
+}
+
+// Heads lists, per class and owner application, the oldest message that is due.
+func (s *Store) Heads(ctx context.Context) ([]Head, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT ON (m.priority, m.for_app_id) m.priority, m.for_app_id, a.slug, m.created_at
+		FROM messages m JOIN apps a ON a.id = m.for_app_id
+		WHERE m.status = 'queued' AND m.next_attempt_at <= now()
+			AND (m.priority = 1 OR NOT a.reputation_paused) -- a reputation stop holds everything but CRITICAL
+		ORDER BY m.priority, m.for_app_id, m.created_at, m.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Head
+	for rows.Next() {
+		var h Head
+		if err := rows.Scan(&h.Priority, &h.AppID, &h.AppSlug, &h.Oldest); err != nil {
+			return nil, err
+		}
+		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// Outgoing is a claimed message ready to hand to SES.
+type Outgoing struct {
+	ID           uuid.UUID
+	AppID        uuid.UUID
+	ForAppSlug   string
+	Mode         string
+	Priority     int
+	FromAddr     string
+	FromName     string
+	ReplyTo      string
+	Recipients   []string
+	Subject      string
+	HTML         string
+	Text         string
+	Tags         map[string]string
+	Attempts     int
+	CreatedAt    time.Time
+	TraceCarrier map[string]string
+	Headers      map[string]string
+	Attachments  []Attachment
+}
+
+// Claim moves the oldest due message of (priority, app) to "sending". It returns ErrNotFound when there is none.
+func (s *Store) Claim(ctx context.Context, priority int, forAppID uuid.UUID) (Outgoing, error) {
+	var o Outgoing
+	var tags, carrier, headers []byte
+	err := s.pool.QueryRow(ctx, `UPDATE messages m SET status = 'sending', attempts = attempts + 1, updated_at = now()
+		FROM apps a
+		WHERE a.id = m.for_app_id AND m.id = (
+			SELECT id FROM messages WHERE status = 'queued' AND priority = $1 AND for_app_id = $2 AND next_attempt_at <= now()
+			ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED)
+		RETURNING m.id, m.app_id, a.slug, m.mode, m.priority, m.from_addr, m.from_name, m.reply_to, m.recipients,
+			m.subject, m.html, m.body_text, m.tags, m.attempts, m.created_at, m.trace_carrier, m.headers`, priority, forAppID).
+		Scan(&o.ID, &o.AppID, &o.ForAppSlug, &o.Mode, &o.Priority, &o.FromAddr, &o.FromName, &o.ReplyTo, &o.Recipients,
+			&o.Subject, &o.HTML, &o.Text, &tags, &o.Attempts, &o.CreatedAt, &carrier, &headers)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return o, ErrNotFound
+	}
+	if err != nil {
+		return o, err
+	}
+	if err := json.Unmarshal(tags, &o.Tags); err != nil {
+		return o, err
+	}
+	if err := json.Unmarshal(carrier, &o.TraceCarrier); err != nil {
+		return o, err
+	}
+	if err := json.Unmarshal(headers, &o.Headers); err != nil {
+		return o, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT filename, content_type, content FROM message_attachments WHERE message_id = $1 ORDER BY idx`, o.ID)
+	if err != nil {
+		return o, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a Attachment
+		if err := rows.Scan(&a.Filename, &a.ContentType, &a.Content); err != nil {
+			return o, err
+		}
+		o.Attachments = append(o.Attachments, a)
+	}
+	return o, rows.Err()
+}
+
+func (s *Store) finish(ctx context.Context, id uuid.UUID, set string, event, detail string, args ...any) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	var appID uuid.UUID
+	all := append([]any{id}, args...)
+	if err := tx.QueryRow(ctx, `UPDATE messages SET `+set+`, updated_at = now() WHERE id = $1 AND status = 'sending' RETURNING app_id`, all...).Scan(&appID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if event != "" {
+		if err := addEvent(ctx, tx, id, appID, event, detail); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// MarkSent records SES's acceptance.
+func (s *Store) MarkSent(ctx context.Context, id uuid.UUID, sesID string) error {
+	return s.finish(ctx, id, `status = 'sent', sent_at = now(), ses_message_id = $2, last_error = ''`, StatusSent, "", sesID)
+}
+
+// AbortRelay removes a relay message that SES did not take (throttled, transient error): nothing was sent, and the
+// SMTP client retries the transaction later under the same idempotency key.
+func (s *Store) AbortRelay(ctx context.Context, id uuid.UUID) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM messages WHERE id = $1 AND kind = 'relay' AND status = 'sending'`, id)
+	return err
+}
+
+// Requeue returns a message to the queue without counting the attempt (throttled or paused before SES saw it).
+func (s *Store) Requeue(ctx context.Context, id uuid.UUID) error {
+	return s.finish(ctx, id, `status = 'queued', attempts = greatest(attempts - 1, 0)`, "", "")
+}
+
+// Retry schedules another attempt after a transient error.
+func (s *Store) Retry(ctx context.Context, id uuid.UUID, at time.Time, errText string) error {
+	return s.finish(ctx, id, `status = 'queued', next_attempt_at = $2, last_error = $3`, "", "", at, errText)
+}
+
+// Fail ends a message as rejected or failed.
+func (s *Store) Fail(ctx context.Context, id uuid.UUID, status, errText string) error {
+	if status != StatusRejected && status != StatusFailed {
+		return errors.New("store: Fail takes rejected or failed")
+	}
+	return s.finish(ctx, id, `status = $2, last_error = $3`, status, errText, status, errText)
+}
+
+// SentInWindow counts recipients handed to SES in the last 24 hours, and returns when the oldest of them leaves the
+// window (zero when none): the moment a quota pause can end.
+func (s *Store) SentInWindow(ctx context.Context, now time.Time) (int, time.Time, error) {
+	var n int
+	var oldest *time.Time
+	err := s.pool.QueryRow(ctx, `SELECT coalesce(sum(recipient_count), 0), min(sent_at) FROM messages
+		WHERE sent_at > $1::timestamptz - interval '24 hours'`, now).Scan(&n, &oldest)
+	if err != nil || oldest == nil {
+		return n, time.Time{}, err
+	}
+	return n, oldest.Add(24 * time.Hour), nil
+}
+
+// BulkInWindow counts the queue's BULK recipients sent in the last 24 hours (relay mail has its own share).
+func (s *Store) BulkInWindow(ctx context.Context, now time.Time) (int, error) {
+	var n int
+	err := s.pool.QueryRow(ctx, `SELECT coalesce(sum(recipient_count), 0) FROM messages
+		WHERE kind = 'app' AND priority = 3 AND sent_at > $1::timestamptz - interval '24 hours'`, now).Scan(&n)
+	return n, err
+}
+
+// SweepStuck fails messages left in "sending" (the leader died mid-call). Their outcome is unknown, so they are not
+// sent again: a lost message is preferred to a duplicate.
+func (s *Store) SweepStuck(ctx context.Context, olderThan time.Duration) (int, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	rows, err := tx.Query(ctx, `UPDATE messages SET status = 'failed', last_error = 'outcome unknown: sender stopped while sending',
+		updated_at = now() WHERE status = 'sending' AND updated_at < now() - $1::interval RETURNING id, app_id`, olderThan.String())
+	if err != nil {
+		return 0, err
+	}
+	type pair struct{ id, app uuid.UUID }
+	var ps []pair
+	for rows.Next() {
+		var p pair
+		if err := rows.Scan(&p.id, &p.app); err != nil {
+			return 0, err
+		}
+		ps = append(ps, p)
+	}
+	rows.Close()
+	for _, p := range ps {
+		if err := addEvent(ctx, tx, p.id, p.app, StatusFailed, "unknown"); err != nil {
+			return 0, err
+		}
+	}
+	return len(ps), tx.Commit(ctx)
+}
+
+// ---- reads for the API ----
+
+type Event struct {
+	ID         int64
+	MessageID  uuid.UUID
+	Type       string
+	Detail     string
+	OccurredAt time.Time
+}
+
+type MessageView struct {
+	ID              uuid.UUID
+	Status          string
+	Priority        int
+	FromAddr        string
+	RecipientDomain string
+	ForAppSlug      string
+	Tags            map[string]string
+	CreatedAt       time.Time
+	SentAt          *time.Time
+	SESMessageID    string
+	Events          []Event
+}
+
+// GetMessage returns a message the caller's application sent.
+func (s *Store) GetMessage(ctx context.Context, appID, id uuid.UUID) (MessageView, error) {
+	var v MessageView
+	var tags []byte
+	err := s.pool.QueryRow(ctx, `SELECT m.id, m.status, m.priority, m.from_addr, m.recipient_domain, a.slug, m.tags, m.created_at,
+			m.sent_at, m.ses_message_id
+		FROM messages m JOIN apps a ON a.id = m.for_app_id WHERE m.id = $1 AND m.app_id = $2`, id, appID).
+		Scan(&v.ID, &v.Status, &v.Priority, &v.FromAddr, &v.RecipientDomain, &v.ForAppSlug, &tags, &v.CreatedAt, &v.SentAt, &v.SESMessageID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v, ErrNotFound
+	}
+	if err != nil {
+		return v, err
+	}
+	if err := json.Unmarshal(tags, &v.Tags); err != nil {
+		return v, err
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id, message_id, type, detail, occurred_at FROM events WHERE message_id = $1 ORDER BY id`, id)
+	if err != nil {
+		return v, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.ID, &e.MessageID, &e.Type, &e.Detail, &e.OccurredAt); err != nil {
+			return v, err
+		}
+		v.Events = append(v.Events, e)
+	}
+	return v, rows.Err()
+}
+
+// ListEvents returns the caller's events with id > after, oldest first.
+func (s *Store) ListEvents(ctx context.Context, appID uuid.UUID, after int64, limit int) ([]Event, error) {
+	rows, err := s.pool.Query(ctx, `SELECT id, message_id, type, detail, occurred_at FROM events WHERE app_id = $1 AND id > $2
+		ORDER BY id LIMIT $3`, appID, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.ID, &e.MessageID, &e.Type, &e.Detail, &e.OccurredAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// ---- leader lease ----
+
+// TryLease takes or renews the named lease for holder. It returns true while holder owns it.
+func (s *Store) TryLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error) {
+	var got string
+	err := s.pool.QueryRow(ctx, `INSERT INTO leases (name, holder, expires_at) VALUES ($1, $2, now() + $3::interval)
+		ON CONFLICT (name) DO UPDATE SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+		WHERE leases.holder = EXCLUDED.holder OR leases.expires_at < now()
+		RETURNING holder`, name, holder, ttl.String()).Scan(&got)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && got == holder, err
+}
+
+// ReleaseLease gives the lease up (clean shutdown) so another replica takes over at once.
+func (s *Store) ReleaseLease(ctx context.Context, name, holder string) error {
+	_, err := s.pool.Exec(ctx, `DELETE FROM leases WHERE name = $1 AND holder = $2`, name, holder)
+	return err
+}
+
+// QueueDepth counts queued messages (due or not) per priority class.
+func (s *Store) QueueDepth(ctx context.Context) (map[int]int, error) {
+	rows, err := s.pool.Query(ctx, `SELECT priority, count(*) FROM messages WHERE status = 'queued' GROUP BY priority`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]int{1: 0, 2: 0, 3: 0}
+	for rows.Next() {
+		var p, n int
+		if err := rows.Scan(&p, &n); err != nil {
+			return nil, err
+		}
+		out[p] = n
+	}
+	return out, rows.Err()
+}

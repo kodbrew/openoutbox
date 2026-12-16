@@ -1,0 +1,175 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/kodbrew/openoutbox/internal/policy"
+)
+
+// Domain statuses.
+const (
+	DomainPending   = "pending"
+	DomainVerifying = "verifying"
+	DomainReady     = "ready"
+	DomainBroken    = "broken"
+	DomainExternal  = "external"
+)
+
+var (
+	ErrZoneNotAllowed = errors.New("store: domain outside the application's sender zones")
+)
+
+type Domain struct {
+	Domain     string
+	Status     string
+	Detail     string
+	DKIMTokens []string
+	CheckedAt  *time.Time
+	ReadySince *time.Time
+}
+
+type SenderView struct {
+	Address string
+	Domain
+}
+
+// AllowZone lets an application register senders in zone (and its subdomains).
+func (s *Store) AllowZone(ctx context.Context, appSlug, zone string) error {
+	zone = strings.ToLower(strings.TrimSpace(zone))
+	if policy.DomainOf("x@"+zone) == "" {
+		return policy.ErrInvalidAddress
+	}
+	tag, err := s.pool.Exec(ctx, `UPDATE apps SET sender_zones = array_append(sender_zones, $2)
+		WHERE slug = $1 AND NOT ($2 = ANY(sender_zones))`, appSlug, zone)
+	if err == nil && tag.RowsAffected() == 0 {
+		if _, err := s.AppBySlug(ctx, appSlug); err != nil {
+			return err
+		}
+	}
+	return err
+}
+
+func inZones(domain string, zones []string) bool {
+	for _, z := range zones {
+		if domain == z || strings.HasSuffix(domain, "."+z) {
+			return true
+		}
+	}
+	return false
+}
+
+// RegisterSender records that appSlug may send from address (an exact sender rule) and queues the domain for setup.
+// The domain must be in the application's sender zones and the address not reserved for another application.
+func (s *Store) RegisterSender(ctx context.Context, appSlug, address string) (SenderView, error) {
+	a, err := policy.NormalizeAddress(address)
+	if err != nil {
+		return SenderView{}, err
+	}
+	domain := policy.DomainOf(a)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return SenderView{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	var appID string
+	var zones []string
+	if err := tx.QueryRow(ctx, `SELECT id, sender_zones FROM apps WHERE slug = $1`, appSlug).Scan(&appID, &zones); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return SenderView{}, ErrNotFound
+		}
+		return SenderView{}, err
+	}
+	if !inZones(domain, zones) {
+		return SenderView{}, ErrZoneNotAllowed
+	}
+	var owner string
+	err = tx.QueryRow(ctx, `SELECT a.slug FROM reserved_senders r JOIN apps a ON a.id = r.app_id WHERE r.address = $1`, a).Scan(&owner)
+	if err == nil && owner != appSlug {
+		return SenderView{}, policy.ErrSenderReserved
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return SenderView{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO sender_rules (app_id, rule) VALUES ($1, $2) ON CONFLICT DO NOTHING`, appID, a); err != nil {
+		return SenderView{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO domains (domain, status, next_check_at) VALUES ($1, 'pending', now()) ON CONFLICT (domain) DO NOTHING`, domain); err != nil {
+		return SenderView{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return SenderView{}, err
+	}
+	return s.GetSender(ctx, appSlug, a)
+}
+
+func scanDomain(row pgx.Row, d *Domain) error {
+	return row.Scan(&d.Domain, &d.Status, &d.Detail, &d.DKIMTokens, &d.CheckedAt, &d.ReadySince)
+}
+
+// GetSender returns one of the application's registered senders with its domain state.
+func (s *Store) GetSender(ctx context.Context, appSlug, address string) (SenderView, error) {
+	a, err := policy.NormalizeAddress(address)
+	if err != nil {
+		return SenderView{}, err
+	}
+	v := SenderView{Address: a}
+	err = scanDomain(s.pool.QueryRow(ctx, `SELECT d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since
+		FROM sender_rules r JOIN apps a ON a.id = r.app_id JOIN domains d ON d.domain = split_part(r.rule, '@', 2)
+		WHERE a.slug = $1 AND r.rule = $2`, appSlug, a), &v.Domain)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v, ErrNotFound
+	}
+	return v, err
+}
+
+// ListSenders returns the application's exact-address senders.
+func (s *Store) ListSenders(ctx context.Context, appSlug string) ([]SenderView, error) {
+	rows, err := s.pool.Query(ctx, `SELECT r.rule, d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since
+		FROM sender_rules r JOIN apps a ON a.id = r.app_id JOIN domains d ON d.domain = split_part(r.rule, '@', 2)
+		WHERE a.slug = $1 AND r.rule NOT LIKE '*@%' ORDER BY r.rule`, appSlug)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SenderView
+	for rows.Next() {
+		var v SenderView
+		if err := rows.Scan(&v.Address, &v.Domain.Domain, &v.Status, &v.Detail, &v.DKIMTokens, &v.CheckedAt, &v.ReadySince); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// DueDomains returns the domains whose next check is due.
+func (s *Store) DueDomains(ctx context.Context, limit int) ([]Domain, error) {
+	rows, err := s.pool.Query(ctx, `SELECT domain, status, detail, dkim_tokens, checked_at, ready_since FROM domains
+		WHERE next_check_at <= now() ORDER BY next_check_at LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Domain
+	for rows.Next() {
+		var d Domain
+		if err := scanDomain(rows, &d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// SaveDomainCheck records a check's result and when to look again.
+func (s *Store) SaveDomainCheck(ctx context.Context, d Domain, next time.Duration) error {
+	_, err := s.pool.Exec(ctx, `UPDATE domains SET status = $2, detail = $3, dkim_tokens = $4, checked_at = now(),
+		ready_since = CASE WHEN $2 = 'ready' THEN coalesce(ready_since, now()) ELSE NULL END,
+		next_check_at = now() + $5::interval WHERE domain = $1`, d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String())
+	return err
+}
