@@ -11,10 +11,10 @@ cd "$(dirname "$0")/../sdk/ts"
 [ -f dist/index.d.ts ] || { echo "sdk/ts/dist is missing: run npm run build in sdk/ts first"; exit 1; }
 dir=$(mktemp -d .sdk-types.XXXXXX)
 trap 'rm -rf "$dir"' EXIT
-mkdir "$dir/node_modules"
-ln -s ../.. "$dir/node_modules/openoutbox" # the package itself, as an install would place it
+mkdir -p "$dir/node_modules/@openoutbox"
+ln -s ../../.. "$dir/node_modules/@openoutbox/node" # the package itself, as an install would place it
 cat > "$dir/consumer.mts" <<'TS'
-import * as sdk from 'openoutbox'
+import * as sdk from '@openoutbox/node'
 export const all = [sdk]
 TS
 config() { # moduleResolution
