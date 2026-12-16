@@ -10,6 +10,10 @@ description: How long OpenOutbox keeps message content, addresses and rows.
 | 13 months | The message row and its events are deleted. |
 | 3 years | A suppression is deleted when the address has had no bounce or complaint for that long. |
 
+These are the defaults. Each period can be changed within limits, with `OPENOUTBOX_RETENTION_*_DAYS` (see
+[Configuration](/openoutbox/configuration/#data-and-secrets)) or at runtime in the admin UI, which overrides the
+environment; the job reads the effective values at every run.
+
 Also, a streak of soft bounces older than 30 days is forgotten, and a temporary suppression ends at its expiry.
 
 A message that is still `queued` or `sending` keeps everything, so a paused application can hold mail for a while.

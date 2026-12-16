@@ -79,7 +79,38 @@ file is an error, not a fall-through to the next name.
 | Variable | Default | Meaning |
 |---|---|---|
 | `OPENOUTBOX_RETENTION` | `dry-run` | `off`, `dry-run` (runs the same SQL, then rolls back) or `on`. See [Retention](/openoutbox/concepts/retention/). |
+| `OPENOUTBOX_RETENTION_CONTENT_DAYS` | `7` | Days a message's body, extra headers and attachments are kept (1 to 30). |
+| `OPENOUTBOX_RETENTION_HASH_DAYS` | `30` | Days until recipients and reply-to are replaced by their HMACs and the subject is cleared (1 to 90). |
+| `OPENOUTBOX_RETENTION_ROWS_DAYS` | `396` | Days a message row and its events are kept (13 months; 30 to 730). |
+| `OPENOUTBOX_RETENTION_SUPPRESSION_DAYS` | `1096` | Days a suppression is kept after the address's last bounce or complaint (3 years; 365 to 3650). |
 | `OPENOUTBOX_VAULT_AGE_RECIPIENTS` | none | `admin token-create` seals the new secret to these age recipients instead of printing it. |
+
+A value out of its range stops the start. The admin UI can override the retention mode and the four periods at runtime
+(they are kept in the database); the retention job reads the effective values at every run, and the admin API shows
+each value with its source (`db` or `env`). Removing the override in the admin UI brings the environment value back.
+
+## Admin UI
+
+The admin UI and its API (`/admin/`, `/admin/api/`) are off until `OPENOUTBOX_ADMIN_URL` is set. Create the first user
+with [`openoutbox user create`](/openoutbox/admin-commands/#admin-ui-users).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENOUTBOX_ADMIN_URL` | none | The admin UI's origin as the browser sees it, for example `https://outbox.example.com` (no path). Turns the admin UI on. Requests that change something must come from this origin, and password links point here. |
+| `OPENOUTBOX_ADMIN_LISTEN` | none | Serve the admin UI on its own address, for example `:8081`, instead of `OPENOUTBOX_LISTEN`. Use it to expose only the admin UI through a reverse proxy, without the API. |
+| `OPENOUTBOX_ADMIN_SECURE_COOKIES` | `true` with an `https` URL | Secure session cookie (`__Host-` prefix). Leave it on behind TLS. |
+| `OPENOUTBOX_ADMIN_SESSION_TTL` | `12h` | Idle timeout of a session (`5m` to `720h`). A session ends 30 days after sign-in at the latest. |
+| `OPENOUTBOX_ADMIN_AUTH_LOCAL` | `true` | Password sign-in. Turn it off to allow single sign-on only. |
+| `OPENOUTBOX_ADMIN_TRUSTED_PROXIES` | none | Comma separated addresses or CIDRs of reverse proxies whose `X-Forwarded-For` is trusted, for the sign-in rate limit. |
+| `OPENOUTBOX_OIDC_ISSUER` | none | OpenID Connect issuer URL (Authentik, Keycloak, any provider with discovery). Turns single sign-on on. The redirect URL to register is `<OPENOUTBOX_ADMIN_URL>/admin/auth/oidc/callback`. |
+| `OPENOUTBOX_OIDC_CLIENT_ID` | none | Required with the issuer. |
+| `OPENOUTBOX_OIDC_CLIENT_SECRET` | none | Required with the issuer. Use the `_FILE` form. |
+| `OPENOUTBOX_OIDC_SCOPES` | `openid email profile` | Space or comma separated. |
+| `OPENOUTBOX_OIDC_GROUPS_CLAIM` | `groups` | The claim (ID token or userinfo) that lists the user's groups. |
+| `OPENOUTBOX_OIDC_ADMIN_GROUP` | none | Members of this group are admins, everyone else a viewer; checked at every sign-in. Without it, roles are set in the admin UI. |
+| `OPENOUTBOX_OIDC_AUTO_CREATE` | `false` | Create an unknown user (as a viewer) at the first sign-in. Otherwise only invited users and admin group members get in. |
+| `OPENOUTBOX_OIDC_LINK_EXISTING` | `false` | Let a provider-verified email take over an account that already signed in with a password. |
+| `OPENOUTBOX_OIDC_BUTTON_LABEL` | `Single sign-on` | Text of the sign-in button. |
 
 ## Observability
 

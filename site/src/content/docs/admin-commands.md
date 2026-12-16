@@ -4,7 +4,7 @@ description: The openoutbox command line, including the admin commands.
 ---
 
 ```
-openoutbox serve | migrate | healthcheck | admin <command> [flags]
+openoutbox serve | migrate | healthcheck | user <command> [flags] | admin <command> [flags]
 ```
 
 | Command | What it does |
@@ -12,6 +12,7 @@ openoutbox serve | migrate | healthcheck | admin <command> [flags]
 | `serve` | Runs the service: API, SMTP (if enabled), the sender, feedback and retention. |
 | `migrate` | Applies pending database migrations. |
 | `healthcheck` | Calls `/healthz` on `OPENOUTBOX_LISTEN` and exits non-zero on failure. Meant for container health checks. |
+| `user ...` | Admin UI users, below. |
 | `admin ...` | Operator commands, below. They need `OPENOUTBOX_DATABASE_URL` and `OPENOUTBOX_TOKEN_PEPPER`. |
 
 ## Admin commands
@@ -31,6 +32,25 @@ openoutbox serve | migrate | healthcheck | admin <command> [flags]
 | `admin reputation-reset` | `-app` | Lifts a reputation stop. |
 | `admin pause` | `-by` `-reason` | Stops all sending, queue and relay, on every replica. |
 | `admin resume` | `-by` `-reason` | Resumes sending with a warm-up. |
+
+## Admin UI users
+
+The admin UI (see [Configuration](/openoutbox/configuration/#admin-ui)) has two roles: `admin` changes things,
+`viewer` only reads (and never sees message content). Create the first admin on the command line; further users are
+invited in the admin UI.
+
+| Command | Flags | What it does |
+|---|---|---|
+| `user create` | `-email` `-name` `-admin` `-password-link` | Creates a user (a viewer without `-admin`). Asks for the password, or with `-password-link` prints a one-time link (valid 7 days) to set it. |
+| `user password-link` | `-email` | Prints a new one-time link (valid 7 days) to set or reset a user's password. The previous link stops working. |
+
+```sh
+docker compose run --rm openoutbox user create -email you@example.com -admin -password-link
+```
+
+The link is `<OPENOUTBOX_ADMIN_URL>/admin/setup#<token>` and goes to standard output: run the command interactively,
+not as a job whose output is logged. With single sign-on, a user created here signs in through the identity provider
+(matched by verified email) and needs no password. Both commands are recorded in the admin audit log (actor `cli`).
 
 ## Creating tokens
 
