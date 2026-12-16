@@ -98,6 +98,7 @@ export default defineConfig({
           { text: 'Health checks', link: '/operations/health/' },
           { text: 'Observability', link: '/operations/observability/' },
           { text: 'Retention jobs', link: '/operations/retention-jobs/' },
+          { text: 'Troubleshooting', link: '/operations/troubleshooting/' },
         ],
       },
       {
