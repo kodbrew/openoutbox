@@ -68,6 +68,6 @@ There is no required reviewer on the environments: the admin-only tags are the g
 - Issue forms for bugs and feature requests. Questions go to [Discussions](https://github.com/kodbrew/openoutbox/discussions), security reports to a private advisory.
 - A pull request template with a checklist.
 - Labels `good first issue` and `help wanted`.
-- Every commit carries a DCO sign-off, see [CONTRIBUTING.md](https://github.com/kodbrew/openoutbox/blob/master/CONTRIBUTING.md).
+- Contributors agree to the [CLA](https://github.com/kodbrew/openoutbox/blob/master/CLA.md) once, by a pull request comment; the `CLA` workflow (`.github/workflows/cla.yml`) checks it on every pull request. See [CONTRIBUTING.md](https://github.com/kodbrew/openoutbox/blob/master/CONTRIBUTING.md).
 
 Who maintains, reviews and releases: [MAINTAINERS.md](https://github.com/kodbrew/openoutbox/blob/master/MAINTAINERS.md).
