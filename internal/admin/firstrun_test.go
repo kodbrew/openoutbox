@@ -326,8 +326,8 @@ func TestFirstRunRateLimit(t *testing.T) {
 	if w := e.createFirst("a@example.org"); w.Code != http.StatusTooManyRequests || errCode(t, w) != "rate_limited" {
 		t.Fatalf("over the limit: %d %s", w.Code, w.Body)
 	}
-	if !strings.Contains(logs.String(), `"event":"admin.first_run_refused","reason":"rate_limited"`) {
-		t.Fatalf("refusal not logged: %s", logs)
+	if strings.Contains(logs.String(), `"reason":"rate_limited"`) {
+		t.Fatalf("rate-limited refusal logged: %s", logs)
 	}
 	b, _ := json.Marshal(firstAdmin("b@example.org", goodPassword, goodPassword))
 	r := httptest.NewRequest("POST", origin+"/admin/api/first-run", bytes.NewReader(b))
@@ -541,6 +541,60 @@ func TestFirstRunRefusalsStayQuiet(t *testing.T) {
 	}
 	if after := logs.String(); after != before {
 		t.Fatalf("posts after setup were logged: %s", strings.TrimPrefix(after, before))
+	}
+}
+
+// TestFirstRunRepeatedRefusalsNoWarn: the timed-out state can last for the life of the process and a client can keep
+// posting, so 50 rate-limited or timed-out posts write no WARN line (timed-out ones log at DEBUG only).
+func TestFirstRunRepeatedRefusalsNoWarn(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		late    bool
+		code    int
+		errCode string
+	}{
+		{"rate_limited", false, http.StatusTooManyRequests, "rate_limited"},
+		{"timed_out", true, http.StatusGone, "setup_timed_out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, clk, _ := newFirstRunEnv(t, true)
+			logs := &logBuffer{}
+			e.srv.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			if tc.late {
+				clk.add(FirstRunWindow)
+			}
+			for i := range 50 {
+				// One client with a short password (so no post succeeds) gets cut off by the limiter; after the
+				// window a new client per post keeps the limiter from answering first.
+				body, peer := firstAdmin("late@example.org", "short", "short"), "203.0.113.7:1000"
+				if tc.late {
+					body, peer = firstAdmin("late@example.org", goodPassword, goodPassword), fmt.Sprintf("203.0.113.%d:1000", 10+i)
+				}
+				b, _ := json.Marshal(body)
+				r := httptest.NewRequest("POST", origin+"/admin/api/first-run", bytes.NewReader(b))
+				r.Header.Set("Content-Type", "application/json")
+				r.Header.Set("Origin", origin)
+				r.RemoteAddr = peer
+				w := httptest.NewRecorder()
+				e.mux.ServeHTTP(w, r)
+				if tc.late || i >= limitPerAccount {
+					if w.Code != tc.code || errCode(t, w) != tc.errCode {
+						t.Fatalf("post %d: %d %s", i, w.Code, w.Body)
+					}
+				}
+			}
+			l := logs.String()
+			if strings.Contains(l, `"level":"WARN"`) {
+				t.Fatalf("WARN line after 50 refusals: %s", l)
+			}
+			if tc.late {
+				if n := strings.Count(l, `"level":"DEBUG","msg":"first-run setup refused","event":"admin.first_run_refused","reason":"timed_out"`); n != 50 {
+					t.Fatalf("%d DEBUG timed-out refusals: %s", n, l)
+				}
+			} else if strings.Contains(l, `"reason":"rate_limited"`) {
+				t.Fatalf("rate-limited refusal logged: %s", l)
+			}
+		})
 	}
 }
 

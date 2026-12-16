@@ -165,8 +165,10 @@ func (s *Server) firstRunStatus(w http.ResponseWriter, r *http.Request) error {
 //
 // The order keeps a flood cheap and quiet: once a user is known to exist the answer is 409 at once (no database, no
 // log); the rate limit comes before the host guard, so a client that keeps posting with a foreign Host is cut off like
-// any other; host refusals are logged at DEBUG only (a rebinding attempt is not news to the operator, and WARN lines
-// must stay rare).
+// any other. WARN lines must stay rare, and the timed-out and SSO-only states can last for the life of the process, so
+// no refusal that a client can repeat logs at WARN: rate-limited ones are not logged at all (as on the sign-in),
+// host and timed-out refusals at DEBUG only (a rebinding attempt or a late post is not news to the operator), and an
+// SSO-only refusal not at all.
 func (s *Server) createFirstAdmin(w http.ResponseWriter, r *http.Request) error {
 	if err := s.sameOrigin(r); err != nil {
 		return err
@@ -178,8 +180,7 @@ func (s *Server) createFirstAdmin(w http.ResponseWriter, r *http.Request) error 
 	ip := clientIP(r, s.Cfg.TrustedProxies)
 	key := "first_run:" + ip
 	if s.limiter.take(ip, key, false) != allowed {
-		s.firstRunRefused(r, slog.LevelWarn, "rate_limited")
-		return errRateLimited()
+		return errRateLimited() // not logged, like the sign-in's: a client that keeps posting would fill the log
 	}
 	if !s.firstRunHostAllowed(r) {
 		s.firstRunRefused(r, slog.LevelDebug, "host_not_allowed")
@@ -195,7 +196,7 @@ func (s *Server) createFirstAdmin(w http.ResponseWriter, r *http.Request) error 
 	case firstRunSSO:
 		return errForbidden("password sign-in is disabled")
 	case firstRunTimedOut:
-		s.firstRunRefused(r, slog.LevelWarn, "timed_out")
+		s.firstRunRefused(r, slog.LevelDebug, "timed_out")
 		return errSetupTimedOut()
 	}
 	var b struct {
