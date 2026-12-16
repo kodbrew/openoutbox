@@ -1,14 +1,25 @@
 ---
-description: Send mail from Go with the openoutbox package.
+description: Send mail from Go with the github.com/kodbrew/openoutbox/sdk/openoutbox module.
 ---
 
 # Go SDK
 
-The Go SDK is the package `sdk/openoutbox` in the repository:
+The Go SDK is its own Go module, `github.com/kodbrew/openoutbox/sdk/openoutbox` (source: `sdk/openoutbox` in the
+repository). It needs Go 1.26 or newer.
+
+[![Go Reference](https://pkg.go.dev/badge/github.com/kodbrew/openoutbox/sdk/openoutbox.svg)](https://pkg.go.dev/github.com/kodbrew/openoutbox/sdk/openoutbox)
 
 ```sh
-go get github.com/kodbrew/openoutbox/sdk/openoutbox
+go get github.com/kodbrew/openoutbox/sdk/openoutbox@latest
 ```
+
+```go
+import "github.com/kodbrew/openoutbox/sdk/openoutbox"
+```
+
+The module does not depend on the server's module: its only dependencies are Connect and protobuf. The client code it
+uses is generated from the same `proto/openoutbox/v1/mail.proto` as the server's, and CI checks that both copies match.
+Its versions are tagged `sdk/openoutbox/vX.Y.Z`, separately from the server's `vX.Y.Z`.
 
 It is licensed under Apache 2.0. It generates the idempotency key when you give none, retries network errors and
 `unavailable` answers with the same key, and returns one error type. Your application keeps no queue or retry state.

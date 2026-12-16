@@ -11,7 +11,7 @@ updates:
       github-actions:
         update-types: [minor, patch]
 
-  # One module: the server and the Go SDK (sdk/openoutbox).
+  # Two Go modules: the server (/) and the Go SDK (/sdk/openoutbox).
   - package-ecosystem: gomod
     directory: /
     schedule:
@@ -21,6 +21,17 @@ updates:
     open-pull-requests-limit: 3
     groups:
       gomod:
+        update-types: [minor, patch]
+
+  - package-ecosystem: gomod
+    directory: /sdk/openoutbox
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    groups:
+      gomod-sdk:
         update-types: [minor, patch]
 
   - package-ecosystem: npm

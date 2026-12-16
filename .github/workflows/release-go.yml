@@ -1,0 +1,81 @@
+# Checks a Go SDK release and makes it visible in the Go module registry when a tag like sdk/openoutbox/v0.2.0 is pushed.
+# Go has no upload step: the tag is the release. The Go module proxy (proxy.golang.org) fetches the module from this
+# repository the first time someone asks for that version, and pkg.go.dev shows it after the proxy has it. This
+# workflow tests the module at the tag, asks the proxy for that version (so it is cached at once, before any user
+# asks), asks pkg.go.dev to show it and checks that the page is there.
+#
+# It needs no secret and writes nothing to the repository. A failed run can be repeated with "Run workflow" and the
+# existing tag as input.
+name: Release Go SDK
+
+on:
+  push:
+    tags: ['sdk/openoutbox/v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to release, e.g. sdk/openoutbox/v0.2.0'
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      MODULE: github.com/kodbrew/openoutbox/sdk/openoutbox
+    steps:
+      - name: Check the tag name
+        run: |
+          [[ "$TAG" =~ ^sdk/openoutbox/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "not a Go SDK tag: $TAG"; exit 1; }
+          echo "VERSION=${TAG#sdk/openoutbox/}" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: sdk/openoutbox/go.mod
+          cache: false
+      - name: Check the module path matches the directory
+        working-directory: sdk/openoutbox
+        run: |
+          have=$(go list -m)
+          [ "$have" = "$MODULE" ] || { echo "go.mod says $have, the tag needs $MODULE"; exit 1; }
+      - name: Test the module at the tag
+        working-directory: sdk/openoutbox
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+      # A throwaway module asks the public proxy for the new version. The proxy fetches it from GitHub and caches it
+      # for good; a tag that does not resolve (wrong path, missing go.mod) fails here.
+      - name: Ask the Go module proxy for the version
+        run: |
+          d=$(mktemp -d)
+          cd "$d"
+          go mod init example.com/release-check
+          for i in 1 2 3 4 5; do
+            if GOPROXY=https://proxy.golang.org GOFLAGS=-mod=mod go get "$MODULE@$VERSION"; then exit 0; fi
+            sleep 30
+          done
+          echo "the proxy could not fetch $MODULE@$VERSION"; exit 1
+      # pkg.go.dev picks new versions up from the proxy within minutes; the fetch request only hurries it. A page
+      # that is still missing after ten minutes is a warning, not a failed release: the module is already usable.
+      - name: Check the pkg.go.dev page
+        run: |
+          url="https://pkg.go.dev/$MODULE@$VERSION"
+          curl -fsS -o /dev/null -X POST "https://pkg.go.dev/fetch/$MODULE@$VERSION" || true
+          for i in $(seq 1 20); do
+            if page=$(curl -fsS "$url"); then
+              grep -q "Redistributable license" <<<"$page" || echo "::warning::$url does not show a redistributable license"
+              echo "$url is up"
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::warning::$url is not up yet; pkg.go.dev shows it once it has indexed the proxy"

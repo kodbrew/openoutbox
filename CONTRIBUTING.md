@@ -30,7 +30,9 @@ run instead, set `OPENOUTBOX_TEST_DATABASE_URL` (for example
 
 Further checks: `make vulncheck` (govulncheck) and `make security` (govulncheck and staticcheck; CI runs it).
 
-The TypeScript SDK is in `sdk/ts`: `npm ci && npm test && npm run build`.
+The Go SDK in `sdk/openoutbox` is a separate Go module with its own generated client (`sdk/openoutbox/internal/gen`). `make gen` writes it together with the server's `gen/`, and `make test` and `make lint` cover it. The two modules share only the proto file, so no `go.work` or `replace` is needed.
+
+The TypeScript SDK is in `sdk/ts` (npm package `@openoutbox/node`): `npm ci && npm test && npm run build`.
 
 The documentation site is in `docs/` (VitePress): `cd docs && npm ci && npm run dev`, and `npm run build` checks it for
 dead links. The diagrams are Vue components in `docs/.vitepress/theme/diagrams`; after changing one that the README

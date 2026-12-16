@@ -1,5 +1,5 @@
 {
-  "name": "openoutbox",
+  "name": "@openoutbox/node",
   "version": "0.2.0",
   "license": "Apache-2.0",
   "description": "Server-side SDK for OpenOutbox, a self-hosted mail sending service on Amazon SES",
@@ -8,8 +8,10 @@
     "url": "https://github.com/kodbrew/openoutbox.git",
     "directory": "sdk/ts"
   },
+  "homepage": "https://kodbrew.github.io/openoutbox/sending/typescript-sdk/",
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "provenance": true
   },
   "type": "module",
   "sideEffects": false,

@@ -3,12 +3,14 @@ name: Docs
 # Builds the documentation site (docs/, VitePress) and deploys it to GitHub Pages.
 # It does nothing until the repository variable PAGES_ENABLED is set to `true` and Pages is set to "GitHub Actions".
 on:
+  # The site describes the latest release, never unreleased work on master: it deploys only from a release tag
+  # (v*), on the tag push or by hand with the tag picked as the ref.
   push:
-    branches: [master]
-    paths:
-      - 'docs/**'
-      - '.github/workflows/docs.yml'
+    tags: ['v*']
   workflow_dispatch:
+  # Pull requests only build the site, so a dead link shows up before the release, not at it.
+  pull_request:
+    paths: ['docs/**', '.github/workflows/docs.yml']
 
 permissions:
   contents: read
@@ -19,7 +21,7 @@ concurrency:
 
 jobs:
   build:
-    if: vars.PAGES_ENABLED == 'true'
+    if: vars.PAGES_ENABLED == 'true' && (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -32,8 +34,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: docs/package-lock.json
+          # No dependency cache: a release build must not restore anything a branch run saved.
+          package-manager-cache: false
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - run: npm ci --no-audit --no-fund
       - run: npm run build
@@ -43,7 +45,7 @@ jobs:
 
   deploy:
     needs: build
-    if: vars.PAGES_ENABLED == 'true'
+    if: vars.PAGES_ENABLED == 'true' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

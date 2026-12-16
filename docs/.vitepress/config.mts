@@ -103,7 +103,10 @@ export default defineConfig({
       },
       {
         text: 'Development',
-        items: [{ text: 'Repository settings', link: '/development/repository/' }],
+        items: [
+          { text: 'Repository settings', link: '/development/repository/' },
+          { text: 'Releasing', link: '/development/releasing/' },
+        ],
       },
     ],
     socialLinks: [{ icon: 'github', link: 'https://github.com/kodbrew/openoutbox' }],
