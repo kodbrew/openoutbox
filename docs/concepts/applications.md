@@ -17,6 +17,10 @@ Every piece of software that sends mail through OpenOutbox is an **application**
 | Daily limit | Messages per day. Default 10000. |
 | Acts for | Other applications this one may send on behalf of (a platform application). |
 
+<Screenshot title="Applications">The panel's list of applications with their priorities, limits and reputation.</Screenshot>
+
+<!-- ASSUMES: the admin panel lists applications and edits their settings. -->
+
 ## Sender rules
 
 An application may only send from addresses its rules allow. A rule is `local@domain` (one address) or `*@domain` (the
@@ -34,6 +38,7 @@ A message is refused when the sender is not allowed (`sender_not_allowed`). Thre
 
 An application with `acts-for` may set `on_behalf_of` on a message to send for another application. Quotas, events and
 bounce rates are then counted for that other application. A platform application with the `domains:write` scope and an
-allowed zone (`admin zone-allow`) can also register sender addresses through the `DomainService`; OpenOutbox then
-creates the SES identity and, when a Cloudflare token is configured, writes the DNS records. It never overwrites a
-record that differs.
+allowed zone (`admin zone-allow`) can also register sender addresses through the `DomainService`. With a Cloudflare
+token configured (and `OPENOUTBOX_SENDER=ses`), OpenOutbox then creates the SES identity and writes the DNS records. It
+never overwrites a record that differs. Without the token, a registered domain stays `pending` until you set it up
+[by hand](/aws-setup/#option-a-by-hand).

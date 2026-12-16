@@ -54,26 +54,28 @@ Field names are `camelCase` in JSON. Enums are written by name (`PRIORITY_CRITIC
 | `subject` | Required. Up to 400 characters, one line. |
 | `html`, `text` | At least one is required. Together up to 1 MiB. |
 | `attachments` | Up to 10, 5 MB in total. Each has `filename`, `content_type`, `content` (base64 in JSON). |
-| `priority` | `PRIORITY_CRITICAL`, `PRIORITY_TRANSACTIONAL`, `PRIORITY_BULK`. Unset uses the token's default. Lowered to the token's ceiling when above it. |
+| `priority` | `PRIORITY_CRITICAL`, `PRIORITY_TRANSACTIONAL`, `PRIORITY_BULK`. Unset uses the application's default. Lowered to the application's ceiling when above it. |
 | `tags` | Up to 10. Keys `[a-z0-9_]`, up to 32 characters. Values up to 128 characters. Shown in events, never sent to the recipient. |
 | `on_behalf_of` | Platform applications only. The application the message belongs to. |
 | `headers` | Only `List-Unsubscribe`, `List-Unsubscribe-Post` (must be `List-Unsubscribe=One-Click`) and `List-Id`. Others are refused. |
 | `bypass_suppression` | Send even to a suppressed recipient. Only with `PRIORITY_CRITICAL`. |
 
-The response has `message_id`, `status` (`QUEUED`, `TEST` or `SUPPRESSED`) and the `priority` the message was queued with.
+The response has `message_id`, `status` and the `priority` the message was queued with. A new message is `QUEUED`,
+`TEST` or `SUPPRESSED`. A repeat of an earlier request (same idempotency key, same request) returns that message's
+current status, for example `SENT` or `DELIVERED`.
 
 ### Events
 
 `ListEvents` takes `after` (the `event_id` of the last event you saw; empty for the oldest kept) and `limit` (1 to 500,
 default 100). It returns `events` and `next_cursor`. Pass `next_cursor` as `after` next time. Event types are `queued`,
-`sent`, `delivered`, `bounced`, `complained`, `suppressed`, `rejected`, `failed`, `test`, plus `delivery_delay` and
-`ses_accepted` from SES.
+`sending` (relay), `sent`, `delivered`, `bounced`, `complained`, `suppressed`, `rejected`, `failed`, `test`, plus
+`delivery_delay` and `ses_accepted` from SES. Any other SES event type is recorded under its own name in lower case.
 
 ## DomainService
 
-For a platform application with the `domains:write` scope. The user enters an address; OpenOutbox creates the SES
-identity (Easy DKIM, custom MAIL FROM), writes the DNS records on Cloudflare when a token is configured, and checks them
-again regularly.
+For a platform application with the `domains:write` scope. The user enters an address. With a Cloudflare token configured, OpenOutbox
+creates the SES identity (Easy DKIM, custom MAIL FROM), writes the DNS records on Cloudflare, and checks them again
+regularly. Without the token the domain stays `PENDING` until an operator sets it up by hand.
 
 | Method | Scope | What it does |
 |---|---|---|

@@ -17,6 +17,8 @@ to the ceiling, and the message is tagged so you can see it.
 
 ## Order of sending
 
+<FairQueue />
+
 The leader picks the next message like this:
 
 1. The highest class that has queued mail wins.
@@ -25,7 +27,11 @@ The leader picks the next message like this:
 4. **Starvation protection:** when the oldest message of a lower class has waited more than 10 minutes, it is served at
    most once per second ahead of higher classes.
 
+An application that is weighted 3 gets three turns for every one of an application weighted 1, while both have mail in
+the same class. An application with nothing queued drops out of the rotation and comes back level with the others.
+An application stopped by the [reputation gate](/concepts/reputation/) sends only its critical mail.
+
 ## Bulk share
 
-Bulk mail may use at most 30% of the queue's daily quota in a rolling 24 hours. Past that, bulk waits while the other
+Bulk mail may use at most 30% of the queue's [daily share](/concepts/ses-limits/#daily-quota) in a rolling 24 hours. Past that, bulk waits while the other
 classes keep going.

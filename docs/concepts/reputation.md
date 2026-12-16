@@ -1,5 +1,5 @@
 ---
-description: How OpenOutbox stops an application whose bounce or complaint rate gets too high.
+description: How OpenOutbox stops an application whose bounce or complaint rate gets too high, and how it resumes.
 ---
 
 # Reputation gate
@@ -7,25 +7,44 @@ description: How OpenOutbox stops an application whose bounce or complaint rate 
 SES reviews an account at about 5% bounces or 0.1% complaints. OpenOutbox watches each application earlier and stops the
 one that causes trouble, so it does not put the whole account at risk.
 
+<ReputationGate />
+
 ## Stop
 
-Over the last 24 hours, with at least 100 sent messages, an application is stopped when:
+Every 5 minutes the leader looks at each application's live mail sent in the last 24 hours. With at least 100 messages
+sent, an application is stopped when:
 
-- its bounce rate is **4%** or higher, or
-- its complaint rate is **0.08%** or higher.
+- its bounce rate is **over 4%**, or
+- its complaint rate is **over 0.08%**.
 
-While stopped, all of its mail except `critical` is held back. Other applications are not affected.
+Bounces here are permanent bounces; soft bounces don't count. Messages are counted, not recipients, and mail sent
+through the SMTP relay counts too.
+
+While stopped, all of its mail except `critical` is held in the queue, and the relay answers `451` for it. Other
+applications are not affected.
 
 ## Resume
 
 A stop lifts by itself when all of these hold:
 
 - the application has been stopped for at least 2 hours,
-- its 24-hour rates are back under the stop thresholds, and
-- the two hourly windows before the last hour were clean (bounce rate under 2%, complaint rate under 0.05%).
+- its 24-hour rates are back under the stop lines, and
+- the two hourly windows before the last hour were clean: bounce rate under 2% and complaint rate under 0.05%.
 
-An application is resumed automatically at most once in 7 days. After that an operator must lift the stop with
-`admin reputation-reset -app <slug>`.
+An application is resumed automatically at most once in 7 days. A second stop within 7 days of an automatic resume stays
+until an operator lifts it with `admin reputation-reset -app <slug>`.
+
+The lower lines (2% and 0.05%) only decide when a stop may lift. There is no separate warning; watch the rates on your
+dashboards instead. The thresholds are fixed, not settings.
+
+<Screenshot title="Application reputation">An application's page in the panel with its bounce and complaint rates and the stopped state.</Screenshot>
+
+<!-- ASSUMES: the admin panel shows each application's rates and reputation state. -->
+
+## Needs the event queue
+
+The gate is computed from the SES events, so it runs only when the [event queue](/aws-setup/#_3-feedback-events-configuration-set-sns-and-sqs)
+is configured. Without it, no application is ever stopped.
 
 Per-application bounce rate, complaint rate and the stopped state are exported as metrics (see
-[Observability](/operations/observability/)).
+[Observability](/operations/observability/)), and `reputation.paused` and `reputation.resumed` are logged.

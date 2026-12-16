@@ -14,16 +14,22 @@ recipient, and so does OpenOutbox.
 
 ## States
 
+<SenderStates />
+
 | State | Meaning |
 |---|---|
 | `normal` | Sending at the maximum rate. |
-| `paused` | SES said "rate exceeded". Nothing is sent until the cooldown ends. |
-| `warmup` | After a cooldown or a manual resume. Starts at 1 per second, doubles every 30 seconds, up to the maximum. |
-| `paused_quota` | The daily quota is used up. Sending resumes when the rolling window frees room. |
+| `paused` | SES said "rate exceeded", or that sending is paused for the account. Nothing is sent until the cooldown ends. |
+| `warmup` | After a cooldown or a manual resume. Starts at 1 per second and doubles every 30 seconds. Once it reaches the maximum rate, the state is `normal` again (with the default 12, after 2 minutes). |
+| `paused_quota` | The daily quota is used up. Sending resumes at full rate, without a warm-up, when the rolling window frees room. |
 | `manual` | An operator paused sending. Only `admin resume` ends it. |
 
 The first cooldown is 60 seconds. Each throttle during a pause or warm-up doubles the next cooldown, up to 15 minutes.
-Reaching `normal` resets it. The state is stored in PostgreSQL, so every replica obeys the same state within about a
+Reaching `normal` from a warm-up resets it. While the state is `manual`, throttling and quota errors do not change it.
+
+There are two ways to `paused_quota`. When SES itself answers "daily quota exceeded", the shared state changes, and the
+relay stops too. When only the queue's own share is used up, the leader holds back the queue and the relay keeps its
+share. The state is stored in PostgreSQL, so every replica obeys the same state within about a
 second.
 
 ## Daily quota

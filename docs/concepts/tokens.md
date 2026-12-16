@@ -19,6 +19,10 @@ still accepted, and keep working. New tokens always get `oobk_` and `oobs_`.
 Only an HMAC-SHA256 of the secret, under the server's `OPENOUTBOX_TOKEN_PEPPER`, is stored. A lost secret cannot be
 recovered: create a new token and revoke the old one with `admin token-revoke`.
 
+<Screenshot title="Tokens">An application's tokens in the panel: id, mode, scopes, label and the revoke button.</Screenshot>
+
+<!-- ASSUMES: the admin panel lists, creates and revokes tokens. -->
+
 ## Live and test
 
 - A **live** token sends real mail.

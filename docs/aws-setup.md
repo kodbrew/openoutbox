@@ -26,6 +26,8 @@ Use one region for everything: SES, SNS and SQS. OpenOutbox calls SES and SQS in
 OpenOutbox sends only from domains whose status is `ready` in its own database. A domain becomes `ready` in one of two
 ways.
 
+<DomainSetup />
+
 ### Option A: by hand
 
 1. In the SES console, open **Identities** and create a **Domain** identity for `<DOMAIN>`. Keep **Easy DKIM** on
@@ -104,11 +106,10 @@ second for queued mail) a little below it. OpenOutbox reads the 24-hour quota fr
 
 ## 3. Feedback events: configuration set, SNS and SQS
 
-OpenOutbox learns about bounces, complaints, deliveries and rejects from SES events. The path is:
+OpenOutbox learns about bounces, complaints, deliveries and rejects from SES events. SES publishes them to an SNS
+topic, SNS delivers them to an SQS queue, and the leader long-polls that queue:
 
-```text
-SES configuration set  ->  SNS topic  ->  SQS queue  ->  OpenOutbox (the leader long-polls the queue)
-```
+<FeedbackPath />
 
 There is no inbound webhook, so OpenOutbox needs no public endpoint for this. Without these settings, mail still
 sends, but bounced addresses are not suppressed, message statuses stop at `sent`, and application reputation is not
