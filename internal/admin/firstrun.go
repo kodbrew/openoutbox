@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -37,6 +39,33 @@ const maxUserAgent = 512
 
 func errAlreadySetUp() *apiError {
 	return newErr(http.StatusConflict, "already_set_up", "the first admin exists already; sign in")
+}
+
+func errFirstRunHost() *apiError {
+	return newErr(http.StatusForbidden, "first_run_host_not_allowed",
+		"For the first setup, open the panel by its IP address (http://<ip>:8081/admin/) or over https.")
+}
+
+// firstRunHostAllowed guards the first-run setup against DNS rebinding: a page the operator visits could re-point its
+// own name to the server's address and post to the setup with an Origin that matches its Host. The setup is therefore
+// served only over https (directly or through a trusted proxy, decided as for the session cookie: a rebinding page
+// cannot show a valid certificate for the panel's name) or to a Host that is an IP literal or "localhost", which no
+// other site's page can be served under.
+func (s *Server) firstRunHostAllowed(r *http.Request) bool {
+	o := s.requestOrigin(r)
+	if strings.HasPrefix(o, "https://") {
+		return true
+	}
+	host := strings.TrimPrefix(o, "http://")
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+	if host == "localhost" {
+		return true
+	}
+	_, err := netip.ParseAddr(host)
+	return err == nil
 }
 
 func errSetupTimedOut() *apiError {
@@ -100,6 +129,10 @@ func (s *Server) firstRunStatus(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// Once a user exists the answer is the sign-in on any host; before that only an allowed host learns more.
+	if state != firstRunDone && !s.firstRunHostAllowed(r) {
+		return errFirstRunHost()
+	}
 	resp := map[string]any{"state": state}
 	if state == firstRunOpen {
 		resp["closes_at"] = s.firstRunCloses().UTC()
@@ -109,11 +142,16 @@ func (s *Server) firstRunStatus(w http.ResponseWriter, r *http.Request) error {
 
 // createFirstAdmin creates the first admin and signs it in. It is a public route, so it gets the checks the sign-in
 // gets: a same-origin Origin, a JSON body (a cross-site form cannot send one without a preflight this API never
-// answers) and the per-client rate limit. It refuses once any user exists (409 already_set_up) and outside the window
+// answers) and the per-client rate limit; and against DNS rebinding, https or an IP-literal / localhost Host
+// (firstRunHostAllowed, 403 first_run_host_not_allowed). It refuses once any user exists (409 already_set_up) and outside the window
 // (410 setup_timed_out).
 func (s *Server) createFirstAdmin(w http.ResponseWriter, r *http.Request) error {
 	if err := s.sameOrigin(r); err != nil {
 		return err
+	}
+	if !s.firstRunHostAllowed(r) {
+		s.firstRunRefused(r, "host_not_allowed")
+		return errFirstRunHost()
 	}
 	var b struct {
 		Email           string `json:"email"`

@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -410,5 +412,77 @@ func TestFirstRunSSOOnly(t *testing.T) {
 	}
 	if w := e.createFirst("a@example.org"); w.Code != http.StatusForbidden {
 		t.Fatalf("setup: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestFirstRunHostGuard: against DNS rebinding, the setup answers only over https or to an IP-literal / localhost
+// Host; a forwarded proto counts only from a trusted proxy.
+func TestFirstRunHostGuard(t *testing.T) {
+	e, _, _ := newFirstRunEnv(t, true)
+	e.srv.Cfg.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}
+	req := func(method, url, peer, proto string, body any) *httptest.ResponseRecorder {
+		var rd io.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rd = bytes.NewReader(b)
+		}
+		r := httptest.NewRequest(method, url, rd)
+		if body != nil {
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Origin", strings.TrimSuffix(url, "/admin/api/first-run"))
+		}
+		if peer != "" {
+			r.RemoteAddr = peer
+		}
+		if proto != "" {
+			r.Header.Set("X-Forwarded-Proto", proto)
+		}
+		w := httptest.NewRecorder()
+		e.mux.ServeHTTP(w, r)
+		return w
+	}
+	const untrusted = "203.0.113.5:1000"
+	for _, c := range []struct {
+		name, url, peer, proto string
+		ok                     bool
+	}{
+		{"rebound name over http", "http://evil.example:8081", untrusted, "", false},
+		{"rebound name without a port", "http://evil.example", untrusted, "", false},
+		{"localhost. is a DNS name", "http://localhost.:8081", untrusted, "", false},
+		{"IPv4 loopback", "http://127.0.0.1:8081", untrusted, "", true},
+		{"IPv6 loopback", "http://[::1]:8081", untrusted, "", true},
+		{"localhost", "http://localhost:8081", untrusted, "", true},
+		{"LAN address", "http://10.0.0.5:8081", untrusted, "", true},
+		{"LAN address without a port", "http://10.0.0.5", untrusted, "", true},
+		{"name over TLS", "https://panel.example.com", untrusted, "", true},
+		{"name over https through a trusted proxy", "http://panel.example.com", "192.0.2.1:1000", "https", true},
+		{"forwarded proto from an untrusted peer", "http://panel.example.com", untrusted, "https", false},
+	} {
+		w := req("GET", c.url+"/admin/api/first-run", c.peer, c.proto, nil)
+		if c.ok && w.Code != 200 {
+			t.Errorf("%s: GET %d %s", c.name, w.Code, w.Body)
+		}
+		if !c.ok && (w.Code != http.StatusForbidden || errCode(t, w) != "first_run_host_not_allowed") {
+			t.Errorf("%s: GET %d %s", c.name, w.Code, w.Body)
+		}
+		if !c.ok {
+			w := req("POST", c.url+"/admin/api/first-run", c.peer, c.proto, firstAdmin("evil@example.org", goodPassword, goodPassword))
+			if w.Code != http.StatusForbidden || errCode(t, w) != "first_run_host_not_allowed" ||
+				!strings.Contains(w.Body.String(), "open the panel by its IP address") {
+				t.Errorf("%s: POST %d %s", c.name, w.Code, w.Body)
+			}
+		}
+	}
+	if n := e.userCount(); n != 0 {
+		t.Fatalf("%d users after refused hosts", n)
+	}
+	if w := req("POST", "http://10.0.0.5:8081/admin/api/first-run", "10.0.0.9:1000", "", firstAdmin("owner@example.org", goodPassword, goodPassword)); w.Code != 201 {
+		t.Fatalf("setup by IP: %d %s", w.Code, w.Body)
+	}
+	// Set up: any host learns only that, and goes to the sign-in.
+	var st firstRunStatus
+	decodeBody(t, req("GET", "http://evil.example:8081/admin/api/first-run", untrusted, "", nil), &st)
+	if st.State != "done" {
+		t.Fatalf("after setup, by name: %+v", st)
 	}
 }
