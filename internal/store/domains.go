@@ -134,6 +134,11 @@ func (s *Store) RegisterSender(ctx context.Context, appSlug, address string) (Se
 		return SenderView{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	// The same address lock as LockSenderAddress, so a concurrent admin reserve cannot slip in between the owner
+	// check and the insert below.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('openoutbox:sender_address:' || $1, 0))`, a); err != nil {
+		return SenderView{}, err
+	}
 	var appID string
 	var zones []string
 	if err := tx.QueryRow(ctx, `SELECT id, sender_zones FROM apps WHERE slug = $1`, appSlug).Scan(&appID, &zones); err != nil {
