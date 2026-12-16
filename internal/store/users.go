@@ -114,6 +114,7 @@ func (s *Store) CreateFirstAdmin(ctx context.Context, email, name, passwordHash 
 		if _, err := tx.db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('openoutbox:first_admin', 0))`); err != nil {
 			return err
 		}
+		// READ COMMITTED: this statement starts after the lock is ours, so it sees the users the previous holder committed.
 		exists, err := tx.HasUsers(ctx)
 		if err != nil {
 			return err

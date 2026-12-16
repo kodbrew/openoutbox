@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/kodbrew/openoutbox/internal/auth"
+	"github.com/kodbrew/openoutbox/internal/obs"
 	"github.com/kodbrew/openoutbox/internal/store"
 	"github.com/kodbrew/openoutbox/internal/testdb"
 )
@@ -163,10 +164,10 @@ func TestFirstRunCreatesAdmin(t *testing.T) {
 		a["user_agent"] != "TestBrowser/1.0" || a["role"] != "admin" || strings.Contains(after, goodPassword) {
 		t.Fatalf("audit row: %s %s %s", actor, action, after)
 	}
-	// The creation is logged at WARN with who and from where.
+	// The creation is logged at WARN with the user id only; the email, address and user agent stay in the audit row.
 	if l := logs.String(); !strings.Contains(l, `"level":"WARN","msg":"first admin created on the first-run screen"`) ||
-		!strings.Contains(l, `"email":"owner@example.org"`) || !strings.Contains(l, `"client_ip":"198.51.100.7"`) ||
-		!strings.Contains(l, `"user_agent":"TestBrowser/1.0"`) || strings.Contains(l, goodPassword) {
+		!strings.Contains(l, `"user_id":"`+created.User.ID+`"`) || strings.Contains(l, "owner@example.org") ||
+		strings.Contains(l, "198.51.100.7") || strings.Contains(l, "TestBrowser") || strings.Contains(l, goodPassword) {
 		t.Fatalf("log: %s", l)
 	}
 	// Set up now: refused while the window is still open, and the page goes to the sign-in.
@@ -415,12 +416,106 @@ func TestFirstRunSSOOnly(t *testing.T) {
 	}
 }
 
+// TestFirstRunRefusalsStayQuiet: a client posting with a foreign Host is logged at DEBUG only and is rate limited like
+// any other; once the first admin exists every post gets 409 at once and logs nothing.
+func TestFirstRunRefusalsStayQuiet(t *testing.T) {
+	e, _, _ := newFirstRunEnv(t, true)
+	logs := &logBuffer{}
+	e.srv.Log = slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	post := func(url, peer string) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(firstAdmin("evil@example.org", goodPassword, goodPassword))
+		r := httptest.NewRequest("POST", url+"/admin/api/first-run", bytes.NewReader(b))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", url)
+		r.RemoteAddr = peer
+		w := httptest.NewRecorder()
+		e.mux.ServeHTTP(w, r)
+		return w
+	}
+	const evil, peer = "http://evil.example:8081", "203.0.113.5:1000"
+	for i := range limitPerAccount {
+		if w := post(evil, peer); w.Code != http.StatusForbidden || errCode(t, w) != "first_run_host_not_allowed" {
+			t.Fatalf("attempt %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	if w := post(evil, peer); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("foreign host over the limit: %d %s", w.Code, w.Body)
+	}
+	l := logs.String()
+	if n := strings.Count(l, `"level":"DEBUG","msg":"first-run setup refused","event":"admin.first_run_refused","reason":"host_not_allowed"`); n != limitPerAccount {
+		t.Fatalf("%d DEBUG host refusals: %s", n, l)
+	}
+	if strings.Contains(l, `"level":"WARN","msg":"first-run setup refused","event":"admin.first_run_refused","reason":"host_not_allowed"`) {
+		t.Fatalf("host refusal at WARN: %s", l)
+	}
+	if w := post("http://10.0.0.5:8081", "10.0.0.9:1000"); w.Code != http.StatusCreated {
+		t.Fatalf("setup by IP: %d %s", w.Code, w.Body)
+	}
+	before := logs.String()
+	for i := range 3 * limitPerAccount {
+		if w := post(evil, "198.51.100.200:1000"); w.Code != http.StatusConflict || errCode(t, w) != "already_set_up" {
+			t.Fatalf("after setup, attempt %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	if after := logs.String(); after != before {
+		t.Fatalf("posts after setup were logged: %s", strings.TrimPrefix(after, before))
+	}
+}
+
+// TestFirstRunCreationLogLine: through the service's own logger, the creation line carries the user id and nothing
+// about the person (no email, address or user agent).
+func TestFirstRunCreationLogLine(t *testing.T) {
+	e, _, _ := newFirstRunEnv(t, true)
+	var buf logBuffer
+	e.srv.Log = obs.NewLogger(&buf, slog.LevelDebug)
+	b, _ := json.Marshal(firstAdmin("owner@example.org", goodPassword, goodPassword))
+	r := httptest.NewRequest("POST", origin+"/admin/api/first-run", bytes.NewReader(b))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", origin)
+	r.Header.Set("User-Agent", "TestBrowser/1.0")
+	r.RemoteAddr = "198.51.100.7:4567"
+	w := httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	var created struct{ User userView }
+	decodeBody(t, w, &created)
+	var line map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("not a JSON line: %q", l)
+		}
+		if m["event"] == "admin.first_run" {
+			line = m
+		}
+	}
+	if line == nil {
+		t.Fatalf("no creation line: %s", buf.String())
+	}
+	if line["user_id"] != created.User.ID || line["level"] != "warn" {
+		t.Fatalf("creation line: %v", line)
+	}
+	standard := map[string]bool{"ts": true, "level": true, "msg": true, "event": true, "user_id": true,
+		"service_version": true, "trace_id": true, "span_id": true}
+	for k := range line {
+		if !standard[k] {
+			t.Errorf("creation line carries %q: %v", k, line)
+		}
+	}
+	if l := buf.String(); strings.Contains(l, "owner@example.org") || strings.Contains(l, "198.51.100.7") || strings.Contains(l, "TestBrowser") {
+		t.Fatalf("personal data in the log: %s", l)
+	}
+}
+
 // TestFirstRunHostGuard: against DNS rebinding, the setup answers only over https or to an IP-literal / localhost
 // Host; a forwarded proto counts only from a trusted proxy.
 func TestFirstRunHostGuard(t *testing.T) {
 	e, _, _ := newFirstRunEnv(t, true)
 	e.srv.Cfg.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}
-	req := func(method, url, peer, proto string, body any) *httptest.ResponseRecorder {
+	// fwdHost sets X-Forwarded-Host; emptyHost sends no Host at all (and then no Origin, which could not match it).
+	reqx := func(method, url, peer, proto, fwdHost string, emptyHost bool, body any) *httptest.ResponseRecorder {
 		var rd io.Reader
 		if body != nil {
 			b, _ := json.Marshal(body)
@@ -429,7 +524,12 @@ func TestFirstRunHostGuard(t *testing.T) {
 		r := httptest.NewRequest(method, url, rd)
 		if body != nil {
 			r.Header.Set("Content-Type", "application/json")
-			r.Header.Set("Origin", strings.TrimSuffix(url, "/admin/api/first-run"))
+			if !emptyHost {
+				r.Header.Set("Origin", strings.TrimSuffix(url, "/admin/api/first-run"))
+			}
+		}
+		if emptyHost {
+			r.Host = ""
 		}
 		if peer != "" {
 			r.RemoteAddr = peer
@@ -437,28 +537,40 @@ func TestFirstRunHostGuard(t *testing.T) {
 		if proto != "" {
 			r.Header.Set("X-Forwarded-Proto", proto)
 		}
+		if fwdHost != "" {
+			r.Header.Set("X-Forwarded-Host", fwdHost)
+		}
 		w := httptest.NewRecorder()
 		e.mux.ServeHTTP(w, r)
 		return w
 	}
+	req := func(method, url, peer, proto string, body any) *httptest.ResponseRecorder {
+		return reqx(method, url, peer, proto, "", false, body)
+	}
 	const untrusted = "203.0.113.5:1000"
 	for _, c := range []struct {
-		name, url, peer, proto string
-		ok                     bool
+		name, url, peer, proto, fwdHost string
+		emptyHost                       bool
+		ok                              bool
 	}{
-		{"rebound name over http", "http://evil.example:8081", untrusted, "", false},
-		{"rebound name without a port", "http://evil.example", untrusted, "", false},
-		{"localhost. is a DNS name", "http://localhost.:8081", untrusted, "", false},
-		{"IPv4 loopback", "http://127.0.0.1:8081", untrusted, "", true},
-		{"IPv6 loopback", "http://[::1]:8081", untrusted, "", true},
-		{"localhost", "http://localhost:8081", untrusted, "", true},
-		{"LAN address", "http://10.0.0.5:8081", untrusted, "", true},
-		{"LAN address without a port", "http://10.0.0.5", untrusted, "", true},
-		{"name over TLS", "https://panel.example.com", untrusted, "", true},
-		{"name over https through a trusted proxy", "http://panel.example.com", "192.0.2.1:1000", "https", true},
-		{"forwarded proto from an untrusted peer", "http://panel.example.com", untrusted, "https", false},
+		{name: "rebound name over http", url: "http://evil.example:8081", peer: untrusted},
+		{name: "rebound name without a port", url: "http://evil.example", peer: untrusted},
+		{name: "localhost. is a DNS name", url: "http://localhost.:8081", peer: untrusted},
+		{name: "a name that starts with localhost", url: "http://localhost.evil.com:8081", peer: untrusted},
+		{name: "a name that starts with localhost, no port", url: "http://localhost.evil.com", peer: untrusted},
+		{name: "no Host", url: "http://10.0.0.5:8081", peer: untrusted, emptyHost: true},
+		{name: "IPv4 loopback", url: "http://127.0.0.1:8081", peer: untrusted, ok: true},
+		{name: "IPv6 loopback", url: "http://[::1]:8081", peer: untrusted, ok: true},
+		{name: "localhost", url: "http://localhost:8081", peer: untrusted, ok: true},
+		{name: "LAN address", url: "http://10.0.0.5:8081", peer: untrusted, ok: true},
+		{name: "LAN address without a port", url: "http://10.0.0.5", peer: untrusted, ok: true},
+		{name: "name over TLS", url: "https://panel.example.com", peer: untrusted, ok: true},
+		{name: "name over https through a trusted proxy", url: "http://panel.example.com", peer: "192.0.2.1:1000", proto: "https", ok: true},
+		{name: "forwarded proto from an untrusted peer", url: "http://panel.example.com", peer: untrusted, proto: "https"},
+		{name: "forwarded host and proto from an untrusted peer", url: "http://evil.example:8081", peer: untrusted,
+			proto: "https", fwdHost: "127.0.0.1"},
 	} {
-		w := req("GET", c.url+"/admin/api/first-run", c.peer, c.proto, nil)
+		w := reqx("GET", c.url+"/admin/api/first-run", c.peer, c.proto, c.fwdHost, c.emptyHost, nil)
 		if c.ok && w.Code != 200 {
 			t.Errorf("%s: GET %d %s", c.name, w.Code, w.Body)
 		}
@@ -466,7 +578,8 @@ func TestFirstRunHostGuard(t *testing.T) {
 			t.Errorf("%s: GET %d %s", c.name, w.Code, w.Body)
 		}
 		if !c.ok {
-			w := req("POST", c.url+"/admin/api/first-run", c.peer, c.proto, firstAdmin("evil@example.org", goodPassword, goodPassword))
+			w := reqx("POST", c.url+"/admin/api/first-run", c.peer, c.proto, c.fwdHost, c.emptyHost,
+				firstAdmin("evil@example.org", goodPassword, goodPassword))
 			if w.Code != http.StatusForbidden || errCode(t, w) != "first_run_host_not_allowed" ||
 				!strings.Contains(w.Body.String(), "open the panel by its IP address") {
 				t.Errorf("%s: POST %d %s", c.name, w.Code, w.Body)

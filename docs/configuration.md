@@ -131,8 +131,8 @@ listener (`:8081`) can create it and own the instance. Keep the port private unt
 `127.0.0.1` only (as the quick start and the shipped `compose.yaml` do), or reach it through a VPN, an SSH tunnel or a
 firewall that admits only you. Open it to more people only afterwards. At start the server logs at `WARN` until when
 the screen is open (`admin.first_run_open`), and the creation of the first admin is logged at `WARN`
-(`admin.first_run`, with the account's id and the browser; the email and the client address are masked as personal
-data). Its row in the audit log (`user.create`, `via: first_run`) keeps the email, the client address and the browser.
+(`admin.first_run`, with the account's id only). Its row in the audit log (`user.create`, `via: first_run`) keeps the
+email, the client address and the browser.
 :::
 
 ::: warning
