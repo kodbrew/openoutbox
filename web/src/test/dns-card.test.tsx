@@ -150,4 +150,19 @@ describe('DNS setup card', () => {
     expect(render({ data: dns({ mail_from_conflict: conflict, dns_mode: 'auto' }, recs) })).toContain('writes no record there')
     expect(render()).not.toContain('data-mail-from-in-use')
   })
+
+  it('does not call a domain an admin set to ready checked when the checks say otherwise', () => {
+    const byAdmin = render({ data: dns({ status: 'ready', detail: 'set by admin' }) })
+    expect(byAdmin).toContain('Status set by admin; checks not passed')
+    expect(byAdmin).toContain('2 of 3 required records are in place')
+    expect(byAdmin).not.toContain('This domain is ready')
+    expect(byAdmin).toContain('The next automatic check')
+    const noIdentity = render({ data: dns({ status: 'ready', detail: 'set by admin', ses_identity: false }, []), automationOff: true })
+    expect(noIdentity).toContain('There is no SES identity for it yet')
+    expect(noIdentity).toContain('runs no domain checks')
+    // Every check passed: the plain ready note, whoever set it.
+    const ok = [rec({ type: 'CNAME', name: 'a._domainkey.mail.example', value: 'a.dkim.amazonses.com', status: 'ok' })]
+    expect(render({ data: dns({ status: 'ready', detail: 'set by admin' }, ok) })).toContain('This domain is ready')
+    expect(render({ data: dns({ status: 'ready', detail: '' }, ok) })).not.toContain('data-status-by-admin')
+  })
 })

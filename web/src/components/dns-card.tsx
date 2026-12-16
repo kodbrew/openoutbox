@@ -169,6 +169,8 @@ export function DnsCardView({
   const okCount = required.filter((r) => r.status === 'ok').length
   const d = data?.domain
   const ready = d?.status === 'ready'
+  // An admin set the status by hand (Set status, admin domain-set) while the records or SES say otherwise.
+  const unchecked = ready && d?.detail === 'set by admin' && (!d.ses_identity || required.length === 0 || okCount < required.length)
   return (
     <Panel className={cn(highlight && 'border-accent/50 shadow-[0_0_0_3px_var(--accent-wash)]')}>
       <PanelHeader
@@ -212,9 +214,21 @@ export function DnsCardView({
           </div>
         ) : (
           <>
-            {ready && (
+            {ready && !unchecked && (
               <Note tone="ok" icon={<CircleCheck />} title="This domain is ready">
                 Every required record is in place and SES has verified the domain. Applications can send from it.
+              </Note>
+            )}
+            {unchecked && d && (
+              <Note tone="amber" icon={<TriangleAlert />} title="Status set by admin; checks not passed">
+                <span data-status-by-admin>
+                  An admin set this domain to ready by hand, and applications send from it.{' '}
+                  {!d.ses_identity ? 'There is no SES identity for it yet' : `${okCount} of ${required.length} required records are in place`}
+                  .{' '}
+                  {automationOff
+                    ? 'This server runs no domain checks, so the status stays until an admin changes it.'
+                    : 'The next automatic check sets the status from SES and DNS again.'}
+                </span>
               </Note>
             )}
             {d?.mail_from_conflict && <MailFromInUseNote d={d} />}

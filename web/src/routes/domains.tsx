@@ -39,6 +39,8 @@ export function explainDetail(detail: string): string {
       return 'Waiting for SES to verify the domain'
     case 'not_in_cloudflare':
       return 'The domain is no longer in the Cloudflare account'
+    case 'set by admin':
+      return 'Status set by an admin'
     default:
       return detail
   }
