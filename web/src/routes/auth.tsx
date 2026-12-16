@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound } from 'lucide-react'
@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/field'
 import { ErrorNote } from '@/components/ui/misc'
 import { Logo } from '@/components/logo'
+import { useFirstRun } from './first-run'
 
 // Codes the OpenID Connect flow sends back as /admin/login?error=<code>.
 export const ssoErrors: Record<string, string> = {
@@ -78,6 +79,12 @@ export function LoginPage() {
     search.error ? (ssoErrors[search.error] ?? ssoErrors.sso_failed) : null,
   )
   const ret = safeReturn(search.return)
+  // A server without any user shows the first-run screen instead (or its timed-out note).
+  const firstRun = useFirstRun()
+  const fr = firstRun.data?.state
+  useEffect(() => {
+    if (fr === 'open' || fr === 'timed_out') navigate({ to: '/first-run', replace: true })
+  }, [fr, navigate])
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()

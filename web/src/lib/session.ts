@@ -19,7 +19,8 @@ export function startFresh(qc: QueryClient) {
  * provider when that session was a single sign-on one (they end 12 hours after sign-in), else null (the sign-in page).
  */
 export function ssoReturnUrl(ended: Session | undefined, here: string): string | null {
-  if (!ended?.oidc || ended.session?.method !== 'oidc' || here.startsWith('/login') || here.startsWith('/setup')) return null
+  if (!ended?.oidc || ended.session?.method !== 'oidc' || here.startsWith('/login') || here.startsWith('/setup') || here.startsWith('/first-run'))
+    return null
   return `/admin/auth/oidc/start?return=${encodeURIComponent('/admin' + here)}`
 }
 
