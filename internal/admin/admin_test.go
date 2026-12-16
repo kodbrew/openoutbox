@@ -57,7 +57,9 @@ type fakeSES struct {
 	created  int
 	puts     int
 	mailFrom string // "" = send.acme.example
+	off      bool   // the custom MAIL FROM was turned off
 	err      error  // returned by every read
+	putErr   error  // returned by PutEmailIdentityMailFromAttributes
 	onRead   func() // called at every read
 }
 
@@ -72,7 +74,7 @@ func (f *fakeSES) GetEmailIdentity(context.Context, *sesv2.GetEmailIdentityInput
 		return nil, &types.NotFoundException{Message: aws.String("none")}
 	}
 	mf := f.mailFrom
-	if mf == "" {
+	if mf == "" && !f.off {
 		mf = "send.acme.example"
 	}
 	return &sesv2.GetEmailIdentityOutput{DkimAttributes: &types.DkimAttributes{Status: types.DkimStatusPending, Tokens: []string{"k1", "k2", "k3"}},
@@ -84,8 +86,12 @@ func (f *fakeSES) CreateEmailIdentity(context.Context, *sesv2.CreateEmailIdentit
 	return &sesv2.CreateEmailIdentityOutput{}, nil
 }
 
-func (f *fakeSES) PutEmailIdentityMailFromAttributes(context.Context, *sesv2.PutEmailIdentityMailFromAttributesInput, ...func(*sesv2.Options)) (*sesv2.PutEmailIdentityMailFromAttributesOutput, error) {
+func (f *fakeSES) PutEmailIdentityMailFromAttributes(_ context.Context, in *sesv2.PutEmailIdentityMailFromAttributesInput, _ ...func(*sesv2.Options)) (*sesv2.PutEmailIdentityMailFromAttributesOutput, error) {
+	if f.putErr != nil {
+		return nil, f.putErr
+	}
 	f.puts++
+	f.mailFrom, f.off = aws.ToString(in.MailFromDomain), in.MailFromDomain == nil
 	return &sesv2.PutEmailIdentityMailFromAttributesOutput{}, nil
 }
 
@@ -1106,5 +1112,83 @@ func TestAddressSearchesAuditedAndLimited(t *testing.T) {
 	}
 	if w := e.do(adminS, "POST", "/admin/api/suppressions/search", map[string]any{"address": "b@example.net"}); w.Code != 200 {
 		t.Fatalf("another user: %d", w.Code)
+	}
+}
+
+// The MAIL FROM setting: validated, applied to the SES identity at once (even a manual domain's existing one, as an
+// explicit change), audited, and the DNS card follows it; a failed SES call changes nothing.
+func TestDomainMailFromSetting(t *testing.T) {
+	e := newEnv(t)
+	adminS := e.login("root@example.org")
+	put := func(body any) *httptest.ResponseRecorder {
+		return e.do(adminS, "PUT", "/admin/api/domains/acme.example/mail-from", body)
+	}
+	if w := put(map[string]any{"enabled": true, "label": "bounce"}); w.Code != 409 || errCode(t, w) != "automation_off" {
+		t.Fatalf("automation off: %d %s", w.Code, w.Body)
+	}
+	ses := &fakeSES{created: 1, mailFrom: "send.acme.example"} // an identity that existed before
+	e.srv.Domains = &domains.Provisioner{SES: ses, Store: e.st, Log: discard(), Resolver: nxResolver{}}
+	if w := e.do(adminS, "POST", "/admin/api/domains/acme.example/dns/check", map[string]any{}); w.Code != 200 || ses.puts != 0 {
+		t.Fatalf("check: %d puts %d", w.Code, ses.puts)
+	}
+	for _, bad := range []map[string]any{{"enabled": true, "label": ""}, {"enabled": true, "label": "a.b"}, {"enabled": true, "label": "-x"},
+		{"enabled": true, "label": "_dmarc"}, {"enabled": true, "label": strings.Repeat("a", 64)}} {
+		if w := put(bad); w.Code != 400 || errCode(t, w) != "invalid_mail_from_label" {
+			t.Errorf("%v: %d %s", bad, w.Code, w.Body)
+		}
+	}
+	if w := put(map[string]any{"label": "x"}); w.Code != 400 {
+		t.Errorf("without enabled: %d", w.Code)
+	}
+	if w := e.do(adminS, "PUT", "/admin/api/domains/nope.example/mail-from", map[string]any{"enabled": false}); w.Code != 404 {
+		t.Errorf("unknown domain: %d", w.Code)
+	}
+	if ses.puts != 0 {
+		t.Fatalf("a refused request reached SES: %d", ses.puts)
+	}
+
+	audits := len(e.auditActions())
+	var res struct {
+		Domain domainView `json:"domain"`
+	}
+	w := put(map[string]any{"enabled": true, "label": " Bounce "})
+	decodeBody(t, w, &res)
+	if w.Code != 200 || ses.puts != 1 || ses.mailFrom != "bounce.acme.example" || res.Domain.MailFromLabel != "bounce" ||
+		res.Domain.MailFrom != "bounce.acme.example" {
+		t.Fatalf("set: %d %s; puts %d, ses %q", w.Code, w.Body, ses.puts, ses.mailFrom)
+	}
+	if got := e.auditActions(); len(got) != audits+1 || got[len(got)-1] != "domain.mail_from" {
+		t.Fatalf("audit rows = %v", got)
+	}
+	var dns struct {
+		Records []domains.RecordStatus `json:"records"`
+	}
+	decodeBody(t, e.do(adminS, "GET", "/admin/api/domains/acme.example/dns", nil), &dns)
+	if dns.Records[0].Name != "bounce.acme.example" || dns.Records[1].Name != "bounce.acme.example" {
+		t.Fatalf("dns card records: %+v", dns.Records)
+	}
+
+	// Off: no MX / SPF on the card.
+	decodeBody(t, put(map[string]any{"enabled": false, "label": "ignored"}), &res)
+	if !ses.off || res.Domain.MailFromLabel != "" || res.Domain.MailFrom != "" {
+		t.Fatalf("off: %+v; ses off %v", res.Domain, ses.off)
+	}
+	decodeBody(t, e.do(adminS, "GET", "/admin/api/domains/acme.example/dns", nil), &dns)
+	for _, r := range dns.Records {
+		if r.Type == "MX" || (r.Type == "TXT" && !strings.HasPrefix(r.Name, "_dmarc.")) {
+			t.Fatalf("off: the card still asks for %+v", r)
+		}
+	}
+
+	// SES refuses: the setting stays, the failure is audited.
+	ses.putErr = errors.New("BadRequestException")
+	if w := put(map[string]any{"enabled": true, "label": "rp"}); w.Code != 502 || errCode(t, w) != "mail_from_failed" {
+		t.Fatalf("ses failure: %d %s", w.Code, w.Body)
+	}
+	if d, _ := e.st.DomainByName(context.Background(), "acme.example"); d.MailFromLabel != "" {
+		t.Fatalf("label changed although SES refused: %q", d.MailFromLabel)
+	}
+	if got := e.auditActions(); got[len(got)-1] != "domain.mail_from_failed" {
+		t.Fatalf("audit rows = %v", got)
 	}
 }

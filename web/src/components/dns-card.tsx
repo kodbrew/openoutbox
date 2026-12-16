@@ -195,7 +195,8 @@ export function DnsCardView({
             )}
             {d?.identity_existing && (
               <Note icon={<Info />} title="This identity already existed in SES">
-                OpenOutbox uses its current settings and does not change them
+                OpenOutbox uses its current settings and changes them only when an admin changes the MAIL FROM setting
+                of this domain
                 {d.mail_from ? (
                   <>
                     : the MX and SPF records are for its MAIL FROM domain <code className="font-mono">{d.mail_from}</code>.

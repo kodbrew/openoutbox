@@ -27,7 +27,8 @@ type fakeSES struct {
 	verified bool
 	mailFrom string
 	created  int
-	puts     int // PutEmailIdentityMailFromAttributes calls
+	puts     int                       // PutEmailIdentityMailFromAttributes calls
+	behavior types.BehaviorOnMxFailure // of the last put
 }
 
 func (f *fakeSES) GetEmailIdentity(_ context.Context, in *sesv2.GetEmailIdentityInput, _ ...func(*sesv2.Options)) (*sesv2.GetEmailIdentityOutput, error) {
@@ -60,6 +61,7 @@ func (f *fakeSES) PutEmailIdentityMailFromAttributes(_ context.Context, in *sesv
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mailFrom = aws.ToString(in.MailFromDomain)
+	f.behavior = in.BehaviorOnMxFailure
 	f.puts++
 	return &sesv2.PutEmailIdentityMailFromAttributesOutput{}, nil
 }
@@ -92,7 +94,7 @@ func (f *fakeDNS) Find(_ context.Context, _, typ, name string) ([]cloudflare.Rec
 }
 
 func (f *fakeDNS) Create(_ context.Context, _ string, r cloudflare.Record) (string, error) {
-	if !cloudflare.Allowed(r.Type, r.Name) {
+	if !cloudflare.AllowedRecord(r) {
 		return "", cloudflare.ErrNotAllowed
 	}
 	f.mu.Lock()
@@ -552,5 +554,185 @@ func TestManualMissingIdentityIsCreated(t *testing.T) {
 	if ses.created != 1 || ses.puts != 1 || ses.mailFrom != "send.elsewhere.example" || d.IdentityOrigin != store.IdentityCreated ||
 		d.MailFrom == nil || *d.MailFrom != "send.elsewhere.example" || len(d.DKIMTokens) != 3 {
 		t.Fatalf("created %d, puts %d, mail from %q, domain %+v", ses.created, ses.puts, ses.mailFrom, d)
+	}
+}
+
+func TestMailFromLabelValidation(t *testing.T) {
+	for _, l := range []string{"send", "bounce", "mail-from", "b1", "x", strings.Repeat("a", 63)} {
+		if !domains.ValidMailFromLabel("acme.example", l) {
+			t.Errorf("label %q refused", l)
+		}
+	}
+	for _, l := range []string{"", "-send", "send-", "Send", "a.b", "_dmarc", "a b", "bounce@", "*", strings.Repeat("a", 64), "ş"} {
+		if domains.ValidMailFromLabel("acme.example", l) {
+			t.Errorf("label %q accepted", l)
+		}
+	}
+	// The whole name stays within 253 characters.
+	long := strings.Repeat(strings.Repeat("d", 60)+".", 4) + "example" // 251 characters
+	if domains.ValidMailFromLabel(long, "ab") || !domains.ValidMailFromLabel(long[4:], "ab") {
+		t.Error("the 253-character limit of the whole name is not applied")
+	}
+	if domains.MailFromFor("acme.example", "") != "" || domains.MailFromFor("acme.example", "bounce") != "bounce.acme.example" {
+		t.Error("MailFromFor")
+	}
+}
+
+func TestWantedRecordsFollowTheLabel(t *testing.T) {
+	d := store.Domain{Domain: "acme.example", MailFromLabel: "bounce", DKIMTokens: []string{"a"}}
+	recs := domains.WantedRecords(d, "")
+	if len(recs) != 3 || recs[0].Type != "MX" || recs[0].Name != "bounce.acme.example" || recs[1].Name != "bounce.acme.example" {
+		t.Fatalf("records = %+v", recs)
+	}
+	// Before the identity was read the expected records are the setting's; once read, the identity's own.
+	if r := domains.ExpectedRecords(d, ""); r[0].Name != "bounce.acme.example" {
+		t.Fatalf("expected before the read = %+v", r)
+	}
+	mf := "send.acme.example"
+	d.MailFrom = &mf
+	if r := domains.ExpectedRecords(d, ""); r[0].Name != "send.acme.example" {
+		t.Fatalf("expected after the read = %+v", r)
+	}
+	// Off: no MX or SPF record, only DKIM.
+	d.MailFromLabel, d.MailFrom = "", nil
+	recs = domains.WantedRecords(d, "")
+	if len(recs) != 1 || recs[0].Type != "CNAME" {
+		t.Fatalf("off: records = %+v", recs)
+	}
+	if r := domains.ExpectedRecords(d, ""); len(r) != 1 {
+		t.Fatalf("off: expected = %+v", r)
+	}
+}
+
+func setLabel(t *testing.T, st *store.Store, domain, label string) {
+	t.Helper()
+	if _, err := st.Pool().Exec(context.Background(), `UPDATE domains SET mail_from_label = $2, next_check_at = now() WHERE domain = $1`,
+		domain, label); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Cloudflare mode: provisioning applies the setting, a new label and turning it off alike, and the records follow.
+func TestAutoDomainAppliesTheLabel(t *testing.T) {
+	st, p, ses, dns := setup(t)
+	ctx := context.Background()
+	if _, err := st.RegisterSender(ctx, "platform", "a@acme.example"); err != nil {
+		t.Fatal(err)
+	}
+	setLabel(t, st, "acme.example", "bounce")
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ses.mailFrom != "bounce.acme.example" || ses.behavior != types.BehaviorOnMxFailureUseDefaultValue {
+		t.Fatalf("ses mail from %q, behavior %q", ses.mailFrom, ses.behavior)
+	}
+	if !dns.has("MX", "bounce.acme.example", "feedback-smtp.eu-central-1.amazonses.com") ||
+		!dns.has("TXT", "bounce.acme.example", domains.SPFValue) || dns.has("MX", "send.acme.example", "feedback-smtp.eu-central-1.amazonses.com") {
+		t.Fatalf("records = %+v", dns.records)
+	}
+	d, _ := st.DomainByName(ctx, "acme.example")
+	if d.MailFrom == nil || *d.MailFrom != "bounce.acme.example" || d.MailFromLabel != "bounce" {
+		t.Fatalf("domain = %+v", d)
+	}
+	// Turned off: SES is told to drop the custom MAIL FROM (no MailFromDomain); no new MX / SPF record is written.
+	setLabel(t, st, "acme.example", "")
+	n := len(dns.records)
+	ses.verified = true
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ses.mailFrom != "" || ses.puts != 2 || len(dns.records) != n {
+		t.Fatalf("off: ses mail from %q, puts %d, records %d → %d", ses.mailFrom, ses.puts, n, len(dns.records))
+	}
+	if d, _ = st.DomainByName(ctx, "acme.example"); d.MailFrom == nil || *d.MailFrom != "" || d.Status != store.DomainReady {
+		t.Fatalf("off: domain = %+v", d)
+	}
+}
+
+// Manual mode: the checks never apply a changed setting to an existing identity; only ApplyMailFrom (the admin's
+// explicit change) does, and the records then follow the identity.
+func TestManualLabelOnlyByExplicitChange(t *testing.T) {
+	st, p, ses, _ := setup(t)
+	ctx := context.Background()
+	p.DNS = nil
+	p.Resolver = newResolver()
+	ses.exists, ses.mailFrom = true, "send.elsewhere.example"
+	if _, err := st.RegisterSender(ctx, "platform", "a@elsewhere.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	setLabel(t, st, "elsewhere.example", "bounce")
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ses.puts != 0 || ses.mailFrom != "send.elsewhere.example" {
+		t.Fatalf("the check changed an existing identity: puts %d, mail from %q", ses.puts, ses.mailFrom)
+	}
+	d, _ := st.DomainByName(ctx, "elsewhere.example")
+	if r := domains.ExpectedRecords(d, ""); r[0].Name != "send.elsewhere.example" {
+		t.Fatalf("records do not follow the identity: %+v", r)
+	}
+	mf, applied, err := p.ApplyMailFrom(ctx, d)
+	if err != nil || !applied || mf != "bounce.elsewhere.example" || ses.puts != 1 || ses.mailFrom != "bounce.elsewhere.example" ||
+		ses.behavior != types.BehaviorOnMxFailureUseDefaultValue {
+		t.Fatalf("apply = %q %v %v; puts %d, mail from %q", mf, applied, err, ses.puts, ses.mailFrom)
+	}
+	got, err := p.CheckNow(ctx, d.Domain)
+	if err != nil || got.MailFrom == nil || *got.MailFrom != "bounce.elsewhere.example" {
+		t.Fatalf("after apply = %+v, %v", got, err)
+	}
+	if r := domains.ExpectedRecords(got, ""); r[0].Name != "bounce.elsewhere.example" {
+		t.Fatalf("records after apply: %+v", r)
+	}
+	// Turned off explicitly.
+	got.MailFromLabel = ""
+	if mf, applied, err := p.ApplyMailFrom(ctx, got); err != nil || !applied || mf != "" || ses.mailFrom != "" || ses.puts != 2 {
+		t.Fatalf("apply off = %q %v %v; mail from %q", mf, applied, err, ses.mailFrom)
+	}
+	// No identity yet: nothing to change; the identity is created with the setting.
+	ses.exists = false
+	if _, applied, err := p.ApplyMailFrom(ctx, store.Domain{Domain: "new.example", MailFromLabel: "mf"}); err != nil || applied {
+		t.Fatalf("apply without an identity = %v, %v", applied, err)
+	}
+}
+
+// A manual domain without an identity gets one with the MAIL FROM of its setting; with the setting off, none.
+func TestManualNewIdentityUsesTheLabel(t *testing.T) {
+	st, p, ses, _ := setup(t)
+	ctx := context.Background()
+	p.DNS = nil
+	p.Resolver = newResolver()
+	if _, err := st.RegisterSender(ctx, "platform", "a@elsewhere.example"); err != nil {
+		t.Fatal(err)
+	}
+	setLabel(t, st, "elsewhere.example", "rp")
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ses.created != 1 || ses.mailFrom != "rp.elsewhere.example" {
+		t.Fatalf("created %d, mail from %q", ses.created, ses.mailFrom)
+	}
+	if err := st.AllowZone(ctx, "platform", "third.example"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RegisterSender(ctx, "platform", "a@third.example"); err != nil {
+		t.Fatal(err)
+	}
+	setLabel(t, st, "third.example", "")
+	ses.exists, ses.mailFrom = false, ""
+	puts := ses.puts
+	if _, err := p.CheckNow(ctx, "third.example"); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := st.DomainByName(ctx, "third.example")
+	if ses.puts != puts || d.MailFrom == nil || *d.MailFrom != "" {
+		t.Fatalf("off: puts %d → %d, domain %+v", puts, ses.puts, d)
+	}
+	for _, r := range domains.ExpectedRecords(d, "") {
+		if r.Type != "CNAME" {
+			t.Fatalf("off: records = %+v", r)
+		}
 	}
 }

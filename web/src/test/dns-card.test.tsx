@@ -19,6 +19,7 @@ function dns(over: Partial<DomainDns['domain']> = {}, records?: DnsRecord[], aut
       ready_since: null,
       ses_identity: true,
       mail_from: 'send.mail.example',
+      mail_from_label: 'send',
       identity_existing: false,
       ...over,
     },

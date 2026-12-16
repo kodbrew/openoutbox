@@ -2,22 +2,23 @@ import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Globe, Plus, SlidersHorizontal, TriangleAlert } from 'lucide-react'
+import { Globe, Pencil, Plus, SlidersHorizontal, TriangleAlert } from 'lucide-react'
 import { put, seg } from '@/lib/api'
 import { AdminOnly } from '@/lib/session'
 import { useApps, useDomains, domainOf } from '@/lib/queries'
-import type { Domain, DomainStatus } from '@/lib/types'
+import type { Domain, DomainDns, DomainStatus } from '@/lib/types'
 import { dateTime, relative } from '@/lib/format'
 import { BackLink, PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
-import { DnsCard } from '@/components/dns-card'
+import { DnsCard, dnsKey } from '@/components/dns-card'
+import { MailFromDialog, MailFromInfo } from '@/components/mail-from'
 import { DomainStatusBadge } from '@/components/status'
 import { Confirm } from '@/components/confirm'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
+import { Badge, Empty, ErrorNote, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
 
 /** A domain's status detail in plain words. */
 export function explainDetail(detail: string): string {
@@ -216,6 +217,7 @@ export function DomainPage() {
   const apps = useApps()
   const qc = useQueryClient()
   const [statusOpen, setStatusOpen] = useState(false)
+  const [mailFromOpen, setMailFromOpen] = useState(false)
   const [status, setStatus] = useState<DomainStatus>('pending')
   const d = q.data?.find((x) => x.domain === domain)
   const users = (apps.data ?? []).filter((a) => (a.sender_rules ?? []).some((r) => domainOf(r) === domain))
@@ -281,8 +283,17 @@ export function DomainPage() {
                 </dd>
               </div>
               <div>
-                <dt className="text-xs text-muted">MAIL FROM domain</dt>
-                <dd>{d.mail_from ? <Mono className="text-ink">{d.mail_from}</Mono> : <span className="text-muted">none (SES default)</span>}</dd>
+                <dt className="flex items-center justify-between text-xs text-muted">
+                  MAIL FROM domain
+                  <AdminOnly>
+                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5" onClick={() => setMailFromOpen(true)}>
+                      <Pencil /> Change
+                    </Button>
+                  </AdminOnly>
+                </dt>
+                <dd>
+                  <MailFromInfo d={d} />
+                </dd>
               </div>
               <div>
                 <dt className="text-xs text-muted">Last check</dt>
@@ -310,6 +321,14 @@ export function DomainPage() {
           )}
         </Panel>
       </div>
+      {d && (
+        <MailFromDialog
+          d={d}
+          open={mailFromOpen}
+          onOpenChange={setMailFromOpen}
+          mxHost={qc.getQueryData<DomainDns>(dnsKey(domain))?.records.find((r) => r.type === 'MX')?.value}
+        />
+      )}
       <Confirm
         open={statusOpen}
         onOpenChange={setStatusOpen}

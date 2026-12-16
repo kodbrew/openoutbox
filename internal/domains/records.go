@@ -26,8 +26,37 @@ type Record struct {
 	Priority int    `json:"priority,omitempty"` // MX only
 }
 
-// MailFrom is the custom MAIL FROM domain of domain.
-func MailFrom(domain string) string { return "send." + domain }
+// DefaultMailFromLabel is the MAIL FROM label of a new domain: its MAIL FROM domain is send.<domain>.
+const DefaultMailFromLabel = "send"
+
+// MailFrom is the default custom MAIL FROM domain of domain (send.<domain>).
+func MailFrom(domain string) string { return MailFromFor(domain, DefaultMailFromLabel) }
+
+// MailFromFor is the custom MAIL FROM domain <label>.<domain>, or "" when label is "" (custom MAIL FROM off).
+func MailFromFor(domain, label string) string {
+	if label == "" {
+		return ""
+	}
+	return label + "." + domain
+}
+
+// WantedMailFrom is the MAIL FROM domain d's setting asks for ("" when it is off).
+func WantedMailFrom(d store.Domain) string { return MailFromFor(d.Domain, d.MailFromLabel) }
+
+// ValidMailFromLabel reports whether label can be a MAIL FROM label of domain: one DNS label (lower-case letters,
+// digits and inner hyphens, 1 to 63 characters) and a whole name within 253 characters. "" is not a label (it means
+// off), so the MAIL FROM domain can never be the domain itself.
+func ValidMailFromLabel(domain, label string) bool {
+	if label == "" || len(label) > 63 || len(label)+1+len(domain) > 253 || label[0] == '-' || label[len(label)-1] == '-' {
+		return false
+	}
+	for _, c := range label {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 func regionOr(region string) string {
 	if region == "" {
@@ -36,17 +65,24 @@ func regionOr(region string) string {
 	return region
 }
 
-// Records returns the records every sender domain needs: send.<domain> MX (the region's SES feedback host) and SPF
-// TXT, and one DKIM CNAME per SES Easy DKIM token. DMARC is not here: it is written (or asked for) only when missing.
+// Records returns the records a sender domain with the default MAIL FROM label needs: send.<domain> MX (the region's
+// SES feedback host) and SPF TXT, and one DKIM CNAME per SES Easy DKIM token. DMARC is not here: it is written (or
+// asked for) only when missing.
 func Records(domain, region string, dkimTokens []string) []Record {
 	return recordsFor(domain, MailFrom(domain), region, dkimTokens)
 }
 
+// WantedRecords are the records d's settings ask for: the MX and SPF records of its MAIL FROM setting (none when it
+// is off) and its DKIM CNAMEs. The Cloudflare path writes these.
+func WantedRecords(d store.Domain, region string) []Record {
+	return recordsFor(d.Domain, WantedMailFrom(d), region, d.DKIMTokens)
+}
+
 // ExpectedRecords are the records d needs as its SES identity is set up: the MX and SPF records of the identity's
-// own MAIL FROM domain (none when it has no custom MAIL FROM; send.<domain> before the identity was read) and its DKIM
-// CNAMEs. For an identity OpenOutbox created this is Records.
+// own MAIL FROM domain (none when it has no custom MAIL FROM; before the identity was read, those of the domain's
+// MAIL FROM setting) and its DKIM CNAMEs.
 func ExpectedRecords(d store.Domain, region string) []Record {
-	mailFrom := MailFrom(d.Domain)
+	mailFrom := WantedMailFrom(d)
 	if d.MailFrom != nil {
 		mailFrom = *d.MailFrom
 	}

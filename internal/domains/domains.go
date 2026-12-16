@@ -2,13 +2,15 @@
 // MAIL FROM, and its DNS records. Each domain has a DNS mode, decided at its first check:
 //
 //   - auto: the domain is a zone (or under a zone) of the configured Cloudflare account, and the leader writes the
-//     records there: three DKIM CNAMEs, send.<domain> MX and SPF TXT; _dmarc TXT only at the zone apex and only when none
+//     records there: three DKIM CNAMEs, the MAIL FROM domain's MX and SPF TXT (send.<domain> unless the domain's MAIL
+//     FROM setting says otherwise; none when it is off); _dmarc TXT only at the zone apex and only when none
 //     exists (a subdomain inherits the apex policy and never gets a weaker one). An existing record with other content is
 //     never overwritten: the domain is marked broken (dns_conflict) for a person to look at.
 //   - manual: any other domain (or every domain without a Cloudflare token). The leader creates the SES identity only
 //     when it is missing; an identity that already exists is only read, never changed, and the records follow its own
-//     settings (its MAIL FROM domain and DKIM tokens). The operator publishes the records (LookupDomain lists them),
-//     and the domain stays pending until public DNS has them.
+//     settings (its MAIL FROM domain and DKIM tokens). The only exception is an admin changing the domain's MAIL FROM
+//     setting (ApplyMailFrom). The operator publishes the records (LookupDomain lists them), and the domain stays
+//     pending until public DNS has them.
 //
 // In both modes the status comes from SES: ready when verified, DKIM and MAIL FROM succeeded (and, manual, the records
 // resolve); a ready domain that stops passing is broken.
@@ -195,13 +197,13 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// ensureIdentity creates the SES identity (Easy DKIM RSA-2048, MAIL FROM send.<domain>) when it is missing; it fills
-// d's DKIM tokens, MAIL FROM and identity origin and returns the identity as SES reports it.
+// ensureIdentity creates the SES identity (Easy DKIM RSA-2048, the MAIL FROM of the domain's setting) when it is
+// missing; it fills d's DKIM tokens, MAIL FROM and identity origin and returns the identity as SES reports it.
 //
 // manual (no Cloudflare zone): an identity that already existed at the domain's first check is only read, never
 // changed, so a hand-managed setup stays as it is. An identity OpenOutbox created gets its MAIL FROM only when it has
-// none (a creation interrupted before that step). auto: the MAIL FROM is set to send.<domain>, the records written
-// on Cloudflare.
+// none (a creation interrupted before that step). auto: the MAIL FROM follows the setting (set, or turned off), the
+// records written on Cloudflare.
 func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain, manual bool) (*sesv2.GetEmailIdentityOutput, error) {
 	ident, err := p.SES.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(d.Domain)})
 	switch {
@@ -236,22 +238,53 @@ func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain, manua
 	if ident.MailFromAttributes != nil {
 		current = aws.ToString(ident.MailFromAttributes.MailFromDomain)
 	}
-	want := MailFrom(d.Domain)
+	want := WantedMailFrom(*d)
 	set := current != want
 	if manual {
-		set = d.IdentityOrigin == store.IdentityCreated && current == ""
+		set = d.IdentityOrigin == store.IdentityCreated && current == "" && want != ""
 	}
 	if set {
-		if _, err := p.SES.PutEmailIdentityMailFromAttributes(ctx, &sesv2.PutEmailIdentityMailFromAttributesInput{
-			EmailIdentity: aws.String(d.Domain), MailFromDomain: aws.String(want),
-			BehaviorOnMxFailure: types.BehaviorOnMxFailureUseDefaultValue,
-		}); err != nil {
-			return nil, fmt.Errorf("mail from: %w", err)
+		if err := p.putMailFrom(ctx, d.Domain, want); err != nil {
+			return nil, err
 		}
 		current = want
 	}
 	d.MailFrom = &current
 	return ident, nil
+}
+
+// putMailFrom sets the identity's custom MAIL FROM domain, falling back to SES's own domain while its MX record is
+// missing (USE_DEFAULT_VALUE), or turns the custom MAIL FROM off when mailFrom is "" (no MailFromDomain).
+func (p *Provisioner) putMailFrom(ctx context.Context, domain, mailFrom string) error {
+	in := &sesv2.PutEmailIdentityMailFromAttributesInput{EmailIdentity: aws.String(domain)}
+	if mailFrom != "" {
+		in.MailFromDomain = aws.String(mailFrom)
+		in.BehaviorOnMxFailure = types.BehaviorOnMxFailureUseDefaultValue
+	}
+	if _, err := p.SES.PutEmailIdentityMailFromAttributes(ctx, in); err != nil {
+		return fmt.Errorf("mail from: %w", err)
+	}
+	p.Log.InfoContext(ctx, "ses mail from set", slog.String("event", "domain.mail_from_set"), slog.String("domain", domain),
+		slog.String("mail_from", mailFrom))
+	return nil
+}
+
+// ApplyMailFrom gives d's SES identity the MAIL FROM of d's setting (d.MailFromLabel) at once: an admin changed the
+// setting. It is the only way a manual domain's existing identity is changed. It returns the identity's MAIL FROM
+// domain now, and false when there is no identity yet (the identity is created with the setting at the next check).
+func (p *Provisioner) ApplyMailFrom(ctx context.Context, d store.Domain) (string, bool, error) {
+	_, err := p.SES.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(d.Domain)})
+	if sesNotFound(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("get identity: %w", err)
+	}
+	want := WantedMailFrom(d)
+	if err := p.putMailFrom(ctx, d.Domain, want); err != nil {
+		return "", false, err
+	}
+	return want, true, nil
 }
 
 func reason(dkimOK, mfOK, verified bool) string {
@@ -285,7 +318,7 @@ func (p *Provisioner) setStatus(ctx context.Context, d *store.Domain, before, st
 // ensureDNS creates the missing records. It returns the name of a record that exists with other content (a conflict
 // the service does not resolve by itself), or "".
 func (p *Provisioner) ensureDNS(ctx context.Context, zoneID, zone string, d *store.Domain) (string, error) {
-	for _, rec := range Records(d.Domain, p.Region, d.DKIMTokens) {
+	for _, rec := range WantedRecords(*d, p.Region) {
 		r := rec.cloudflare()
 		have, err := p.DNS.Find(ctx, zoneID, r.Type, r.Name)
 		if err != nil {

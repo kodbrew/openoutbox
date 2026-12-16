@@ -261,19 +261,21 @@ type domainView struct {
 	ReadySince *time.Time `json:"ready_since"`
 	Identity   bool       `json:"ses_identity"` // DKIM tokens known: the SES identity exists
 	// MailFrom is the MAIL FROM domain the records are for: the identity's own once it was read ("" when it has none),
-	// send.<domain> before.
+	// the setting's before.
 	MailFrom string `json:"mail_from"`
+	// MailFromLabel is the MAIL FROM setting: <label>.<domain>, or "" for no custom MAIL FROM.
+	MailFromLabel string `json:"mail_from_label"`
 	// IdentityExisting: the SES identity existed before OpenOutbox's first check; a manual domain's is never changed.
 	IdentityExisting bool `json:"identity_existing"`
 }
 
 func viewDomain(d store.Domain) domainView {
-	mf := domains.MailFrom(d.Domain)
+	mf := domains.WantedMailFrom(d)
 	if d.MailFrom != nil {
 		mf = *d.MailFrom
 	}
 	return domainView{Domain: d.Domain, Status: d.Status, Detail: d.Detail, DNSMode: d.DNSMode, CheckedAt: d.CheckedAt,
-		ReadySince: d.ReadySince, Identity: len(d.DKIMTokens) > 0, MailFrom: mf,
+		ReadySince: d.ReadySince, Identity: len(d.DKIMTokens) > 0, MailFrom: mf, MailFromLabel: d.MailFromLabel,
 		IdentityExisting: d.IdentityOrigin == store.IdentityExisting}
 }
 
@@ -387,6 +389,87 @@ func (s *Server) checkDomain(w http.ResponseWriter, r *http.Request) error {
 		return audit{action: "domain.check", target: name, before: viewDomain(before), after: viewDomain(after)}, nil
 	}); err != nil {
 		return err
+	}
+	return ok(w, map[string]any{"domain": viewDomain(after)})
+}
+
+// setMailFrom changes the domain's MAIL FROM setting: {"enabled": true, "label": "bounce"} for bounce.<domain>, or
+// {"enabled": false} for no custom MAIL FROM. It is an explicit change, so it is applied to the SES identity at once,
+// in every DNS mode (a manual domain's existing identity is changed only this way), with
+// BehaviorOnMxFailure=USE_DEFAULT_VALUE. The setting, the SES call and the audit row are one transaction: a failed SES
+// call changes nothing and leaves domain.mail_from_failed. Then the domain is checked (auto: the records are written).
+func (s *Server) setMailFrom(w http.ResponseWriter, r *http.Request) error {
+	if s.Domains == nil {
+		return newErr(http.StatusConflict, "automation_off",
+			"the MAIL FROM setting is applied by the domain checks, which are off (they run with OPENOUTBOX_SENDER=ses)")
+	}
+	var b struct {
+		Enabled *bool  `json:"enabled"`
+		Label   string `json:"label"`
+	}
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	if b.Enabled == nil {
+		return errInvalid("enabled is required")
+	}
+	name := strings.ToLower(r.PathValue("domain"))
+	label := ""
+	if *b.Enabled {
+		label = strings.ToLower(strings.TrimSpace(b.Label))
+		if !domains.ValidMailFromLabel(name, label) {
+			return newErr(http.StatusBadRequest, "invalid_mail_from_label",
+				"the label must be one DNS label: letters, digits and inner hyphens, up to 63 characters")
+		}
+	}
+	var after store.Domain
+	err := s.change(r, func(tx *store.Store) (audit, error) {
+		before, err := tx.DomainByName(r.Context(), name)
+		if errors.Is(err, store.ErrNotFound) {
+			return audit{}, errNotFound("domain")
+		}
+		if err != nil {
+			return audit{}, err
+		}
+		d := before
+		d.MailFromLabel = label
+		mf, applied, err := s.Domains.ApplyMailFrom(r.Context(), d)
+		if err != nil {
+			return audit{}, err
+		}
+		var now *string
+		if applied {
+			now = &mf
+		}
+		if err := tx.SetMailFromLabel(r.Context(), name, label, now); err != nil {
+			return audit{}, err
+		}
+		if after, err = tx.DomainByName(r.Context(), name); err != nil {
+			return audit{}, err
+		}
+		return audit{action: "domain.mail_from", target: name, before: viewDomain(before),
+			after: map[string]any{"domain": viewDomain(after), "ses_changed": applied}}, nil
+	})
+	var ae *apiError
+	if err != nil && !errors.As(err, &ae) && !errors.Is(err, store.ErrNotFound) {
+		if aerr := s.change(r, func(*store.Store) (audit, error) {
+			return audit{action: "domain.mail_from_failed", target: name,
+				after: map[string]any{"label": label, "error": err.Error()}}, nil
+		}); aerr != nil {
+			s.Log.ErrorContext(r.Context(), "mail from audit failed", slog.String("event", "admin.audit_failed"), obs.Err(aerr))
+		}
+		return newErr(http.StatusBadGateway, "mail_from_failed", "SES refused the change: %v", err)
+	}
+	if err != nil {
+		return err
+	}
+	// Check at once: the status follows SES again, and on Cloudflare the new records are written. A failure here only
+	// delays that to the next scheduled check.
+	if d, cerr := s.Domains.CheckNow(r.Context(), name); cerr == nil {
+		after = d
+	} else {
+		s.Log.WarnContext(r.Context(), "domain check after a MAIL FROM change failed", slog.String("event", "domain.check_error"),
+			slog.String("domain", name), obs.Err(cerr))
 	}
 	return ok(w, map[string]any{"domain": viewDomain(after)})
 }

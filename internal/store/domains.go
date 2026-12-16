@@ -44,6 +44,9 @@ type Domain struct {
 	// IdentityOrigin says who made the SES identity: IdentityCreated (OpenOutbox), IdentityExisting (it existed at the
 	// domain's first check) or "" (not read yet). A manual domain's existing identity is never changed.
 	IdentityOrigin string
+	// MailFromLabel is the MAIL FROM setting: the custom MAIL FROM domain is <label>.<domain> (default send), none when
+	// it is "". The provisioner applies it to identities it manages; MailFrom is what the identity really has.
+	MailFromLabel string
 }
 
 // SES identity origins (domains.identity_origin).
@@ -127,10 +130,11 @@ func (s *Store) RegisterSender(ctx context.Context, appSlug, address string) (Se
 }
 
 const domainCols = `d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since, coalesce(d.dns_mode, ''),
-	d.mail_from, coalesce(d.identity_origin, '')`
+	d.mail_from, coalesce(d.identity_origin, ''), d.mail_from_label`
 
 func domainDest(d *Domain) []any {
-	return []any{&d.Domain, &d.Status, &d.Detail, &d.DKIMTokens, &d.CheckedAt, &d.ReadySince, &d.DNSMode, &d.MailFrom, &d.IdentityOrigin}
+	return []any{&d.Domain, &d.Status, &d.Detail, &d.DKIMTokens, &d.CheckedAt, &d.ReadySince, &d.DNSMode, &d.MailFrom,
+		&d.IdentityOrigin, &d.MailFromLabel}
 }
 
 func scanDomain(row pgx.Row, d *Domain) error {
@@ -228,5 +232,16 @@ func (s *Store) SaveDomainCheck(ctx context.Context, d Domain, next time.Duratio
 		next_check_at = now() + $5::interval, dns_mode = coalesce(NULLIF($6, ''), dns_mode),
 		mail_from = coalesce($7, mail_from), identity_origin = coalesce(NULLIF($8, ''), identity_origin) WHERE domain = $1`,
 		d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String(), d.DNSMode, d.MailFrom, d.IdentityOrigin)
+	return err
+}
+
+// SetMailFromLabel changes the domain's MAIL FROM setting ("" turns the custom MAIL FROM off). mailFrom, when not nil,
+// is what the SES identity has now (the caller applied the setting); the next check is due at once either way.
+func (s *Store) SetMailFromLabel(ctx context.Context, domain, label string, mailFrom *string) error {
+	tag, err := s.db.Exec(ctx, `UPDATE domains SET mail_from_label = $2, mail_from = coalesce($3, mail_from),
+		next_check_at = now() WHERE domain = $1`, strings.ToLower(domain), label, mailFrom)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
 	return err
 }

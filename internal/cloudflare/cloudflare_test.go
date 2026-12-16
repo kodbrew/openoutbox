@@ -21,6 +21,8 @@ func TestAllowed(t *testing.T) {
 		{"TXT", "_dmarc.acme.example"},
 		{"TXT", "_acme-challenge.smtp.example.com"},
 		{"TXT", "_acme-challenge.example.com"},
+		{"MX", "bounce.acme.example"}, // a MAIL FROM label other than send
+		{"TXT", "mail-from.acme.example"},
 	}
 	for _, c := range ok {
 		if !Allowed(c[0], c[1]) {
@@ -34,7 +36,9 @@ func TestAllowed(t *testing.T) {
 		{"CNAME", "www.acme.example"},
 		{"CNAME", "_domainkey.acme.example"},
 		{"CNAME", "_x._domainkey.acme.example"},
-		{"TXT", "mail.acme.example"},
+		{"TXT", "_mail.acme.example"},
+		{"MX", "_x.acme.example"},
+		{"MX", "-x.acme.example"},
 		{"MX", "send.com"},
 		{"AAAA", "_acme-challenge.example.com"},
 		{"NS", "send.acme.example"},
@@ -43,6 +47,38 @@ func TestAllowed(t *testing.T) {
 		if Allowed(c[0], c[1]) {
 			t.Errorf("allowed %s %s", c[0], c[1])
 		}
+	}
+}
+
+// Whatever the MAIL FROM label, only SES's MAIL FROM records can be written there; Delete stays as narrow as before.
+func TestAllowedRecordContent(t *testing.T) {
+	prio := 10
+	ok := []Record{
+		{Type: "MX", Name: "bounce.acme.example", Content: "feedback-smtp.eu-central-1.amazonses.com", Priority: &prio},
+		{Type: "TXT", Name: "bounce.acme.example", Content: "v=spf1 include:amazonses.com ~all"},
+		{Type: "TXT", Name: "send.acme.example", Content: `"v=spf1 include:amazonses.com ~all"`},
+		{Type: "TXT", Name: "_dmarc.acme.example", Content: "v=DMARC1; p=none;"},
+		{Type: "CNAME", Name: "t._domainkey.acme.example", Content: "t.dkim.amazonses.com"},
+	}
+	for _, r := range ok {
+		if !AllowedRecord(r) {
+			t.Errorf("refused %+v", r)
+		}
+	}
+	bad := []Record{
+		{Type: "MX", Name: "mail.acme.example", Content: "mx.evil.example"},
+		{Type: "MX", Name: "send.acme.example", Content: "amazonses.com.evil.example"},
+		{Type: "TXT", Name: "www.acme.example", Content: "google-site-verification=x"},
+		{Type: "TXT", Name: "bounce.acme.example", Content: "v=spf1 include:evil.example ~all"},
+	}
+	for _, r := range bad {
+		if AllowedRecord(r) {
+			t.Errorf("allowed %+v", r)
+		}
+	}
+	if deletable("MX", "bounce.acme.example") || deletable("TXT", "www.acme.example") || !deletable("TXT", "_acme-challenge.acme.example") ||
+		!deletable("TXT", "send.acme.example") {
+		t.Error("deletable")
 	}
 }
 

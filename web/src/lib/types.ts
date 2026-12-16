@@ -58,6 +58,8 @@ export interface Domain {
   ready_since: string | null
   ses_identity: boolean
   mail_from: string
+  /** The MAIL FROM setting: `<label>.<domain>`, or '' for no custom MAIL FROM. */
+  mail_from_label: string
   identity_existing: boolean
 }
 
