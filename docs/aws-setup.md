@@ -1,0 +1,292 @@
+---
+description: Prepare an AWS account so OpenOutbox can send through Amazon SES and read bounce, complaint and delivery events.
+---
+
+# AWS setup
+
+This guide prepares an AWS account so OpenOutbox can send mail and read bounce, complaint and delivery events. You do
+it once per AWS account and region.
+
+What you set up:
+
+1. a verified sender domain in SES (by hand, or automatically through Cloudflare);
+2. SES production access;
+3. a configuration set that sends events to an SNS topic, and an SQS queue subscribed to that topic;
+4. an IAM user (or role) with a small policy, and the OpenOutbox settings that point at all of the above.
+
+Placeholders used below: `<REGION>` (for example `eu-central-1`), `<ACCOUNT_ID>` (12 digits), `<DOMAIN>` (your sender
+domain, for example `example.com`), `<CONFIG_SET_NAME>`, `<TOPIC_NAME>` and `<QUEUE_NAME>`. Any names work; this guide
+uses `openoutbox` for the configuration set and `openoutbox-events` for the topic and the queue.
+
+Use one region for everything: SES, SNS and SQS. OpenOutbox calls SES and SQS in `OPENOUTBOX_SES_REGION` (default
+`eu-central-1`).
+
+## 1. Sender domain
+
+OpenOutbox sends only from domains whose status is `ready` in its own database. A domain becomes `ready` in one of two
+ways.
+
+### Option A: by hand
+
+1. In the SES console, open **Identities** and create a **Domain** identity for `<DOMAIN>`. Keep **Easy DKIM** on
+   (RSA 2048-bit).
+2. Optional but recommended: set a **custom MAIL FROM domain**, for example `send.<DOMAIN>`, with "use default MAIL FROM
+   domain" as the behaviour on MX failure. This aligns SPF with your domain for DMARC.
+3. Publish the DNS records SES shows you: three DKIM `CNAME` records, and for the MAIL FROM domain one `MX` record
+   (`feedback-smtp.<REGION>.amazonses.com`, priority 10) and one `TXT` record (`v=spf1 include:amazonses.com ~all`).
+   Add a DMARC record at `_dmarc.<DOMAIN>` if you have none (`v=DMARC1; p=none;` is a safe start).
+4. Wait until SES shows the identity as **Verified**.
+5. Tell OpenOutbox the domain is ready:
+
+   ```sh
+   openoutbox admin domain-set -domain <DOMAIN> -status ready
+   ```
+
+With the AWS CLI, steps 1 and 2 are:
+
+```sh
+aws sesv2 create-email-identity --region <REGION> --email-identity <DOMAIN>
+aws sesv2 put-email-identity-mail-from-attributes --region <REGION> --email-identity <DOMAIN> \
+  --mail-from-domain send.<DOMAIN> --behavior-on-mx-failure USE_DEFAULT_VALUE
+```
+
+### Option B: automatically, with Cloudflare DNS
+
+If your domains are on Cloudflare, OpenOutbox can do all of option A by itself. Set `OPENOUTBOX_CLOUDFLARE_TOKEN` (or
+`OPENOUTBOX_CLOUDFLARE_TOKEN_FILE`) together with `OPENOUTBOX_SENDER=ses`. The leader then checks every registered
+domain (every minute while it is being set up, every 6 hours once it is ready) and:
+
+1. finds the Cloudflare zone that holds the domain;
+2. creates the SES identity if it is missing (Easy DKIM, RSA 2048-bit) and sets the MAIL FROM domain to
+   `send.<DOMAIN>`;
+3. creates the missing DNS records: the three DKIM `CNAME` records, the `send.<DOMAIN>` `MX` and SPF `TXT` records, and
+   `_dmarc.<DOMAIN>` (`v=DMARC1; p=none;`) only at the zone apex and only when no DMARC record exists;
+4. marks the domain `ready` once SES reports it verified, with DKIM and MAIL FROM successful.
+
+It never overwrites a DNS record with different content. A conflicting record marks the domain `broken` (detail
+`dns_conflict:<name>`) for you to fix. A `ready` domain that stops passing the SES checks also becomes `broken`, and
+sending from it stops.
+
+Register a domain with `openoutbox admin domain-set -domain <DOMAIN> -status pending`, or let an application register
+its own sender addresses through `DomainService.RegisterSender` (allowed zones are set with
+`openoutbox admin zone-allow -app <app> -zone <DOMAIN>`).
+
+Important: while the Cloudflare token is set, every domain in OpenOutbox's database is checked this way. A domain that
+is not in the token's Cloudflare account is marked `external` and does not send, even if you set it to `ready` by hand.
+If some of your domains are on another DNS provider, use option A for all of them and leave the token unset. There is
+no switch to use the token only for the SMTP certificate (`OPENOUTBOX_SMTP_ACME=1`): with `OPENOUTBOX_SENDER=ses`, setting
+it turns the domain automation on.
+
+The Cloudflare API token needs **Zone: Read** and **DNS: Edit**, limited to the zones you send from. OpenOutbox writes
+only these records, and refuses any other name or type before calling Cloudflare:
+
+| Name | Type | Why |
+|---|---|---|
+| `<selector>._domainkey.<DOMAIN>` | CNAME | SES Easy DKIM |
+| `send.<DOMAIN>` | MX, TXT | custom MAIL FROM and SPF |
+| `_dmarc.<DOMAIN>` | TXT | only when none exists |
+| `_acme-challenge.<host>` | TXT | the SMTP certificate (`OPENOUTBOX_SMTP_ACME=1`), removed after validation |
+
+## 2. Production access
+
+A new SES account is in the **sandbox**: it can send only to verified addresses, and only 200 messages a day. In the
+SES console, open **Account dashboard** and choose **Request production access**. Describe what you send, how
+recipients sign up, and how you handle bounces and complaints (OpenOutbox suppresses hard bounces and complaints, and
+stops an application whose bounce or complaint rate gets too high).
+
+In the sandbox you can still test with the SES mailbox simulator (for example `success@simulator.amazonses.com` and
+`bounce@simulator.amazonses.com`). OpenOutbox's test tokens really send only to the simulator and to the addresses in
+`OPENOUTBOX_TEST_ALLOW`.
+
+After production access is granted, note the account's sending rate and set `OPENOUTBOX_MAX_RATE` (recipients per
+second for queued mail) a little below it. OpenOutbox reads the 24-hour quota from SES itself every 15 minutes
+(`OPENOUTBOX_ACCOUNT_DAILY` is used only until the first read).
+
+## 3. Feedback events: configuration set, SNS and SQS
+
+OpenOutbox learns about bounces, complaints, deliveries and rejects from SES events. The path is:
+
+```text
+SES configuration set  ->  SNS topic  ->  SQS queue  ->  OpenOutbox (the leader long-polls the queue)
+```
+
+There is no inbound webhook, so OpenOutbox needs no public endpoint for this. Without these settings, mail still
+sends, but bounced addresses are not suppressed, message statuses stop at `sent`, and application reputation is not
+tracked.
+
+1. **SNS topic.** Create a standard topic `<TOPIC_NAME>`:
+
+   ```sh
+   aws sns create-topic --region <REGION> --name <TOPIC_NAME>
+   ```
+
+2. **SQS queue.** Create a standard queue `<QUEUE_NAME>` with the default settings (OpenOutbox sets a 60-second
+   visibility timeout on each receive and deletes a message only after it has stored the event). A dead-letter queue is
+   optional.
+
+   ```sh
+   aws sqs create-queue --region <REGION> --queue-name <QUEUE_NAME>
+   ```
+
+3. **Queue access policy.** Allow the topic to deliver to the queue. In the SQS console, edit the queue's access policy
+   and add:
+
+   ```json
+   {
+     "Effect": "Allow",
+     "Principal": { "Service": "sns.amazonaws.com" },
+     "Action": "sqs:SendMessage",
+     "Resource": "arn:aws:sqs:<REGION>:<ACCOUNT_ID>:<QUEUE_NAME>",
+     "Condition": { "ArnEquals": { "aws:SourceArn": "arn:aws:sns:<REGION>:<ACCOUNT_ID>:<TOPIC_NAME>" } }
+   }
+   ```
+
+4. **Subscription.** Subscribe the queue to the topic. Leave **raw message delivery off**: OpenOutbox can read both
+   forms, but with the SNS envelope every event has a unique id (the SNS message id), which OpenOutbox uses to ignore
+   repeated deliveries.
+
+   ```sh
+   aws sns subscribe --region <REGION> --protocol sqs \
+     --topic-arn arn:aws:sns:<REGION>:<ACCOUNT_ID>:<TOPIC_NAME> \
+     --notification-endpoint arn:aws:sqs:<REGION>:<ACCOUNT_ID>:<QUEUE_NAME>
+   ```
+
+5. **Configuration set and event destination.** Create the configuration set and send its events to the topic. Select
+   at least Bounce, Complaint, Delivery and Reject; Send and Delivery delay are recorded too.
+
+   ```sh
+   aws sesv2 create-configuration-set --region <REGION> --configuration-set-name <CONFIG_SET_NAME>
+   aws sesv2 create-configuration-set-event-destination --region <REGION> \
+     --configuration-set-name <CONFIG_SET_NAME> --event-destination-name sns-events \
+     --event-destination '{"Enabled":true,"MatchingEventTypes":["SEND","REJECT","BOUNCE","COMPLAINT","DELIVERY","DELIVERY_DELAY"],"SnsDestination":{"TopicArn":"arn:aws:sns:<REGION>:<ACCOUNT_ID>:<TOPIC_NAME>"}}'
+   ```
+
+   **Topic access policy.** If the topic has a restrictive access policy, or is encrypted with a customer managed KMS
+   key, SES needs explicit permission to publish to it. Allow it only for your account and this configuration set (in
+   the SNS console, edit the topic's access policy and add):
+
+   ```json
+   {
+     "Effect": "Allow",
+     "Principal": { "Service": "ses.amazonaws.com" },
+     "Action": "sns:Publish",
+     "Resource": "arn:aws:sns:<REGION>:<ACCOUNT_ID>:<TOPIC_NAME>",
+     "Condition": {
+       "StringEquals": {
+         "AWS:SourceAccount": "<ACCOUNT_ID>",
+         "AWS:SourceArn": "arn:aws:ses:<REGION>:<ACCOUNT_ID>:configuration-set/<CONFIG_SET_NAME>"
+       }
+     }
+   }
+   ```
+
+   With a customer managed KMS key, the key policy must also allow SES and SNS to use it.
+
+6. **OpenOutbox settings:**
+
+   ```sh
+   OPENOUTBOX_SES_CONFIG_SET=<CONFIG_SET_NAME>
+   OPENOUTBOX_SQS_QUEUE_URL=https://sqs.<REGION>.amazonaws.com/<ACCOUNT_ID>/<QUEUE_NAME>
+   ```
+
+   OpenOutbox sends every message with this configuration set and tags it (`kbmail_app`, `kbmail_message`, and for
+   SMTP mail `kbmail_via`), so each event finds its message and application. The tag names keep the prefix of earlier
+   releases for compatibility.
+
+Bounces of relayed SMTP mail: if you use the SMTP relay and a domain does not use SES email feedback forwarding, list
+it in `OPENOUTBOX_DSN_DOMAINS`; OpenOutbox then sends the original sender a bounce report itself. This also needs the
+event queue.
+
+## 4. IAM permissions
+
+Create an IAM user (or a role, if OpenOutbox runs on AWS) with only this policy. It is also in
+[`aws-ses-policy.json`](https://github.com/kodbrew/openoutbox/blob/master/docs/guides/aws-ses-policy.json). Replace the placeholders, and list each sender domain in the first
+statement.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SendFromOwnIdentities",
+      "Effect": "Allow",
+      "Action": ["ses:SendEmail", "ses:SendRawEmail"],
+      "Resource": [
+        "arn:aws:ses:<REGION>:<ACCOUNT_ID>:identity/<DOMAIN>",
+        "arn:aws:ses:<REGION>:<ACCOUNT_ID>:configuration-set/<CONFIG_SET_NAME>"
+      ]
+    },
+    {
+      "Sid": "ReadAccountQuota",
+      "Effect": "Allow",
+      "Action": ["ses:GetAccount"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadFeedbackQueue",
+      "Effect": "Allow",
+      "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage"],
+      "Resource": "arn:aws:sqs:<REGION>:<ACCOUNT_ID>:<QUEUE_NAME>"
+    },
+    {
+      "Sid": "OptionalDomainAutomation",
+      "Effect": "Allow",
+      "Action": ["ses:GetEmailIdentity", "ses:CreateEmailIdentity", "ses:PutEmailIdentityMailFromAttributes"],
+      "Resource": "arn:aws:ses:<REGION>:<ACCOUNT_ID>:identity/*"
+    }
+  ]
+}
+```
+
+What each statement is for:
+
+| Statement | Calls | When it is needed |
+|---|---|---|
+| `SendFromOwnIdentities` | SES v2 `SendEmail` (raw MIME) | always, with `OPENOUTBOX_SENDER=ses` |
+| `ReadAccountQuota` | SES v2 `GetAccount` (24-hour quota) | always, with `OPENOUTBOX_SENDER=ses`; this action does not take a resource |
+| `ReadFeedbackQueue` | SQS `ReceiveMessage`, `DeleteMessage` | with `OPENOUTBOX_SQS_QUEUE_URL` |
+| `OptionalDomainAutomation` | SES v2 `GetEmailIdentity`, `CreateEmailIdentity`, `PutEmailIdentityMailFromAttributes` | only with the Cloudflare automation (option B); remove it otherwise |
+
+Notes:
+
+- OpenOutbox sends with the SES v2 `SendEmail` call and raw content. `ses:SendRawEmail` is listed next to
+  `ses:SendEmail` so raw sends are allowed whichever of the two IAM evaluates; remove it only after testing.
+- With the domain automation, new domains are not known in advance. Either use `identity/*` in the first statement
+  too, or add each domain before you register it. With `identity/*`, OpenOutbox may send from every identity in the
+  account and region. To keep that small, run OpenOutbox in a dedicated AWS account (or one used only for SES).
+- OpenOutbox makes no SNS calls. The configuration set publishes to SNS, and SNS writes to SQS, under their own
+  permissions (step 3).
+- You can add an `aws:SourceIp` condition to each statement if OpenOutbox leaves through a fixed address.
+
+## 5. Credentials and settings
+
+OpenOutbox uses the standard AWS credential chain: environment variables, a shared credentials file, or an instance or
+task role. With Docker, put an access key in a credentials file mounted as a secret:
+
+```ini
+[default]
+aws_access_key_id = <ACCESS_KEY_ID>
+aws_secret_access_key = <SECRET_ACCESS_KEY>
+```
+
+```sh
+OPENOUTBOX_SENDER=ses
+OPENOUTBOX_SES_REGION=<REGION>
+AWS_SHARED_CREDENTIALS_FILE=/run/openoutbox/aws_credentials
+AWS_EC2_METADATA_DISABLED=true            # when not running on AWS
+OPENOUTBOX_SES_CONFIG_SET=<CONFIG_SET_NAME>
+OPENOUTBOX_SQS_QUEUE_URL=https://sqs.<REGION>.amazonaws.com/<ACCOUNT_ID>/<QUEUE_NAME>
+OPENOUTBOX_MAX_RATE=12                    # below your SES sending rate
+```
+
+`compose.yaml` in the repository shows the same settings. If outbound traffic goes through a proxy, set `HTTPS_PROXY`;
+OpenOutbox needs to reach `email.<REGION>.amazonaws.com` and `sqs.<REGION>.amazonaws.com`, plus `api.cloudflare.com`
+(and the ACME directory) when the Cloudflare features are on.
+
+## Check the setup
+
+1. Start OpenOutbox. With the event queue set, the log has a `feedback.start` line; with the Cloudflare token, a
+   `domain.start` line.
+2. Send a message with a test token to `success@simulator.amazonses.com`, then to `bounce@simulator.amazonses.com`.
+3. Within a minute the log shows `feedback.delivery` and `feedback.bounce` lines, and `GetMessage` reports the
+   statuses `delivered` and `bounced`.
