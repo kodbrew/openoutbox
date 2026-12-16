@@ -4,6 +4,7 @@
 //	openoutbox migrate               apply database migrations
 //	openoutbox healthcheck           exit 0 when the local API answers (container health check)
 //	openoutbox admin <command> ...   applications, sender rules, tokens and operator actions
+//	openoutbox user <command> ...    admin UI users (create, password-link)
 //
 // Configuration is read from the environment (OPENOUTBOX_*, see package env); every variable also has a _FILE form
 // (Docker secret path).
@@ -37,7 +38,9 @@ import (
 	"github.com/emersion/go-smtp"
 	"golang.org/x/crypto/acme"
 
+	"github.com/kodbrew/openoutbox/internal/admin"
 	"github.com/kodbrew/openoutbox/internal/api"
+	"github.com/kodbrew/openoutbox/internal/auth"
 	"github.com/kodbrew/openoutbox/internal/certs"
 	"github.com/kodbrew/openoutbox/internal/cloudflare"
 	"github.com/kodbrew/openoutbox/internal/db"
@@ -77,7 +80,9 @@ func main() {
 	case "migrate":
 		err = migrate(ctx)
 	case "admin":
-		err = admin(ctx, os.Args[2:], os.Stdout)
+		err = adminCmd(ctx, os.Args[2:], os.Stdout)
+	case "user":
+		err = userCmd(ctx, os.Args[2:], os.Stdout)
 	case "healthcheck":
 		err = healthcheck()
 	default:
@@ -91,7 +96,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | admin <noop|app-create|rule-add|reserve|domain-set|domain-dns|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | user <create|password-link> [flags] | admin <noop|app-create|rule-add|reserve|domain-set|domain-dns|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
 }
 
 // devMode: OPENOUTBOX_ENV=development (KB_ENV=development is accepted for compatibility).
@@ -243,12 +248,7 @@ func serve(ctx context.Context) error {
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true) // gRPC inside the internal overlay network (h2c)
 
-	errc := make(chan error, 2)
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errc <- err
-		}
-	}()
+	errc := make(chan error, 3)
 	// SMTP submission: enabled when OPENOUTBOX_SMTP_LISTEN is set. Certificate: OPENOUTBOX_SMTP_ACME=1 obtains it from Let's
 	// Encrypt (DNS-01 on Cloudflare; the leader renews, every replica serves it from Postgres), otherwise a file pair.
 	var smtpSrv *smtp.Server
@@ -358,15 +358,57 @@ func serve(ctx context.Context) error {
 		obs.Go(ctx, "feedback", func(ctx context.Context) { fb.Run(ctx, d.Leader) })
 		log.Info("ses feedback consumer started", slog.String("event", "feedback.start"))
 	}
-	// Retention: the leader applies the 7-day / 30-day / 13-month windows hourly. OPENOUTBOX_RETENTION:
-	// dry-run (default; counts only), on, off.
-	retMode, err := retention.ParseMode(env.Get("RETENTION"))
+	// Retention: the leader applies the content / address / row / suppression windows hourly. The mode
+	// (OPENOUTBOX_RETENTION: dry-run (default; counts only), on, off) and the periods come from the environment; the admin
+	// UI may override them in the settings table, and every run reads the effective values.
+	retCfg, err := retention.FromEnv()
 	if err != nil {
 		return err
 	}
-	ret := &retention.Job{Store: st, Log: log, Mode: retMode}
+	ret := &retention.Job{Store: st, Log: log, Settings: func(ctx context.Context) (retention.Config, error) {
+		stored, err := st.Settings(ctx)
+		if err != nil {
+			return retention.Config{}, err
+		}
+		c, _ := retention.Effective(stored, retCfg)
+		return c, nil
+	}}
 	obs.Go(ctx, "retention", func(ctx context.Context) { ret.Run(ctx, d.Leader) })
-	log.Info("retention job started", slog.String("event", "retention.start"), slog.String("mode", string(retMode)))
+	log.Info("retention job started", slog.String("event", "retention.start"), slog.String("env_mode", string(retCfg.Mode)))
+	// Admin UI (OPENOUTBOX_ADMIN_URL): on the API listener, or on OPENOUTBOX_ADMIN_LISTEN when set.
+	adminCfg, adminOn, err := admin.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	var adminSrv *http.Server
+	if adminOn {
+		region, _ := env.String("SES_REGION", "eu-central-1")
+		adm := &admin.Server{Store: st, Log: log, Cfg: adminCfg, Control: ctl, Thresholds: feedback.Thresholds{}.Policy(),
+			Domains: prov, Region: region, Retention: retCfg}
+		if adminCfg.OIDC.Issuer != "" {
+			adm.OIDC = auth.NewOIDC(adminCfg.OIDC)
+		}
+		if adminCfg.Listen != "" {
+			amux := http.NewServeMux()
+			adm.Routes(amux)
+			adminSrv = &http.Server{Addr: adminCfg.Listen, Handler: obs.Middleware(amux, obs.MiddlewareOptions{}),
+				ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10}
+			go func() {
+				if err := adminSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					errc <- fmt.Errorf("admin: %w", err)
+				}
+			}()
+		} else {
+			adm.Routes(mux)
+		}
+		log.Info("admin ui enabled", slog.String("event", "admin.start"), slog.String("listen", firstNonEmpty(adminCfg.Listen, addr)),
+			slog.Bool("local_auth", adminCfg.LocalAuth), slog.Bool("oidc", adm.OIDC != nil))
+	}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- err
+		}
+	}()
 	if acmeMgr != nil {
 		// The leader checks the certificate at start and every 6 hours; Ensure renews 30 days before expiry.
 		obs.Go(ctx, "acme-renewer", func(ctx context.Context) {
@@ -405,6 +447,9 @@ func serve(ctx context.Context) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(sctx)
+	if adminSrv != nil {
+		_ = adminSrv.Shutdown(sctx)
+	}
 	if smtpSrv != nil {
 		_ = smtpSrv.Shutdown(sctx)
 	}
@@ -412,6 +457,13 @@ func serve(ctx context.Context) error {
 	<-done
 	log.Info("openoutbox stopped", slog.String("event", "process.stop"))
 	return err
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 func healthcheck() error {
@@ -431,7 +483,7 @@ func healthcheck() error {
 	return nil
 }
 
-func admin(ctx context.Context, args []string, out io.Writer) error {
+func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		usage()
 		return errors.New("admin: command required")

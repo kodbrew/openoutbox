@@ -1,0 +1,646 @@
+package admin
+
+import (
+	"errors"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/kodbrew/openoutbox/internal/domains"
+	"github.com/kodbrew/openoutbox/internal/policy"
+	"github.com/kodbrew/openoutbox/internal/store"
+	"github.com/kodbrew/openoutbox/internal/token"
+)
+
+// ---- applications ----
+
+type appView struct {
+	Slug               string     `json:"slug"`
+	Name               string     `json:"name"`
+	MaxPriority        int        `json:"max_priority"`
+	DefaultPriority    int        `json:"default_priority"`
+	Weight             int        `json:"weight"`
+	HourlyLimit        int        `json:"hourly_limit"`
+	DailyLimit         int        `json:"daily_limit"`
+	ActsFor            []string   `json:"acts_for"`
+	SenderZones        []string   `json:"sender_zones"`
+	SenderRules        []string   `json:"sender_rules"`
+	Reserved           []string   `json:"reserved_addresses"`
+	ReputationPaused   bool       `json:"reputation_paused"`
+	ReputationReason   string     `json:"reputation_reason"`
+	ReputationPausedAt *time.Time `json:"reputation_paused_at"`
+	CreatedAt          time.Time  `json:"created_at"`
+}
+
+func viewApp(a store.AppInfo) appView {
+	return appView{Slug: a.Slug, Name: a.Name, MaxPriority: a.MaxPriority, DefaultPriority: a.DefaultPriority, Weight: a.Weight,
+		HourlyLimit: a.HourlyLimit, DailyLimit: a.DailyLimit, ActsFor: a.ActsFor, SenderZones: a.SenderZones,
+		SenderRules: a.Rules, Reserved: a.Reserved, ReputationPaused: a.ReputationPaused, ReputationReason: a.ReputationReason,
+		ReputationPausedAt: a.ReputationPausedAt, CreatedAt: a.CreatedAt}
+}
+
+func (s *Server) listApps(w http.ResponseWriter, r *http.Request) error {
+	apps, err := s.Store.ListApps(r.Context())
+	if err != nil {
+		return err
+	}
+	out := make([]appView, 0, len(apps))
+	for _, a := range apps {
+		out = append(out, viewApp(a))
+	}
+	return ok(w, map[string]any{"apps": out})
+}
+
+func (s *Server) getApp(w http.ResponseWriter, r *http.Request) error {
+	a, err := s.Store.AppInfoBySlug(r.Context(), r.PathValue("slug"))
+	if errors.Is(err, store.ErrNotFound) {
+		return errNotFound("application")
+	}
+	if err != nil {
+		return err
+	}
+	return ok(w, map[string]any{"app": viewApp(a)})
+}
+
+// appBody is a create or a patch: absent fields keep their value (create: the CLI's defaults).
+type appBody struct {
+	Slug            string    `json:"slug"`
+	Name            *string   `json:"name"`
+	MaxPriority     *int      `json:"max_priority"`
+	DefaultPriority *int      `json:"default_priority"`
+	Weight          *int      `json:"weight"`
+	HourlyLimit     *int      `json:"hourly_limit"`
+	DailyLimit      *int      `json:"daily_limit"`
+	ActsFor         *[]string `json:"acts_for"`
+}
+
+func (b appBody) apply(a *store.App) {
+	set := func(dst *int, v *int) {
+		if v != nil {
+			*dst = *v
+		}
+	}
+	if b.Name != nil {
+		a.Name = strings.TrimSpace(*b.Name)
+	}
+	set(&a.MaxPriority, b.MaxPriority)
+	set(&a.DefaultPriority, b.DefaultPriority)
+	set(&a.Weight, b.Weight)
+	set(&a.HourlyLimit, b.HourlyLimit)
+	set(&a.DailyLimit, b.DailyLimit)
+	if b.ActsFor != nil {
+		a.ActsFor = *b.ActsFor
+	}
+}
+
+// checkActsFor: every application named must exist and not be the application itself.
+func checkActsFor(r *http.Request, tx *store.Store, slug string, actsFor []string) error {
+	for _, o := range actsFor {
+		if o == slug {
+			return errInvalid("an application cannot act for itself")
+		}
+		if _, err := tx.AppBySlug(r.Context(), o); errors.Is(err, store.ErrNotFound) {
+			return errInvalid("acts_for: no application %q", o)
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) createApp(w http.ResponseWriter, r *http.Request) error {
+	var b appBody
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	var out store.AppInfo
+	err := s.change(r, func(tx *store.Store) (audit, error) {
+		var a store.App
+		b.apply(&a)
+		a.Slug = b.Slug
+		if err := checkActsFor(r, tx, a.Slug, a.ActsFor); err != nil {
+			return audit{}, err
+		}
+		if _, err := tx.CreateApp(r.Context(), a); err != nil {
+			return audit{}, err
+		}
+		var err error
+		out, err = tx.AppInfoBySlug(r.Context(), a.Slug)
+		return audit{action: "app.create", target: a.Slug, after: viewApp(out)}, err
+	})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"app": viewApp(out)})
+	return nil
+}
+
+func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) error {
+	var b appBody
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	if b.Slug != "" && b.Slug != r.PathValue("slug") {
+		return errInvalid("the slug cannot be changed")
+	}
+	var out store.AppInfo
+	err := s.change(r, func(tx *store.Store) (audit, error) {
+		before, err := tx.AppInfoBySlug(r.Context(), r.PathValue("slug"))
+		if err != nil {
+			return audit{}, err
+		}
+		a := before.App
+		b.apply(&a)
+		if err := checkActsFor(r, tx, a.Slug, a.ActsFor); err != nil {
+			return audit{}, err
+		}
+		if err := tx.UpdateApp(r.Context(), a); err != nil {
+			return audit{}, err
+		}
+		out, err = tx.AppInfoBySlug(r.Context(), a.Slug)
+		return audit{action: "app.update", target: a.Slug, before: viewApp(before), after: viewApp(out)}, err
+	})
+	if err != nil {
+		return err
+	}
+	return ok(w, map[string]any{"app": viewApp(out)})
+}
+
+// appChange runs one change to an application's rules or reserved addresses and answers with the application.
+func (s *Server) appChange(w http.ResponseWriter, r *http.Request, action string, value string, fn func(tx *store.Store, a store.App) error) error {
+	var out store.AppInfo
+	err := s.change(r, func(tx *store.Store) (audit, error) {
+		before, err := tx.AppInfoBySlug(r.Context(), r.PathValue("slug"))
+		if err != nil {
+			return audit{}, err
+		}
+		if err := fn(tx, before.App); err != nil {
+			return audit{}, err
+		}
+		out, err = tx.AppInfoBySlug(r.Context(), before.Slug)
+		return audit{action: action, target: before.Slug,
+			before: map[string]any{"sender_rules": before.Rules, "reserved_addresses": before.Reserved},
+			after:  map[string]any{"value": value, "sender_rules": out.Rules, "reserved_addresses": out.Reserved}}, err
+	})
+	if err != nil {
+		return err
+	}
+	return ok(w, map[string]any{"app": viewApp(out)})
+}
+
+func (s *Server) addRule(w http.ResponseWriter, r *http.Request) error {
+	var b struct {
+		Rule string `json:"rule"`
+	}
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	return s.appChange(w, r, "app.rule_add", b.Rule, func(tx *store.Store, a store.App) error {
+		return tx.AddSenderRule(r.Context(), a.ID, b.Rule)
+	})
+}
+
+func (s *Server) removeRule(w http.ResponseWriter, r *http.Request) error {
+	rule := r.PathValue("rule")
+	return s.appChange(w, r, "app.rule_remove", rule, func(tx *store.Store, a store.App) error {
+		return tx.RemoveSenderRule(r.Context(), a.ID, rule)
+	})
+}
+
+func (s *Server) reserve(w http.ResponseWriter, r *http.Request) error {
+	var b struct {
+		Address string `json:"address"`
+	}
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	return s.appChange(w, r, "app.reserve", b.Address, func(tx *store.Store, a store.App) error {
+		return tx.ReserveSender(r.Context(), a.ID, b.Address)
+	})
+}
+
+func (s *Server) unreserve(w http.ResponseWriter, r *http.Request) error {
+	addr := r.PathValue("address")
+	return s.appChange(w, r, "app.unreserve", addr, func(tx *store.Store, a store.App) error {
+		return tx.UnreserveSender(r.Context(), a.ID, addr)
+	})
+}
+
+func (s *Server) resetReputation(w http.ResponseWriter, r *http.Request) error {
+	slug := r.PathValue("slug")
+	err := s.change(r, func(tx *store.Store) (audit, error) {
+		before, err := tx.AppInfoBySlug(r.Context(), slug)
+		if err != nil {
+			return audit{}, err
+		}
+		if err := tx.ResetReputation(r.Context(), slug); err != nil {
+			return audit{}, err
+		}
+		return audit{action: "app.reputation_reset", target: slug,
+			before: map[string]any{"paused": before.ReputationPaused, "reason": before.ReputationReason},
+			after:  map[string]any{"paused": false}}, nil
+	})
+	if err != nil {
+		return err
+	}
+	return ok(w, map[string]any{"ok": true})
+}
+
+// ---- domains ----
+
+type domainView struct {
+	Domain     string     `json:"domain"`
+	Status     string     `json:"status"`
+	Detail     string     `json:"detail"`
+	DNSMode    string     `json:"dns_mode"` // auto, manual, or "" (decided at the next check)
+	CheckedAt  *time.Time `json:"checked_at"`
+	ReadySince *time.Time `json:"ready_since"`
+	Identity   bool       `json:"ses_identity"` // DKIM tokens known: the SES identity exists
+}
+
+func viewDomain(d store.Domain) domainView {
+	return domainView{Domain: d.Domain, Status: d.Status, Detail: d.Detail, DNSMode: d.DNSMode, CheckedAt: d.CheckedAt,
+		ReadySince: d.ReadySince, Identity: len(d.DKIMTokens) > 0}
+}
+
+func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) error {
+	ds, err := s.Store.ListDomains(r.Context())
+	if err != nil {
+		return err
+	}
+	out := make([]domainView, 0, len(ds))
+	for _, d := range ds {
+		out = append(out, viewDomain(d))
+	}
+	return ok(w, map[string]any{"domains": out})
+}
+
+var domainStatuses = []string{store.DomainPending, store.DomainVerifying, store.DomainReady, store.DomainBroken, store.DomainExternal}
+
+// setDomainStatus sets a status by hand (admin domain-set), creating the domain when it is new.
+func (s *Server) setDomainStatus(w http.ResponseWriter, r *http.Request) error {
+	var b struct {
+		Status string `json:"status"`
+	}
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	if !slices.Contains(domainStatuses, b.Status) {
+		return errInvalid("status must be one of %s", strings.Join(domainStatuses, ", "))
+	}
+	name := strings.ToLower(r.PathValue("domain"))
+	if policy.DomainOf("x@"+name) == "" {
+		return errInvalid("not a valid domain")
+	}
+	var out store.Domain
+	err := s.change(r, func(tx *store.Store) (audit, error) {
+		var before any
+		if d, err := tx.DomainByName(r.Context(), name); err == nil {
+			before = viewDomain(d)
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return audit{}, err
+		}
+		if err := tx.SetDomainStatus(r.Context(), name, b.Status, "set by admin"); err != nil {
+			return audit{}, err
+		}
+		var err error
+		out, err = tx.DomainByName(r.Context(), name)
+		return audit{action: "domain.status", target: name, before: before, after: viewDomain(out)}, err
+	})
+	if err != nil {
+		return err
+	}
+	return ok(w, map[string]any{"domain": viewDomain(out)})
+}
+
+func (s *Server) resolver() domains.Resolver {
+	if s.Resolver != nil {
+		return s.Resolver
+	}
+	return net.DefaultResolver
+}
+
+// domainDNS lists the records the domain needs with what public DNS has for each (the manual mode's to-do list).
+func (s *Server) domainDNS(w http.ResponseWriter, r *http.Request) error {
+	d, err := s.Store.DomainByName(r.Context(), r.PathValue("domain"))
+	if errors.Is(err, store.ErrNotFound) {
+		return errNotFound("domain")
+	}
+	if err != nil {
+		return err
+	}
+	recs, err := domains.LookupRecords(r.Context(), s.resolver(), d.Domain, s.Region, d.DKIMTokens)
+	if err != nil {
+		return newErr(http.StatusBadGateway, "dns_lookup_failed", "the DNS lookup failed; try again")
+	}
+	return ok(w, map[string]any{"domain": viewDomain(d), "records": recs,
+		"automation": s.Domains != nil, "checked_now": time.Now().UTC()})
+}
+
+// checkDomain runs the domain's check now (SES identity, records, status) and records it in the audit log.
+func (s *Server) checkDomain(w http.ResponseWriter, r *http.Request) error {
+	if s.Domains == nil {
+		return newErr(http.StatusConflict, "automation_off",
+			"the domain automation is off (it needs OPENOUTBOX_SENDER=ses and a Cloudflare token or OPENOUTBOX_DOMAIN_CHECKS=1)")
+	}
+	name := strings.ToLower(r.PathValue("domain"))
+	before, err := s.Store.DomainByName(r.Context(), name)
+	if errors.Is(err, store.ErrNotFound) {
+		return errNotFound("domain")
+	}
+	if err != nil {
+		return err
+	}
+	after, err := s.Domains.CheckNow(r.Context(), name)
+	if err != nil {
+		return newErr(http.StatusBadGateway, "check_failed", "the check failed: %v", err)
+	}
+	if err := s.change(r, func(*store.Store) (audit, error) {
+		return audit{action: "domain.check", target: name, before: viewDomain(before), after: viewDomain(after)}, nil
+	}); err != nil {
+		return err
+	}
+	return ok(w, map[string]any{"domain": viewDomain(after)})
+}
+
+// ---- tokens ----
+
+// Scopes a token may have (see the API's checks).
+var tokenScopes = []string{"send", "read", "relay", "domains:write", "suppressions:write"}
+
+type tokenView struct {
+	ID         string     `json:"id"`
+	App        string     `json:"app"`
+	Mode       string     `json:"mode"`
+	Scopes     []string   `json:"scopes"`
+	Label      string     `json:"label"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	ExpiresAt  *time.Time `json:"expires_at"`
+	RevokedAt  *time.Time `json:"revoked_at"`
+}
+
+func viewToken(t store.TokenInfo) tokenView {
+	return tokenView{ID: t.ID, App: t.App, Mode: t.Mode, Scopes: t.Scopes, Label: t.Label, CreatedAt: t.CreatedAt,
+		LastUsedAt: t.LastUsedAt, ExpiresAt: t.ExpiresAt, RevokedAt: t.RevokedAt}
+}
+
+func (s *Server) listTokens(w http.ResponseWriter, r *http.Request) error {
+	ts, err := s.Store.ListTokens(r.Context(), r.URL.Query().Get("app"))
+	if err != nil {
+		return err
+	}
+	out := make([]tokenView, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, viewToken(t))
+	}
+	return ok(w, map[string]any{"tokens": out})
+}
+
+// createToken creates a token and returns its secret once, in this response only: it is not stored (only its HMAC)
+// and never logged or audited.
+func (s *Server) createToken(w http.ResponseWriter, r *http.Request) error {
+	var b struct {
+		App    string   `json:"app"`
+		Mode   string   `json:"mode"`
+		Scopes []string `json:"scopes"`
+		Label  string   `json:"label"`
+	}
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	if b.Mode != string(token.Live) && b.Mode != string(token.Test) {
+		return errInvalid("mode must be live or test")
+	}
+	if len(b.Scopes) == 0 {
+		b.Scopes = []string{"send", "read"}
+	}
+	for _, sc := range b.Scopes {
+		if !slices.Contains(tokenScopes, sc) {
+			return errInvalid("scope %q is not one of %s", sc, strings.Join(tokenScopes, ", "))
+		}
+	}
+	if len(b.Label) > 200 {
+		return errInvalid("label is too long")
+	}
+	var secret string
+	var out store.TokenInfo
+	err := s.change(r, func(tx *store.Store) (audit, error) {
+		a, err := tx.AppBySlug(r.Context(), b.App)
+		if errors.Is(err, store.ErrNotFound) {
+			return audit{}, errInvalid("no application %q", b.App)
+		}
+		if err != nil {
+			return audit{}, err
+		}
+		var id string
+		if id, secret, err = tx.CreateToken(r.Context(), a.ID, token.Mode(b.Mode), b.Scopes, strings.TrimSpace(b.Label), nil); err != nil {
+			return audit{}, err
+		}
+		out, err = tx.TokenByID(r.Context(), id)
+		return audit{action: "token.create", target: id, after: viewToken(out)}, err
+	})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"token": viewToken(out), "secret": secret})
+	return nil
+}
+
+func (s *Server) revokeToken(w http.ResponseWriter, r *http.Request) error {
+	id := r.PathValue("id")
+	var out store.TokenInfo
+	err := s.change(r, func(tx *store.Store) (audit, error) {
+		before, err := tx.TokenByID(r.Context(), id)
+		if err != nil {
+			return audit{}, err
+		}
+		if before.RevokedAt != nil {
+			return audit{}, newErr(http.StatusConflict, "already_revoked", "the token is revoked already")
+		}
+		if err := tx.RevokeToken(r.Context(), id); err != nil {
+			return audit{}, err
+		}
+		out, err = tx.TokenByID(r.Context(), id)
+		return audit{action: "token.revoke", target: id, before: viewToken(before), after: viewToken(out)}, err
+	})
+	if err != nil {
+		return err
+	}
+	return ok(w, map[string]any{"token": viewToken(out)})
+}
+
+// ---- feedback ----
+
+func (s *Server) feedbackSummary(w http.ResponseWriter, r *http.Request) error {
+	daysBack, err := queryInt(r, "days", 30, 1, 90)
+	if err != nil {
+		return err
+	}
+	sum, err := s.Store.FeedbackSummary(r.Context(), s.now().Add(-time.Duration(daysBack)*24*time.Hour))
+	if err != nil {
+		return err
+	}
+	type row struct {
+		SenderDomain string         `json:"sender_domain"`
+		Suppressions map[string]int `json:"suppressions"`
+		Bounces      int            `json:"bounces"`
+		Complaints   int            `json:"complaints"`
+	}
+	out := make([]row, 0, len(sum))
+	for _, d := range sum {
+		out = append(out, row{d.SenderDomain, d.Suppressions, d.Bounces, d.Complaints})
+	}
+	return ok(w, map[string]any{"days": daysBack, "domains": out})
+}
+
+func (s *Server) feedbackEvents(w http.ResponseWriter, r *http.Request) error {
+	q := r.URL.Query()
+	typ := q.Get("type")
+	if typ != "" && typ != "bounced" && typ != "complained" {
+		return errInvalid("type must be bounced or complained")
+	}
+	offset, err := queryInt(r, "offset", 0, 0, 1_000_000)
+	if err != nil {
+		return err
+	}
+	limit, err := queryInt(r, "limit", 50, 1, 200)
+	if err != nil {
+		return err
+	}
+	from, err := queryTime(r, "from")
+	if err != nil {
+		return err
+	}
+	to, err := queryTime(r, "to")
+	if err != nil {
+		return err
+	}
+	evs, err := s.Store.ListFeedbackEvents(r.Context(), store.FeedbackEventFilter{Domain: q.Get("domain"), Type: typ,
+		From: from, To: to, Offset: offset, Limit: limit})
+	if err != nil {
+		return err
+	}
+	type row struct {
+		ID           int64     `json:"id"`
+		MessageID    string    `json:"message_id"`
+		App          string    `json:"app"`
+		SenderDomain string    `json:"sender_domain"`
+		Type         string    `json:"type"`
+		Detail       string    `json:"detail"`
+		OccurredAt   time.Time `json:"occurred_at"`
+	}
+	out := make([]row, 0, len(evs))
+	for _, e := range evs {
+		out = append(out, row{e.ID, e.MessageID.String(), e.App, e.SenderDomain, e.Type, e.Detail, e.OccurredAt})
+	}
+	return ok(w, map[string]any{"events": out, "offset": offset, "limit": limit})
+}
+
+type suppressionView struct {
+	SenderDomain string     `json:"sender_domain"`
+	Masked       string     `json:"masked"`
+	Reason       string     `json:"reason"`
+	CreatedAt    time.Time  `json:"created_at"`
+	LastAt       *time.Time `json:"last_at"`
+	ExpiresAt    *time.Time `json:"expires_at"`
+}
+
+// searchSuppressions lists suppressions; an exact address (in the body, not the URL) is matched through its HMAC.
+func (s *Server) searchSuppressions(w http.ResponseWriter, r *http.Request) error {
+	var b struct {
+		Domain  string `json:"domain"`
+		Reason  string `json:"reason"`
+		Address string `json:"address"`
+		Offset  int    `json:"offset"`
+		Limit   int    `json:"limit"`
+	}
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	if b.Address != "" {
+		a, err := policy.NormalizeAddress(b.Address)
+		if err != nil {
+			return errInvalid("address is not valid")
+		}
+		b.Address = a
+	}
+	b.Limit = clampLimit(b.Limit, 50, 200)
+	b.Offset = max(0, b.Offset)
+	list, total, err := s.Store.ListSuppressions(r.Context(), store.SuppressionFilter{Domain: b.Domain, Reason: b.Reason,
+		Address: b.Address, Offset: b.Offset, Limit: b.Limit})
+	if err != nil {
+		return err
+	}
+	out := make([]suppressionView, 0, len(list))
+	for _, x := range list {
+		out = append(out, suppressionView{x.SenderDomain, x.Masked, x.Reason, x.CreatedAt, x.LastAt, x.ExpiresAt})
+	}
+	return ok(w, map[string]any{"suppressions": out, "total": total, "offset": b.Offset, "limit": b.Limit})
+}
+
+// unsuppress removes an address's suppressions for a sender domain, any reason (admin unsuppress). The audit row
+// keeps the masked address only.
+func (s *Server) unsuppress(w http.ResponseWriter, r *http.Request) error {
+	var b struct {
+		Domain  string `json:"domain"`
+		Address string `json:"address"`
+	}
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	addr, err := policy.NormalizeAddress(b.Address)
+	if err != nil || policy.DomainOf("x@"+strings.ToLower(b.Domain)) == "" {
+		return errInvalid("address and domain must be valid")
+	}
+	var n int
+	err = s.change(r, func(tx *store.Store) (audit, error) {
+		var err error
+		if n, err = tx.UnsuppressAny(r.Context(), addr, b.Domain); err != nil {
+			return audit{}, err
+		}
+		if n == 0 {
+			return audit{}, errNotFound("suppression")
+		}
+		return audit{action: "suppression.remove", target: strings.ToLower(b.Domain),
+			before: map[string]any{"masked": store.Mask(addr)}, after: map[string]any{"removed": n}}, nil
+	})
+	if err != nil {
+		return err
+	}
+	return ok(w, map[string]any{"removed": n})
+}
+
+// ---- reputation ----
+
+func (s *Server) reputation(w http.ResponseWriter, r *http.Request) error {
+	rates, err := s.Store.ReputationRates(r.Context())
+	if err != nil {
+		return err
+	}
+	type row struct {
+		App           string     `json:"app"`
+		Sent          int        `json:"sent"`
+		Bounced       int        `json:"bounced"`
+		Complained    int        `json:"complained"`
+		BounceRate    float64    `json:"bounce_rate"`
+		ComplaintRate float64    `json:"complaint_rate"`
+		Paused        bool       `json:"paused"`
+		Reason        string     `json:"reason"`
+		PausedAt      *time.Time `json:"paused_at"`
+		AutoResumedAt *time.Time `json:"auto_resumed_at"`
+	}
+	out := make([]row, 0, len(rates))
+	for _, x := range rates {
+		out = append(out, row{x.App, x.Sent, x.Bounced, x.Complained, x.BounceRate(), x.ComplaintRate(), x.Paused, x.Reason,
+			x.PausedAt, x.AutoResumedAt})
+	}
+	t := s.Thresholds
+	return ok(w, map[string]any{"window_hours": 24, "apps": out, "thresholds": map[string]any{
+		"min_sent": t.MinSent, "bounce_stop": t.BounceStop, "complaint_stop": t.ComplaintStop,
+		"bounce_warn": t.BounceClean, "complaint_warn": t.ComplaintClean,
+		"min_paused_minutes": int(t.MinPaused.Minutes()), "auto_resume_every_hours": int(t.AutoResumeEvery.Hours()),
+	}})
+}

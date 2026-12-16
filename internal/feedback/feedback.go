@@ -39,7 +39,8 @@ type Thresholds struct {
 	AutoResumeEvery time.Duration
 }
 
-func (t Thresholds) policy() store.ReputationPolicy {
+// Policy is the store's reputation policy with the defaults filled in (the admin API shows these values).
+func (t Thresholds) Policy() store.ReputationPolicy {
 	p := store.ReputationPolicy{MinSent: t.MinSent, BounceStop: t.BounceStop, ComplaintStop: t.ComplaintStop,
 		BounceClean: t.BounceClean, ComplaintClean: t.ComplaintClean, MinPaused: t.MinPaused, AutoResumeEvery: t.AutoResumeEvery}
 	if p.MinSent == 0 {
@@ -59,6 +60,9 @@ func (t Thresholds) policy() store.ReputationPolicy {
 	}
 	if p.MinPaused == 0 {
 		p.MinPaused = 2 * time.Hour
+	}
+	if p.AutoResumeEvery == 0 {
+		p.AutoResumeEvery = 7 * 24 * time.Hour
 	}
 	return p
 }
@@ -162,7 +166,7 @@ func (c *Consumer) delete(ctx context.Context, receipt *string) {
 // CheckReputation computes the 24-hour rates, records them as metrics, stops applications over the thresholds and
 // reopens those whose last two hours were clean. Both changes are logged as audit lines (alerts read them).
 func (c *Consumer) CheckReputation(ctx context.Context) error {
-	rates, stopped, resumed, err := c.Store.Reputation(ctx, c.Thresholds.policy())
+	rates, stopped, resumed, err := c.Store.Reputation(ctx, c.Thresholds.Policy())
 	if err != nil {
 		return err
 	}

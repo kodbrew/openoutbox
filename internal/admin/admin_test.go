@@ -1,0 +1,601 @@
+package admin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/sesv2"
+	"github.com/aws/aws-sdk-go-v2/service/sesv2/types"
+
+	"github.com/kodbrew/openoutbox/internal/auth"
+	"github.com/kodbrew/openoutbox/internal/domains"
+	"github.com/kodbrew/openoutbox/internal/feedback"
+	lim "github.com/kodbrew/openoutbox/internal/limiter"
+	"github.com/kodbrew/openoutbox/internal/retention"
+	"github.com/kodbrew/openoutbox/internal/sendctl"
+	"github.com/kodbrew/openoutbox/internal/store"
+	"github.com/kodbrew/openoutbox/internal/testdb"
+)
+
+const origin = "https://outbox.example"
+
+type tenv struct {
+	t   *testing.T
+	st  *store.Store
+	srv *Server
+	mux *http.ServeMux
+}
+
+// session is a signed-in browser: its cookie and CSRF token.
+type session struct{ cookie, csrf string }
+
+func discard() *slog.Logger { return slog.New(slog.NewJSONHandler(io.Discard, nil)) }
+
+// nxResolver: public DNS without any of the domain's records.
+type nxResolver struct{}
+
+func nx(name string) error                                                 { return &net.DNSError{Err: "no such host", Name: name, IsNotFound: true} }
+func (nxResolver) LookupCNAME(_ context.Context, h string) (string, error) { return "", nx(h) }
+func (nxResolver) LookupMX(_ context.Context, n string) ([]*net.MX, error) { return nil, nx(n) }
+func (nxResolver) LookupTXT(_ context.Context, n string) ([]string, error) { return nil, nx(n) }
+
+type fakeSES struct{ created int }
+
+func (f *fakeSES) GetEmailIdentity(context.Context, *sesv2.GetEmailIdentityInput, ...func(*sesv2.Options)) (*sesv2.GetEmailIdentityOutput, error) {
+	if f.created == 0 {
+		return nil, &types.NotFoundException{Message: aws.String("none")}
+	}
+	return &sesv2.GetEmailIdentityOutput{DkimAttributes: &types.DkimAttributes{Status: types.DkimStatusPending, Tokens: []string{"k1", "k2", "k3"}},
+		MailFromAttributes: &types.MailFromAttributes{MailFromDomain: aws.String("send.acme.example")}}, nil
+}
+
+func (f *fakeSES) CreateEmailIdentity(context.Context, *sesv2.CreateEmailIdentityInput, ...func(*sesv2.Options)) (*sesv2.CreateEmailIdentityOutput, error) {
+	f.created++
+	return &sesv2.CreateEmailIdentityOutput{}, nil
+}
+
+func (f *fakeSES) PutEmailIdentityMailFromAttributes(context.Context, *sesv2.PutEmailIdentityMailFromAttributesInput, ...func(*sesv2.Options)) (*sesv2.PutEmailIdentityMailFromAttributesOutput, error) {
+	return &sesv2.PutEmailIdentityMailFromAttributesOutput{}, nil
+}
+
+func newEnv(t *testing.T) *tenv {
+	t.Helper()
+	ctx := context.Background()
+	st := store.New(testdb.New(t), []byte("test-pepper-test-pepper-test-pep"))
+	for _, u := range []struct{ email, role string }{{"root@example.org", store.RoleAdmin}, {"view@example.org", store.RoleViewer}} {
+		if _, err := st.CreateUser(ctx, u.email, "", u.role, auth.HashPassword("correct horse battery")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app, err := st.CreateApp(ctx, store.App{Slug: "acme", Name: "Acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddSenderRule(ctx, app.ID, "*@acme.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetDomainStatus(ctx, "acme.example", store.DomainReady, ""); err != nil {
+		t.Fatal(err)
+	}
+	ret, err := retention.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{Store: st, Log: discard(),
+		Cfg: Config{PublicURL: origin, SecureCookies: true, SessionTTL: time.Hour, LocalAuth: true},
+		Control: &sendctl.Shared{Store: st, Log: discard(), Limits: lim.Config{MaxRate: 12, WarmupStart: 1,
+			WarmupStep: 30 * time.Second, CooldownBase: time.Minute, CooldownMax: 15 * time.Minute},
+			Shares: sendctl.Shares{Margin: 0.03, RelayDaily: 5000, FallbackAccount: 50000}},
+		Thresholds: feedback.Thresholds{}.Policy(), Resolver: nxResolver{}, Retention: ret}
+	mux := http.NewServeMux()
+	srv.Routes(mux)
+	return &tenv{t: t, st: st, srv: srv, mux: mux}
+}
+
+// do sends a request as s (zero: no session) with the CSRF header and a same-origin Origin.
+func (e *tenv) do(s session, method, path string, body any) *httptest.ResponseRecorder {
+	e.t.Helper()
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		rd = bytes.NewReader(b)
+	}
+	r := httptest.NewRequest(method, path, rd)
+	if body != nil {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	r.Header.Set("Origin", origin)
+	if s.cookie != "" {
+		r.AddCookie(&http.Cookie{Name: "__Host-oob_admin", Value: s.cookie})
+	}
+	if s.csrf != "" {
+		r.Header.Set("X-CSRF-Token", s.csrf)
+	}
+	w := httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	return w
+}
+
+func (e *tenv) login(email string) session {
+	e.t.Helper()
+	w := e.do(session{}, "POST", "/admin/api/session/login", map[string]string{"email": email, "password": "correct horse battery"})
+	if w.Code != 200 {
+		e.t.Fatalf("login %s: %d %s", email, w.Code, w.Body)
+	}
+	var s session
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "__Host-oob_admin" {
+			if !c.Secure || !c.HttpOnly || c.Path != "/" || c.SameSite != http.SameSiteLaxMode {
+				e.t.Fatalf("session cookie attributes: %+v", c)
+			}
+			s.cookie = c.Value
+		}
+	}
+	var me struct {
+		CSRF string `json:"csrf_token"`
+	}
+	decodeBody(e.t, e.do(s, "GET", "/admin/api/session", nil), &me)
+	s.csrf = me.CSRF
+	return s
+}
+
+func decodeBody(t *testing.T, w *httptest.ResponseRecorder, v any) {
+	t.Helper()
+	if err := json.Unmarshal(w.Body.Bytes(), v); err != nil {
+		t.Fatalf("decode %q: %v", w.Body.String(), err)
+	}
+}
+
+func errCode(t *testing.T, w *httptest.ResponseRecorder) string {
+	t.Helper()
+	var b struct {
+		Error struct{ Code string } `json:"error"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &b)
+	return b.Error.Code
+}
+
+func (e *tenv) auditCount() int {
+	e.t.Helper()
+	var n int
+	if err := e.st.Pool().QueryRow(context.Background(), `SELECT count(*) FROM audit_log`).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+// samplePath fills a route's path parameters with values that parse.
+func samplePath(p string) string {
+	return strings.NewReplacer("{slug}", "acme", "{rule}", "*@acme.example", "{address}", "noreply@acme.example",
+		"{domain}", "acme.example", "{id}", "00000000-0000-0000-0000-000000000001").Replace(p)
+}
+
+// TestRoutePermissions walks the route table: unauthenticated requests get 401, a viewer gets 403 on every admin
+// route and passes the check on every viewer route, and no route a viewer may call changes anything.
+func TestRoutePermissions(t *testing.T) {
+	e := newEnv(t)
+	viewerS := e.login("view@example.org")
+	before := e.auditCount()
+	for _, rt := range e.srv.routes() {
+		path := samplePath(rt.path)
+		var body any
+		if rt.method != "GET" {
+			body = map[string]any{}
+		}
+		if rt.role == public {
+			continue
+		}
+		if rt.method != "GET" && rt.role == viewer && !readOnly[rt.path] {
+			t.Errorf("%s %s: a viewer route that is not a GET must be read only", rt.method, rt.path)
+		}
+		if w := e.do(session{}, rt.method, path, body); w.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s unauthenticated: %d, want 401", rt.method, rt.path, w.Code)
+		}
+		w := e.do(viewerS, rt.method, path, body)
+		switch rt.role {
+		case admin:
+			if w.Code != http.StatusForbidden {
+				t.Errorf("%s %s as viewer: %d, want 403", rt.method, rt.path, w.Code)
+			}
+		case viewer:
+			if w.Code == http.StatusUnauthorized || w.Code == http.StatusForbidden {
+				t.Errorf("%s %s as viewer: %d %s", rt.method, rt.path, w.Code, w.Body)
+			}
+		}
+	}
+	if n := e.auditCount(); n != before {
+		t.Fatalf("viewer requests wrote %d audit rows", n-before)
+	}
+	// A wrong or missing cookie is 401 too; an unknown API path is a JSON 404.
+	if w := e.do(session{cookie: "forged"}, "GET", "/admin/api/apps", nil); w.Code != 401 {
+		t.Fatalf("forged cookie: %d", w.Code)
+	}
+	if w := e.do(viewerS, "GET", "/admin/api/nope", nil); w.Code != 404 || errCode(t, w) != "not_found" {
+		t.Fatalf("unknown route: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestCSRFAndOrigin(t *testing.T) {
+	e := newEnv(t)
+	s := e.login("root@example.org")
+	body := map[string]any{"slug": "beta", "name": "Beta"}
+	for name, sess := range map[string]session{"no token": {cookie: s.cookie}, "wrong token": {cookie: s.cookie, csrf: "x" + s.csrf}} {
+		if w := e.do(sess, "POST", "/admin/api/apps", body); w.Code != 403 || errCode(t, w) != "csrf" {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	b, _ := json.Marshal(body)
+	r := httptest.NewRequest("POST", "/admin/api/apps", bytes.NewReader(b))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "https://evil.example")
+	r.Header.Set("X-CSRF-Token", s.csrf)
+	r.AddCookie(&http.Cookie{Name: "__Host-oob_admin", Value: s.cookie})
+	w := httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Errorf("cross origin: %d", w.Code)
+	}
+	// A form post (not application/json) is refused even with the token.
+	r = httptest.NewRequest("POST", "/admin/api/apps", strings.NewReader("slug=beta"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("X-CSRF-Token", s.csrf)
+	r.AddCookie(&http.Cookie{Name: "__Host-oob_admin", Value: s.cookie})
+	w = httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	if w.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("form post: %d", w.Code)
+	}
+	if w := e.do(s, "POST", "/admin/api/apps", body); w.Code != 201 {
+		t.Fatalf("with token: %d %s", w.Code, w.Body)
+	}
+	// Sign-in from another origin is refused.
+	r = httptest.NewRequest("POST", "/admin/api/session/login", strings.NewReader(`{"email":"root@example.org","password":"correct horse battery"}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "https://evil.example")
+	w = httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Errorf("cross-origin login: %d", w.Code)
+	}
+}
+
+func TestLoginAndSessionEnd(t *testing.T) {
+	e := newEnv(t)
+	if w := e.do(session{}, "POST", "/admin/api/session/login", map[string]string{"email": "root@example.org", "password": "wrong password!"}); w.Code != 401 {
+		t.Fatalf("wrong password: %d", w.Code)
+	}
+	adminS := e.login("root@example.org")
+	viewS := e.login("view@example.org")
+	// Disabling the viewer ends its session at once.
+	u, _ := e.st.UserByEmail(context.Background(), "view@example.org")
+	if w := e.do(adminS, "PATCH", "/admin/api/users/"+u.ID.String(), map[string]any{"disabled": true}); w.Code != 200 {
+		t.Fatalf("disable: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(viewS, "GET", "/admin/api/apps", nil); w.Code != 401 {
+		t.Fatalf("disabled user's session: %d", w.Code)
+	}
+	// The last admin cannot be demoted, and nobody changes their own account.
+	me, _ := e.st.UserByEmail(context.Background(), "root@example.org")
+	if w := e.do(adminS, "PATCH", "/admin/api/users/"+me.ID.String(), map[string]any{"role": "viewer"}); w.Code != 403 {
+		t.Fatalf("self demotion: %d", w.Code)
+	}
+	other, err := e.st.CreateUser(context.Background(), "two@example.org", "", store.RoleAdmin, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := e.do(adminS, "PATCH", "/admin/api/users/"+other.ID.String(), map[string]any{"disabled": true}); w.Code != 200 {
+		t.Fatalf("disable second admin: %d %s", w.Code, w.Body)
+	}
+	if n, _ := e.st.CountActiveAdmins(context.Background()); n != 1 {
+		t.Fatalf("admins = %d", n)
+	}
+	if w := e.do(adminS, "POST", "/admin/api/session/logout", map[string]any{}); w.Code != 200 {
+		t.Fatalf("logout: %d", w.Code)
+	}
+	if w := e.do(adminS, "GET", "/admin/api/session", nil); w.Code != 401 {
+		t.Fatalf("after logout: %d", w.Code)
+	}
+}
+
+func TestInviteAndSetupLink(t *testing.T) {
+	e := newEnv(t)
+	s := e.login("root@example.org")
+	w := e.do(s, "POST", "/admin/api/users", map[string]any{"email": "New@Example.org", "role": "viewer"})
+	if w.Code != 201 {
+		t.Fatalf("invite: %d %s", w.Code, w.Body)
+	}
+	var inv struct {
+		Link string `json:"setup_link"`
+	}
+	decodeBody(t, w, &inv)
+	tok, found := strings.CutPrefix(inv.Link, origin+"/admin/setup#")
+	if !found || tok == "" {
+		t.Fatalf("link = %q", inv.Link)
+	}
+	var audit string
+	_ = e.st.Pool().QueryRow(context.Background(), `SELECT after::text FROM audit_log WHERE action = 'user.create'`).Scan(&audit)
+	if strings.Contains(audit, tok) {
+		t.Fatal("the setup link is in the audit log")
+	}
+	if w := e.do(session{}, "POST", "/admin/api/session/setup", map[string]string{"token": tok, "password": "short"}); w.Code != 400 {
+		t.Fatalf("weak password: %d", w.Code)
+	}
+	w = e.do(session{}, "POST", "/admin/api/session/setup", map[string]string{"token": tok, "password": "a long enough password"})
+	if w.Code != 200 {
+		t.Fatalf("setup: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(session{}, "POST", "/admin/api/session/setup", map[string]string{"token": tok, "password": "a long enough password"}); w.Code != 400 {
+		t.Fatalf("link reused: %d", w.Code)
+	}
+	w = e.do(session{}, "POST", "/admin/api/session/login", map[string]string{"email": "new@example.org", "password": "a long enough password"})
+	if w.Code != 200 {
+		t.Fatalf("login after setup: %d", w.Code)
+	}
+}
+
+// TestEveryMutationIsAudited makes each kind of change once and checks it left exactly its audit row(s).
+func TestEveryMutationIsAudited(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	s := e.login("root@example.org")
+	if err := e.st.Suppress(ctx, "bounced@example.net", "acme.example", "bounce", nil); err != nil {
+		t.Fatal(err)
+	}
+	view, _ := e.st.UserByEmail(ctx, "view@example.org")
+	var secret, tokenID string
+	steps := []struct {
+		method, path string
+		body         any
+		action       string
+		rows         int
+	}{
+		{"POST", "/admin/api/apps", map[string]any{"slug": "beta", "name": "Beta", "hourly_limit": 50}, "app.create", 1},
+		{"PATCH", "/admin/api/apps/beta", map[string]any{"weight": 3, "acts_for": []string{"acme"}}, "app.update", 1},
+		{"POST", "/admin/api/apps/beta/rules", map[string]any{"rule": "*@beta.example"}, "app.rule_add", 1},
+		{"DELETE", "/admin/api/apps/beta/rules/*@beta.example", nil, "app.rule_remove", 1},
+		{"POST", "/admin/api/apps/beta/reserved", map[string]any{"address": "noreply@beta.example"}, "app.reserve", 1},
+		{"DELETE", "/admin/api/apps/beta/reserved/noreply@beta.example", nil, "app.unreserve", 1},
+		{"POST", "/admin/api/apps/beta/reputation/reset", map[string]any{}, "app.reputation_reset", 1},
+		{"PUT", "/admin/api/domains/beta.example/status", map[string]any{"status": "pending"}, "domain.status", 1},
+		{"POST", "/admin/api/tokens", map[string]any{"app": "beta", "mode": "test", "scopes": []string{"send"}}, "token.create", 1},
+		{"POST", "/admin/api/tokens/{token}/revoke", map[string]any{}, "token.revoke", 1},
+		{"POST", "/admin/api/suppressions/remove", map[string]any{"domain": "acme.example", "address": "bounced@example.net"}, "suppression.remove", 1},
+		{"POST", "/admin/api/sending/pause", map[string]any{"reason": "maintenance"}, "sending.pause", 1},
+		{"POST", "/admin/api/sending/resume", map[string]any{"reason": "done"}, "sending.resume", 1},
+		{"PATCH", "/admin/api/settings", map[string]any{"retention.mode": "on", "retention.content_days": 10}, "settings.update", 2},
+		{"POST", "/admin/api/users", map[string]any{"email": "third@example.org", "role": "admin"}, "user.create", 1},
+		{"PATCH", "/admin/api/users/" + view.ID.String(), map[string]any{"role": "admin"}, "user.update", 1},
+		{"POST", "/admin/api/users/" + view.ID.String() + "/password-link", map[string]any{}, "user.password_link", 1},
+	}
+	for _, st := range steps {
+		before := e.auditCount()
+		w := e.do(s, st.method, strings.ReplaceAll(st.path, "{token}", tokenID), st.body)
+		if w.Code >= 300 {
+			t.Fatalf("%s %s: %d %s", st.method, st.path, w.Code, w.Body)
+		}
+		if st.action == "token.create" {
+			var tr struct {
+				Token  struct{ ID string } `json:"token"`
+				Secret string              `json:"secret"`
+			}
+			decodeBody(t, w, &tr)
+			tokenID, secret = tr.Token.ID, tr.Secret
+			if !strings.HasPrefix(secret, "oobs_test_") {
+				t.Fatalf("secret = %q", secret)
+			}
+		}
+		var n int
+		if err := e.st.Pool().QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = $1 AND actor = 'root@example.org'
+			AND id > (SELECT coalesce(max(id), 0) FROM audit_log) - $2`, st.action, st.rows).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.auditCount() - before; got != st.rows || n != st.rows {
+			t.Errorf("%s %s: %d audit rows (%d of %s), want %d", st.method, st.path, got, n, st.action, st.rows)
+		}
+	}
+	// Neither the token secret nor the plain suppressed address is in the audit log.
+	var all string
+	_ = e.st.Pool().QueryRow(ctx, `SELECT string_agg(coalesce(before::text, '') || coalesce(after::text, ''), ' ') FROM audit_log`).Scan(&all)
+	if strings.Contains(all, secret) || strings.Contains(all, "bounced@example.net") {
+		t.Fatalf("a secret or an address reached the audit log: %s", all)
+	}
+	// The effective settings say where each value comes from.
+	var gs struct {
+		Settings []struct{ Key, Value, Source string } `json:"settings"`
+	}
+	decodeBody(t, e.do(s, "GET", "/admin/api/settings", nil), &gs)
+	for _, x := range gs.Settings {
+		want := retention.SourceEnv
+		if x.Key == retention.KeyMode || x.Key == retention.KeyContentDays {
+			want = retention.SourceDB
+		}
+		if x.Source != want {
+			t.Errorf("%s: source %s, want %s", x.Key, x.Source, want)
+		}
+	}
+	// The audit list filters by action prefix.
+	var al struct {
+		Entries []store.AuditEntry `json:"entries"`
+	}
+	decodeBody(t, e.do(s, "GET", "/admin/api/audit?action=app.", nil), &al)
+	if len(al.Entries) != 7 {
+		t.Fatalf("app.* audit entries = %d", len(al.Entries))
+	}
+}
+
+func TestRetentionSettingBounds(t *testing.T) {
+	e := newEnv(t)
+	s := e.login("root@example.org")
+	for _, body := range []map[string]any{
+		{"retention.content_days": 31}, {"retention.content_days": 0}, {"retention.hash_days": 91},
+		{"retention.rows_days": 731}, {"retention.suppression_days": 364}, {"retention.mode": "always"},
+		{"retention.unknown": 1}, {"retention.content_days": 7.5},
+	} {
+		if w := e.do(s, "PATCH", "/admin/api/settings", body); w.Code != 400 {
+			t.Errorf("%v: %d %s", body, w.Code, w.Body)
+		}
+	}
+	if n := e.auditCount(); n != 0 {
+		t.Fatalf("refused settings wrote %d audit rows", n)
+	}
+	w := e.do(s, "PATCH", "/admin/api/settings", map[string]any{"retention.hash_days": 90, "retention.rows_days": "730"})
+	if w.Code != 200 {
+		t.Fatalf("in bounds: %d %s", w.Code, w.Body)
+	}
+	stored, _ := e.st.Settings(context.Background())
+	c, src := retention.Effective(stored, e.srv.Retention)
+	if c.HashDays != 90 || c.RowsDays != 730 || src[retention.KeyHashDays] != retention.SourceDB {
+		t.Fatalf("effective = %+v %v", c, src)
+	}
+	// null removes the stored value: the environment's applies again.
+	if w := e.do(s, "PATCH", "/admin/api/settings", map[string]any{"retention.hash_days": nil}); w.Code != 200 {
+		t.Fatalf("reset: %d", w.Code)
+	}
+	stored, _ = e.st.Settings(context.Background())
+	if c, src = retention.Effective(stored, e.srv.Retention); c.HashDays != 30 || src[retention.KeyHashDays] != retention.SourceEnv {
+		t.Fatalf("after reset = %+v %v", c, src)
+	}
+}
+
+func TestStatsWindow(t *testing.T) {
+	e := newEnv(t)
+	s := e.login("view@example.org")
+	to := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	q := func(from time.Time, extra string) string {
+		return "/admin/api/stats/volume?from=" + from.Format(time.RFC3339) + "&to=" + to.Format(time.RFC3339) + extra
+	}
+	if w := e.do(s, "GET", q(to.Add(-90*24*time.Hour-time.Second), ""), nil); w.Code != 400 || errCode(t, w) != "window_too_large" {
+		t.Fatalf("91 days: %d %s", w.Code, w.Body)
+	}
+	w := e.do(s, "GET", q(to.Add(-90*24*time.Hour), ""), nil)
+	var res struct{ Bucket string }
+	decodeBody(t, w, &res)
+	if w.Code != 200 || res.Bucket != "day" {
+		t.Fatalf("90 days: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(s, "GET", q(to, ""), nil); w.Code != 400 {
+		t.Fatalf("empty window: %d", w.Code)
+	}
+	if w := e.do(s, "GET", q(to.Add(-time.Hour), "&bucket=minute"), nil); w.Code != 400 {
+		t.Fatalf("bad bucket: %d", w.Code)
+	}
+	if w := e.do(s, "GET", "/admin/api/stats/volume", nil); w.Code != 200 {
+		t.Fatalf("default window: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestMessagesContentAdminOnlyAndAudited(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	app, _ := e.st.AppBySlug(ctx, "acme")
+	enq, err := e.st.Enqueue(ctx, store.NewMessage{AppID: app.ID, ForAppID: app.ID, TokenID: "oobk_live_0000000000000000",
+		Mode: "live", IdempotencyKey: "k1", RequestHash: store.HashRequest([]byte("k1")), Priority: 2,
+		FromAddr: "no-reply@acme.example", Recipients: []string{"ayse@example.net"}, Subject: "Your receipt", Text: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := enq.ID.String()
+	viewS, adminS := e.login("view@example.org"), e.login("root@example.org")
+
+	w := e.do(viewS, "GET", "/admin/api/messages/"+id, nil)
+	if w.Code != 200 || strings.Contains(w.Body.String(), "Your receipt") || strings.Contains(w.Body.String(), "ayse@") {
+		t.Fatalf("viewer metadata: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(viewS, "GET", "/admin/api/messages/"+id+"/content", nil); w.Code != 403 {
+		t.Fatalf("viewer content: %d", w.Code)
+	}
+	before := e.auditCount()
+	w = e.do(adminS, "GET", "/admin/api/messages/"+id+"/content", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "Your receipt") {
+		t.Fatalf("admin content: %d %s", w.Code, w.Body)
+	}
+	var target string
+	if err := e.st.Pool().QueryRow(ctx, `SELECT target FROM audit_log WHERE action = 'message.content_view'`).Scan(&target); err != nil || target != id || e.auditCount() != before+1 {
+		t.Fatalf("content view audit: %q %v", target, err)
+	}
+
+	// Search by exact recipient: plain before the address window, the HMAC after it.
+	search := func() int {
+		var res struct{ Messages []messageView }
+		decodeBody(t, e.do(viewS, "POST", "/admin/api/messages/search", map[string]any{"recipient": "Ayse@Example.net"}), &res)
+		return len(res.Messages)
+	}
+	if n := search(); n != 1 {
+		t.Fatalf("plain recipient search: %d", n)
+	}
+	if _, err := e.st.Pool().Exec(ctx, `UPDATE messages SET status = 'delivered'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.RetentionWith(ctx, time.Now().Add(40*24*time.Hour), store.DefaultRetentionWindows, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := search(); n != 1 {
+		t.Fatalf("hashed recipient search: %d", n)
+	}
+	// Past both windows the content view is gone (and not audited).
+	before = e.auditCount()
+	if w := e.do(adminS, "GET", "/admin/api/messages/"+id+"/content", nil); w.Code != 410 || e.auditCount() != before {
+		t.Fatalf("purged content: %d", w.Code)
+	}
+}
+
+func TestDomainDNSAndCheck(t *testing.T) {
+	e := newEnv(t)
+	viewS, adminS := e.login("view@example.org"), e.login("root@example.org")
+	var res struct {
+		Records []domains.RecordStatus `json:"records"`
+	}
+	w := e.do(viewS, "GET", "/admin/api/domains/acme.example/dns", nil)
+	decodeBody(t, w, &res)
+	if w.Code != 200 || len(res.Records) != 3 || res.Records[0].Status != domains.RecordMissing {
+		t.Fatalf("viewer dns: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(viewS, "POST", "/admin/api/domains/acme.example/dns/check", map[string]any{}); w.Code != 403 {
+		t.Fatalf("viewer check: %d", w.Code)
+	}
+	if w := e.do(adminS, "POST", "/admin/api/domains/acme.example/dns/check", map[string]any{}); w.Code != 409 {
+		t.Fatalf("check with the automation off: %d", w.Code)
+	}
+	ses := &fakeSES{}
+	e.srv.Domains = &domains.Provisioner{SES: ses, Store: e.st, Log: discard(), Resolver: nxResolver{}}
+	w = e.do(adminS, "POST", "/admin/api/domains/acme.example/dns/check", map[string]any{})
+	var cr struct{ Domain domainView }
+	decodeBody(t, w, &cr)
+	// The domain was set ready by hand; its records are missing, so the check marks it broken.
+	if w.Code != 200 || ses.created != 1 || cr.Domain.DNSMode != store.DNSManual || cr.Domain.Status != store.DomainBroken {
+		t.Fatalf("admin check: %d %s", w.Code, w.Body)
+	}
+	if n := e.auditCount(); n != 1 {
+		t.Fatalf("check audit rows = %d", n)
+	}
+	decodeBody(t, e.do(viewS, "GET", "/admin/api/domains/acme.example/dns", nil), &res)
+	if len(res.Records) != 6 { // MX, SPF, three DKIM, DMARC
+		t.Fatalf("records after the identity exists: %+v", res.Records)
+	}
+}
+
+func TestSPAFallback(t *testing.T) {
+	e := newEnv(t)
+	for _, p := range []string{"/admin/", "/admin/apps/acme"} {
+		w := e.do(session{}, "GET", p, nil)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "OpenOutbox admin") || w.Header().Get("X-Frame-Options") != "DENY" {
+			t.Errorf("%s: %d", p, w.Code)
+		}
+	}
+	if w := e.do(session{}, "POST", "/admin/", map[string]any{}); w.Code != 405 {
+		t.Errorf("POST /admin/: %d", w.Code)
+	}
+}
