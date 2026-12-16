@@ -50,18 +50,34 @@ sends nothing).
 - Use [Conventional Commits](https://www.conventionalcommits.org/) style subjects: `feat(smtp): ...`, `fix(api): ...`,
   `docs: ...`, `chore: ...`. Mark breaking changes with `!` (`refactor!: ...`) and explain them in the body.
 - Keep a commit to one logical change, and say in the body why the change is needed.
-- Sign off every commit (`git commit -s`). The sign-off certifies the
-  [Developer Certificate of Origin](https://developercertificate.org/): you wrote the change or have the right to
-  submit it under the project's licenses.
+- Before your first pull request is merged, agree to the [Contributor License Agreement](CLA.md) (see below).
 - CI (generated code current, lint, tests, build, govulncheck and staticcheck, the TypeScript SDK, secret scan) must
   pass before a pull request is merged, and the maintainer reviews every pull request (see
   [MAINTAINERS.md](MAINTAINERS.md) and the
   [repository settings](https://kodbrew.github.io/openoutbox/development/repository/)).
 
+## Contributor License Agreement (CLA)
+
+You keep the copyright in your work. By agreeing to the [Kodbrew Individual CLA](CLA.md) you give Kodbrew a license to
+use, change and relicense your contribution under any terms, commercial ones included, and a patent license for it,
+and you confirm you have the right to contribute it.
+
+To agree, post this comment on the pull request, exactly:
+
+```text
+I have read the Kodbrew CLA and I agree to it.
+```
+
+The **CLA** check finds the comment and turns green. You agree once: the check also accepts an agreement posted on an
+earlier pull request in any `kodbrew` repository. Every commit author on the pull request must agree; a commit whose
+author email is not linked to a GitHub account cannot be checked, so link that email or rewrite the commit. If your
+employer owns what you write, your employer signs the [Corporate CLA](CLA-corporate.md) first. Questions go to
+opensource@kodbrew.com.
+
 ## Licenses
 
 The server is licensed under the GNU AGPL v3.0 (`LICENSE`). The Go and TypeScript SDKs (`sdk/openoutbox`, `sdk/ts`) are
-licensed under the Apache License 2.0. Your contribution is licensed under the license of the part you change.
+licensed under the Apache License 2.0. Your contribution is released under the license of the part you change, and licensed to Kodbrew under the CLA.
 
 ## Code of Conduct
 
