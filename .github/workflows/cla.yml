@@ -47,7 +47,9 @@ jobs:
             const base = `https://github.com/${owner}/${repo}/blob/${context.payload.repository.default_branch}`;
             const agrees = (c, login) => c.user && c.user.login.toLowerCase() === login && (c.body || '').includes(sentence);
 
-            let pr;
+            // The check is about one head commit, fixed here: every read below is checked against it, and the status
+            // goes on it. If the pull request moves on meanwhile, its newer commit gets its own run.
+            let pr, sha;
             if (context.eventName === 'workflow_run') {
               const run = context.payload.workflow_run;
               if (run.event !== 'pull_request') return;
@@ -59,17 +61,24 @@ jobs:
               }
               if (!number) { core.info(`no open pull request has head ${run.head_sha}`); return; }
               pr = (await github.rest.pulls.get({ owner, repo, pull_number: number })).data;
-              if (pr.head.sha !== run.head_sha) { core.info('the pull request moved on; its newer run decides'); return; }
+              sha = run.head_sha;
             } else {
               pr = (await github.rest.pulls.get({ owner, repo, pull_number: context.issue.number })).data;
               if (pr.state !== 'open') return;
+              sha = pr.head.sha;
             }
+            const moved = async () => (await github.rest.pulls.get({ owner, repo, pull_number: pr.number })).data.head.sha !== sha;
+            if (pr.head.sha !== sha) { core.info('the pull request moved on; its newer run decides'); return; }
             const status = (state, description) => github.rest.repos.createCommitStatus({
-              owner, repo, sha: pr.head.sha, state, context: 'Kodbrew CLA', description: description.slice(0, 140),
+              owner, repo, sha, state, context: 'Kodbrew CLA', description: description.slice(0, 140),
               target_url: pr.html_url,
             });
 
             const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: pr.number, per_page: 100 });
+            if (!commits.length || commits[commits.length - 1].sha !== sha) {
+              core.info('the commit list does not end at the checked head; its newer run decides');
+              return;
+            }
             const people = new Set([pr.user.login.toLowerCase()]);
             const unlinked = [];
             for (const c of commits) {
@@ -104,6 +113,7 @@ jobs:
                   body: `${marker}\nEveryone who wrote a commit here has agreed to the [CLA](${base}/CLA.md). Thank you.`,
                 });
               }
+              if (await moved()) { core.info('the pull request moved on; its newer run decides'); return; }
               await status('success', 'Everyone who wrote a commit here agreed to the CLA');
               core.info(`CLA agreed by: ${[...people].join(', ')}`);
               return;
