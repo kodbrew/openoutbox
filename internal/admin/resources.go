@@ -38,7 +38,10 @@ type appView struct {
 	ReputationPaused   bool       `json:"reputation_paused"`
 	ReputationReason   string     `json:"reputation_reason"`
 	ReputationPausedAt *time.Time `json:"reputation_paused_at"`
-	CreatedAt          time.Time  `json:"created_at"`
+	// ReputationSnapshot: the rates and thresholds when the gate stopped it (null when not stopped, or stopped before
+	// snapshots were kept).
+	ReputationSnapshot *store.ReputationSnapshot `json:"reputation_snapshot"`
+	CreatedAt          time.Time                 `json:"created_at"`
 	// Overlaps: this application's rules that match an address reserved for another one, and other applications'
 	// rules that match an address reserved for this one. The reservation wins in both.
 	Overlaps []policy.Overlap `json:"overlaps"`
@@ -62,7 +65,7 @@ func viewApp(a store.AppInfo) appView {
 		HourlyLimit: a.HourlyLimit, DailyLimit: a.DailyLimit, ActsFor: a.ActsFor, DefaultFrom: a.DefaultFrom,
 		DefaultFromName: a.DefaultFromName, ReplyToMode: a.ReplyToMode, ReplyToDomains: a.ReplyToDomains, SenderZones: a.SenderZones,
 		SenderRules: a.Rules, Reserved: a.Reserved, ReputationPaused: a.ReputationPaused, ReputationReason: a.ReputationReason,
-		ReputationPausedAt: a.ReputationPausedAt, CreatedAt: a.CreatedAt, Overlaps: ov, DefaultFromIssue: a.DefaultFromIssue,
+		ReputationPausedAt: a.ReputationPausedAt, ReputationSnapshot: a.ReputationSnapshot, CreatedAt: a.CreatedAt, Overlaps: ov, DefaultFromIssue: a.DefaultFromIssue,
 		RulePriorities: rp}
 }
 
@@ -1008,14 +1011,16 @@ func (s *Server) reputation(w http.ResponseWriter, r *http.Request) error {
 		Reason        string     `json:"reason"`
 		PausedAt      *time.Time `json:"paused_at"`
 		AutoResumedAt *time.Time `json:"auto_resumed_at"`
+		// Snapshot: what the gate saw at the stop (null when not stopped, or stopped before snapshots were kept).
+		Snapshot *store.ReputationSnapshot `json:"snapshot"`
 	}
 	out := make([]row, 0, len(rates))
 	for _, x := range rates {
 		out = append(out, row{x.App, x.Sent, x.Bounced, x.Complained, x.BounceRate(), x.ComplaintRate(), x.Paused, x.Reason,
-			x.PausedAt, x.AutoResumedAt})
+			x.PausedAt, x.AutoResumedAt, x.Snapshot})
 	}
 	t := s.Thresholds
-	return ok(w, map[string]any{"window_hours": 24, "apps": out, "thresholds": map[string]any{
+	return ok(w, map[string]any{"window_hours": int(store.ReputationWindow.Hours()), "apps": out, "thresholds": map[string]any{
 		"min_sent": t.MinSent, "bounce_stop": t.BounceStop, "complaint_stop": t.ComplaintStop,
 		"bounce_resume": t.BounceClean, "complaint_resume": t.ComplaintClean,
 		"min_paused_minutes": int(t.MinPaused.Minutes()), "auto_resume_every_hours": int(t.AutoResumeEvery.Hours()),

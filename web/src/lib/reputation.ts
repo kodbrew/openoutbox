@@ -6,8 +6,8 @@
 //   (reason "..._repeat") an admin resets it.
 // There is no warning state: below the stop line an application sends normally.
 
-import { percent } from './format'
-import type { Thresholds } from './types'
+import { number, percent } from './format'
+import type { ReputationSnapshot, Thresholds } from './types'
 
 export function duration(minutes: number) {
   if (minutes % (24 * 60) === 0 && minutes >= 24 * 60) {
@@ -56,4 +56,16 @@ export function gateRule(t: Thresholds): string {
     `windows were under the resume lines (${percent(t.bounce_resume)} bounces, ${percent(t.complaint_resume)} ` +
     `complaints), at most once in ${duration(t.auto_resume_every_hours * 60)}; after that an admin resets it.`
   )
+}
+
+/** The rate that stopped an application, from the snapshot kept with the stop: "bounce rate 6.1% of 820 sent". */
+export function snapshotRate(reason: string, s: ReputationSnapshot): string {
+  const complaint = reason.replace(/_repeat$/, '') === 'complaint_rate'
+  const rate = complaint ? `complaint rate ${percent(s.complaint_rate)}` : `bounce rate ${percent(s.bounce_rate)}`
+  return `${rate} of ${number(s.sent)} sent`
+}
+
+/** The stop line of the rate that stopped it, as it was at the stop. */
+export function snapshotStopLine(reason: string, s: ReputationSnapshot): string {
+  return percent(reason.replace(/_repeat$/, '') === 'complaint_rate' ? s.complaint_stop : s.bounce_stop)
 }

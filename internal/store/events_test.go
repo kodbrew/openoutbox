@@ -165,6 +165,32 @@ func TestReputationRecoversByItself(t *testing.T) {
 	if _, stopped, _, _ := f.s.Reputation(ctx, pol); len(stopped) != 1 {
 		t.Fatalf("not stopped: %v", stopped)
 	}
+	// The stop keeps the rates it saw, and they stay as they were while the live rates move on.
+	snap := func() *store.ReputationSnapshot {
+		t.Helper()
+		a, err := f.s.AppInfoBySlug(ctx, "acme")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ReputationSnapshot
+	}
+	want := store.ReputationSnapshot{Sent: 4, Bounced: 1, BounceRate: 0.25, WindowHours: 24, MinSent: 4, BounceStop: 0.04,
+		ComplaintStop: 0.0008}
+	if got := snap(); got == nil || *got != want {
+		t.Fatalf("snapshot at the stop = %+v, want %+v", got, want)
+	}
+	setStatus := func(status string) {
+		t.Helper()
+		if _, err := f.s.Pool().Exec(ctx, `UPDATE messages SET status = $2 WHERE id = $1`, ids[0], status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setStatus(store.StatusDelivered) // the live counts change, the snapshot does not
+	if rates, err := f.s.ReputationRates(ctx); err != nil || len(rates) == 0 || rates[0].App != "acme" || rates[0].Bounced != 0 ||
+		rates[0].Snapshot == nil || rates[0].Snapshot.Bounced != 1 {
+		t.Fatalf("ReputationRates = %+v, %v", rates, err)
+	}
+	setStatus(store.StatusBounced)
 	// Still bad, or not stopped long enough: stays stopped.
 	if _, _, resumed, _ := f.s.Reputation(ctx, pol); len(resumed) != 0 {
 		t.Fatalf("resumed too early: %v", resumed)
@@ -188,6 +214,9 @@ func TestReputationRecoversByItself(t *testing.T) {
 	if paused {
 		t.Fatal("still paused")
 	}
+	if got := snap(); got != nil {
+		t.Fatalf("snapshot after the resume = %+v", got)
+	}
 
 	// Bad again within 7 days of the automatic resume: stopped with a repeat reason and NOT reopened by itself.
 	exec(`UPDATE messages SET sent_at = now() - interval '30 minutes'`)
@@ -209,8 +238,14 @@ func TestReputationRecoversByItself(t *testing.T) {
 	if _, _, resumed, _ := f.s.Reputation(ctx, pol); len(resumed) != 0 {
 		t.Fatalf("a repeat stop resumed by itself after 7 days: %v", resumed)
 	}
+	if got := snap(); got == nil || got.Sent != 4 {
+		t.Fatalf("snapshot of the repeat stop = %+v", got)
+	}
 	if err := f.s.ResetReputation(ctx, "acme"); err != nil { // the operator's fallback
 		t.Fatal(err)
+	}
+	if got := snap(); got != nil {
+		t.Fatalf("snapshot after the reset = %+v", got)
 	}
 }
 

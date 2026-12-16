@@ -6,14 +6,14 @@ import { AppWindow, AtSign, Gauge, Globe, KeyRound, Lock, Pencil, Plus, RotateCc
 import { ApiError, errorMessage, patch, post, del, put, seg } from '@/lib/api'
 import { AdminOnly, useIsAdmin } from '@/lib/session'
 import { domainOf, useApp, useApps, useDomains, useReputation, useTokens } from '@/lib/queries'
-import type { App, Domain } from '@/lib/types'
+import type { App, Domain, ReputationSnapshot } from '@/lib/types'
 import { dateTime, number, percent, priorityLabel } from '@/lib/format'
 import { BackLink, PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { Confirm } from '@/components/confirm'
 import { DomainStatusBadge } from '@/components/status'
 import { RateMeter } from '@/components/meter'
-import { resumeRule, stopReason } from '@/lib/reputation'
+import { isRepeat, resumeRule, snapshotRate, snapshotStopLine, stopReason } from '@/lib/reputation'
 import { defaultFromWarning, describeRule, reservedOverlaps, ruleError, shadowedRules } from '@/lib/senders'
 import { OverlapNote } from '@/components/sender-overlaps'
 import { RulePrioritiesDialog, RulePriorityBadge } from '@/components/rule-priorities'
@@ -369,6 +369,34 @@ function ValueList({
   )
 }
 
+/** The counts and lines at the moment of the stop, as the gate saw them (not the rates now). */
+function StopSnapshot({ s }: { s: ReputationSnapshot }) {
+  return (
+    <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-2 border-t border-rose/20 pt-3 sm:grid-cols-4" data-stop-snapshot>
+      <div>
+        <dt className="text-xs text-muted">Sent ({s.window_hours} h, at the stop)</dt>
+        <dd className="tabular text-ink">{number(s.sent)}</dd>
+      </div>
+      <div>
+        <dt className="text-xs text-muted">Bounce rate · stop {percent(s.bounce_stop)}</dt>
+        <dd className="tabular text-ink">
+          {percent(s.bounce_rate)} <span className="text-muted">({number(s.bounced)})</span>
+        </dd>
+      </div>
+      <div>
+        <dt className="text-xs text-muted">Complaint rate · stop {percent(s.complaint_stop)}</dt>
+        <dd className="tabular text-ink">
+          {percent(s.complaint_rate)} <span className="text-muted">({number(s.complained)})</span>
+        </dd>
+      </div>
+      <div>
+        <dt className="text-xs text-muted">Judged from</dt>
+        <dd className="tabular text-ink">{number(s.min_sent)} sent</dd>
+      </div>
+    </dl>
+  )
+}
+
 function Setting({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div>
@@ -440,8 +468,17 @@ export function AppPage() {
             </AdminOnly>
           }
         >
-          Stopped {dateTime(a.reputation_paused_at)} because {stopReason(a.reputation_reason, t)}.{' '}
+          {a.reputation_snapshot ? (
+            <>
+              Stopped on {dateTime(a.reputation_paused_at)} at a {snapshotRate(a.reputation_reason, a.reputation_snapshot)} in{' '}
+              {a.reputation_snapshot.window_hours} hours (stop line {snapshotStopLine(a.reputation_reason, a.reputation_snapshot)}
+              {isRepeat(a.reputation_reason) ? ', again soon after an automatic resume' : ''}).{' '}
+            </>
+          ) : (
+            <>Stopped {dateTime(a.reputation_paused_at)} because {stopReason(a.reputation_reason, t)}. </>
+          )}
           {resumeRule(a.reputation_reason, t)}
+          {a.reputation_snapshot && <StopSnapshot s={a.reputation_snapshot} />}
         </Note>
       )}
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">

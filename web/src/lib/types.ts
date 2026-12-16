@@ -54,6 +54,8 @@ export interface App {
   reputation_paused: boolean
   reputation_reason: string
   reputation_paused_at: string | null
+  /** What the gate saw when it stopped the application (null: not stopped, or stopped before snapshots were kept). */
+  reputation_snapshot?: ReputationSnapshot | null
   created_at: string
   /** Rules that match an address reserved for another application (the reservation wins). */
   overlaps: Overlap[] | null
@@ -155,6 +157,19 @@ export interface Thresholds {
   auto_resume_every_hours: number
 }
 
+/** The counts, rates and thresholds at the moment the reputation gate stopped an application. */
+export interface ReputationSnapshot {
+  sent: number
+  bounced: number
+  complained: number
+  bounce_rate: number
+  complaint_rate: number
+  window_hours: number
+  min_sent: number
+  bounce_stop: number
+  complaint_stop: number
+}
+
 export interface AppReputation {
   app: string
   sent: number
@@ -166,6 +181,8 @@ export interface AppReputation {
   reason: string
   paused_at: string | null
   auto_resumed_at: string | null
+  /** The rates at the stop; the fields above are the last 24 hours now. */
+  snapshot?: ReputationSnapshot | null
 }
 
 export interface Reputation {

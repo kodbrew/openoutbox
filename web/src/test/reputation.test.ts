@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { duration, gateRule, resumeRule, stopReason } from '@/lib/reputation'
+import { duration, gateRule, resumeRule, snapshotRate, snapshotStopLine, stopReason } from '@/lib/reputation'
 import type { Thresholds } from '@/lib/types'
 
 const t: Thresholds = {
@@ -39,5 +39,25 @@ describe('reputation gate wording', () => {
     expect(duration(60)).toBe('1 hour')
     expect(duration(45)).toBe('45 minutes')
     expect(duration(7 * 24 * 60)).toBe('7 days')
+  })
+})
+
+describe('stop snapshot', () => {
+  const s = {
+    sent: 820,
+    bounced: 50,
+    complained: 1,
+    bounce_rate: 0.061,
+    complaint_rate: 0.00122,
+    window_hours: 24,
+    min_sent: 100,
+    bounce_stop: 0.04,
+    complaint_stop: 0.0008,
+  }
+  it('names the rate that stopped it, as it was', () => {
+    expect(snapshotRate('bounce_rate', s)).toBe('bounce rate 6.1% of 820 sent')
+    expect(snapshotRate('complaint_rate_repeat', s)).toBe('complaint rate 0.12% of 820 sent')
+    expect(snapshotStopLine('bounce_rate', s)).toBe('4%')
+    expect(snapshotStopLine('complaint_rate', s)).toBe('0.08%')
   })
 })

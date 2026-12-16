@@ -1551,3 +1551,34 @@ func TestRulePrioritiesSetting(t *testing.T) {
 		t.Fatal("the store's sender policy does not carry the rule's priorities")
 	}
 }
+
+// A stopped application carries the rates the gate saw at the stop, in the application view and the reputation list.
+func TestReputationSnapshotShown(t *testing.T) {
+	e := newEnv(t)
+	s := e.login("view@example.org")
+	if _, err := e.st.Pool().Exec(context.Background(), `UPDATE apps SET reputation_paused = true, reputation_reason = 'bounce_rate',
+		reputation_paused_at = now(), reputation_snapshot = '{"sent": 820, "bounced": 50, "complained": 0, "bounce_rate": 0.061,
+		"complaint_rate": 0, "window_hours": 24, "min_sent": 100, "bounce_stop": 0.04, "complaint_stop": 0.0008}' WHERE slug = 'acme'`); err != nil {
+		t.Fatal(err)
+	}
+	var app struct {
+		App struct {
+			Snapshot *store.ReputationSnapshot `json:"reputation_snapshot"`
+		} `json:"app"`
+	}
+	decodeBody(t, e.do(s, "GET", "/admin/api/apps/acme", nil), &app)
+	if app.App.Snapshot == nil || app.App.Snapshot.Sent != 820 || app.App.Snapshot.BounceRate != 0.061 {
+		t.Fatalf("app snapshot = %+v", app.App.Snapshot)
+	}
+	var rep struct {
+		Apps []struct {
+			App      string                    `json:"app"`
+			Sent     int                       `json:"sent"`
+			Snapshot *store.ReputationSnapshot `json:"snapshot"`
+		} `json:"apps"`
+	}
+	decodeBody(t, e.do(s, "GET", "/admin/api/reputation", nil), &rep)
+	if len(rep.Apps) != 1 || rep.Apps[0].Snapshot == nil || rep.Apps[0].Snapshot.Bounced != 50 || rep.Apps[0].Sent != 0 {
+		t.Fatalf("reputation = %+v", rep.Apps)
+	}
+}

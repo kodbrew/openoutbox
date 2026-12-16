@@ -11,7 +11,7 @@ import { localToRFC3339 } from '@/lib/time'
 import { PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { RateMeter } from '@/components/meter'
-import { gateRule, stopReason } from '@/lib/reputation'
+import { gateRule, snapshotRate, stopReason } from '@/lib/reputation'
 import { Confirm } from '@/components/confirm'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/field'
@@ -135,8 +135,17 @@ function Rates() {
                       )}
                       {r.paused && r.reason && (
                         <div className="mt-0.5 text-[12px] text-muted" data-stop-reason>
-                          Stopped{r.paused_at ? ` ${relative(r.paused_at)}` : ''} because {stopReason(r.reason, t)}. The rates beside it are
-                          the last 24 hours now.
+                          {r.snapshot ? (
+                            <>
+                              Stopped{r.paused_at ? ` on ${dateTime(r.paused_at)}` : ''} at a {snapshotRate(r.reason, r.snapshot)}. The
+                              rates beside it are the last 24 hours now.
+                            </>
+                          ) : (
+                            <>
+                              Stopped{r.paused_at ? ` ${relative(r.paused_at)}` : ''} because {stopReason(r.reason, t)}. The rates beside it
+                              are the last 24 hours now.
+                            </>
+                          )}
                         </div>
                       )}
                     </Td>

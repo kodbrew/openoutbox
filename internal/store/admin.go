@@ -24,7 +24,10 @@ type AppInfo struct {
 	ReputationReason     string
 	ReputationPausedAt   *time.Time
 	ReputationAutoResume *time.Time
-	CreatedAt            time.Time
+	// ReputationSnapshot is what the gate saw when it stopped the application; nil when it is not stopped, or was
+	// stopped before snapshots were kept.
+	ReputationSnapshot *ReputationSnapshot
+	CreatedAt          time.Time
 	// Overlaps are the rules of this application that match an address reserved for another one, and the rules of
 	// other applications that match an address reserved for this one: in both, the reservation wins.
 	Overlaps []policy.Overlap
@@ -37,7 +40,7 @@ type AppInfo struct {
 
 const appInfoCols = `a.id, a.slug, a.name, a.max_priority, a.default_priority, a.weight, a.hourly_limit, a.daily_limit,
 	a.acts_for, a.default_from, a.default_from_name, a.reply_to_mode, a.reply_to_domains, a.reputation_paused, a.sender_zones, a.reputation_reason, a.reputation_paused_at,
-	a.reputation_auto_resumed_at, a.created_at,
+	a.reputation_auto_resumed_at, a.reputation_snapshot, a.created_at,
 	coalesce((SELECT array_agg(r.rule ORDER BY r.rule) FROM sender_rules r WHERE r.app_id = a.id), '{}'),
 	coalesce((SELECT array_agg(v.address ORDER BY v.address) FROM reserved_senders v WHERE v.app_id = a.id), '{}'),
 	coalesce((SELECT jsonb_object_agg(r.rule, (SELECT jsonb_agg(p ORDER BY p) FROM unnest(r.priorities) p))
@@ -47,7 +50,7 @@ func scanAppInfo(r pgx.Row) (AppInfo, error) {
 	var a AppInfo
 	err := r.Scan(&a.ID, &a.Slug, &a.Name, &a.MaxPriority, &a.DefaultPriority, &a.Weight, &a.HourlyLimit, &a.DailyLimit,
 		&a.ActsFor, &a.DefaultFrom, &a.DefaultFromName, &a.ReplyToMode, &a.ReplyToDomains, &a.ReputationPaused, &a.SenderZones, &a.ReputationReason, &a.ReputationPausedAt,
-		&a.ReputationAutoResume, &a.CreatedAt, &a.Rules, &a.Reserved, &a.RulePriorities)
+		&a.ReputationAutoResume, &a.ReputationSnapshot, &a.CreatedAt, &a.Rules, &a.Reserved, &a.RulePriorities)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
 	}
@@ -418,24 +421,26 @@ type AppReputation struct {
 	Reason        string
 	PausedAt      *time.Time
 	AutoResumedAt *time.Time
+	Snapshot      *ReputationSnapshot // the rates at the stop (nil: not stopped, or stopped before snapshots)
 }
 
 // ReputationRates returns every application's last-24-hour rates (live mail, as the leader's check counts them).
 func (s *Store) ReputationRates(ctx context.Context) ([]AppReputation, error) {
 	rows, err := s.db.Query(ctx, `SELECT a.slug, a.reputation_paused, a.reputation_reason, a.reputation_paused_at,
-			a.reputation_auto_resumed_at,
+			a.reputation_auto_resumed_at, a.reputation_snapshot,
 			count(m.id) FILTER (WHERE m.sent_at IS NOT NULL),
 			count(m.id) FILTER (WHERE m.status = 'bounced'),
 			count(m.id) FILTER (WHERE m.status = 'complained')
 		FROM apps a LEFT JOIN messages m ON m.for_app_id = a.id AND m.mode = 'live' AND m.sent_at > now() - interval '24 hours'
-		GROUP BY a.slug, a.reputation_paused, a.reputation_reason, a.reputation_paused_at, a.reputation_auto_resumed_at
+		GROUP BY a.slug, a.reputation_paused, a.reputation_reason, a.reputation_paused_at, a.reputation_auto_resumed_at,
+			a.reputation_snapshot
 		ORDER BY a.slug`)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (AppReputation, error) {
 		var x AppReputation
-		err := r.Scan(&x.App, &x.Paused, &x.Reason, &x.PausedAt, &x.AutoResumedAt, &x.Sent, &x.Bounced, &x.Complained)
+		err := r.Scan(&x.App, &x.Paused, &x.Reason, &x.PausedAt, &x.AutoResumedAt, &x.Snapshot, &x.Sent, &x.Bounced, &x.Complained)
 		return x, err
 	})
 }

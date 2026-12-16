@@ -199,6 +199,29 @@ func (r AppRate) ComplaintRate() float64 {
 	return float64(r.Complained) / float64(r.Sent)
 }
 
+// ReputationWindow is the period the reputation gate counts live mail over.
+const ReputationWindow = 24 * time.Hour
+
+// ReputationSnapshot is what the gate saw when it stopped an application (apps.reputation_snapshot): the counts and
+// rates over ReputationWindow and the thresholds that applied. The stop's time is reputation_paused_at.
+type ReputationSnapshot struct {
+	Sent          int     `json:"sent"`
+	Bounced       int     `json:"bounced"`
+	Complained    int     `json:"complained"`
+	BounceRate    float64 `json:"bounce_rate"`
+	ComplaintRate float64 `json:"complaint_rate"`
+	WindowHours   int     `json:"window_hours"`
+	MinSent       int     `json:"min_sent"`
+	BounceStop    float64 `json:"bounce_stop"`
+	ComplaintStop float64 `json:"complaint_stop"`
+}
+
+func (p ReputationPolicy) snapshot(r AppRate) ReputationSnapshot {
+	return ReputationSnapshot{Sent: r.Sent, Bounced: r.Bounced, Complained: r.Complained, BounceRate: r.BounceRate(),
+		ComplaintRate: r.ComplaintRate(), WindowHours: int(ReputationWindow.Hours()), MinSent: p.MinSent,
+		BounceStop: p.BounceStop, ComplaintStop: p.ComplaintStop}
+}
+
 // ReputationPolicy holds the stop and recovery thresholds.
 type ReputationPolicy struct {
 	MinSent        int     // smallest 24-hour sample for a stop
@@ -291,8 +314,9 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 				if r.recentAuto {
 					reason += "_repeat" // stopped again within AutoResumeEvery of an automatic resume: an operator decides
 				}
-				if _, err := s.db.Exec(ctx, `UPDATE apps SET reputation_paused = true, reputation_reason = $2, reputation_paused_at = now()
-					WHERE slug = $1 AND NOT reputation_paused`, r.App, reason); err != nil {
+				// The rates as they are now, kept with the stop: the panel shows what stopped it, not later rates.
+				if _, err := s.db.Exec(ctx, `UPDATE apps SET reputation_paused = true, reputation_reason = $2, reputation_paused_at = now(),
+					reputation_snapshot = $3 WHERE slug = $1 AND NOT reputation_paused`, r.App, reason, p.snapshot(r.AppRate)); err != nil {
 					return nil, nil, nil, err
 				}
 				r.Paused = true
@@ -301,7 +325,7 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 		case r.Paused && r.longEnough && !r.recentAuto && !strings.HasSuffix(r.reason, "_repeat") && p.over(r.Sent, r.Bounced, r.Complained) == "" &&
 			p.clean(r.h1s, r.h1b, r.h1c) && p.clean(r.h2s, r.h2b, r.h2c):
 			if _, err := s.db.Exec(ctx, `UPDATE apps SET reputation_paused = false, reputation_reason = '', reputation_paused_at = NULL,
-				reputation_auto_resumed_at = now() WHERE slug = $1 AND reputation_paused`, r.App); err != nil {
+				reputation_snapshot = NULL, reputation_auto_resumed_at = now() WHERE slug = $1 AND reputation_paused`, r.App); err != nil {
 				return nil, nil, nil, err
 			}
 			r.Paused = false
@@ -314,7 +338,8 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 
 // ResetReputation lifts an application's reputation pause.
 func (s *Store) ResetReputation(ctx context.Context, slug string) error {
-	tag, err := s.db.Exec(ctx, `UPDATE apps SET reputation_paused = false, reputation_reason = '', reputation_paused_at = NULL WHERE slug = $1`, slug)
+	tag, err := s.db.Exec(ctx, `UPDATE apps SET reputation_paused = false, reputation_reason = '', reputation_paused_at = NULL,
+		reputation_snapshot = NULL WHERE slug = $1`, slug)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
