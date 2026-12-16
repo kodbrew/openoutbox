@@ -30,11 +30,25 @@ type fakeSES struct {
 	puts     int                        // PutEmailIdentityMailFromAttributes calls
 	behavior types.BehaviorOnMxFailure  // of the last put
 	mfStatus types.MailFromDomainStatus // when set, the MAIL FROM status SES reports
+	// What the identity reports beyond the defaults (Easy DKIM in dkim.amazonses.com, signing on, tokens tok1-3).
+	origin     types.DkimSigningAttributesOrigin
+	zone       string
+	tokens     []string
+	dkimStatus types.DkimStatus // when set, the DKIM status SES reports
+	signingOff bool
+	mxBehavior types.BehaviorOnMxFailure                // when set, the BehaviorOnMxFailure SES reports (else the last put's)
+	others     map[string]*sesv2.GetEmailIdentityOutput // other identities by name (a parent domain's)
+	asked      []string                                 // the identities GetEmailIdentity was asked for
 }
 
 func (f *fakeSES) GetEmailIdentity(_ context.Context, in *sesv2.GetEmailIdentityInput, _ ...func(*sesv2.Options)) (*sesv2.GetEmailIdentityOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	name := aws.ToString(in.EmailIdentity)
+	f.asked = append(f.asked, name)
+	if o, ok := f.others[name]; ok {
+		return o, nil
+	}
 	if !f.exists {
 		return nil, &types.NotFoundException{Message: aws.String("no identity")}
 	}
@@ -46,10 +60,31 @@ func (f *fakeSES) GetEmailIdentity(_ context.Context, in *sesv2.GetEmailIdentity
 	if f.mfStatus != "" {
 		mfs = f.mfStatus
 	}
+	if f.dkimStatus != "" {
+		st = f.dkimStatus
+	}
+	tokens := f.tokens
+	if tokens == nil {
+		tokens = []string{"tok1", "tok2", "tok3"}
+	}
+	origin := f.origin
+	if origin == "" {
+		origin = types.DkimSigningAttributesOriginAwsSes
+	}
+	behavior := f.mxBehavior
+	if behavior == "" {
+		behavior = f.behavior
+	}
+	var zone *string
+	if f.zone != "" {
+		zone = aws.String(f.zone)
+	}
 	return &sesv2.GetEmailIdentityOutput{
 		VerifiedForSendingStatus: f.verified,
-		DkimAttributes:           &types.DkimAttributes{Status: st, Tokens: []string{"tok1", "tok2", "tok3"}},
-		MailFromAttributes:       &types.MailFromAttributes{MailFromDomain: aws.String(f.mailFrom), MailFromDomainStatus: mfs},
+		DkimAttributes: &types.DkimAttributes{Status: st, Tokens: tokens, SigningEnabled: !f.signingOff,
+			SigningAttributesOrigin: origin, SigningHostedZone: zone},
+		MailFromAttributes: &types.MailFromAttributes{MailFromDomain: aws.String(f.mailFrom), MailFromDomainStatus: mfs,
+			BehaviorOnMxFailure: behavior},
 	}, nil
 }
 
@@ -66,6 +101,7 @@ func (f *fakeSES) PutEmailIdentityMailFromAttributes(_ context.Context, in *sesv
 	defer f.mu.Unlock()
 	f.mailFrom = aws.ToString(in.MailFromDomain)
 	f.behavior = in.BehaviorOnMxFailure
+	f.mxBehavior = ""
 	f.puts++
 	return &sesv2.PutEmailIdentityMailFromAttributesOutput{}, nil
 }
@@ -97,8 +133,8 @@ func (f *fakeDNS) Find(_ context.Context, _, typ, name string) ([]cloudflare.Rec
 	return out, nil
 }
 
-func (f *fakeDNS) Create(_ context.Context, _ string, r cloudflare.Record) (string, error) {
-	if !cloudflare.AllowedRecord(r) {
+func (f *fakeDNS) Create(_ context.Context, _, zone string, r cloudflare.Record) (string, error) {
+	if !cloudflare.AllowedRecord(zone, r) {
 		return "", cloudflare.ErrNotAllowed
 	}
 	f.mu.Lock()
@@ -889,5 +925,192 @@ func TestManualNewIdentityUsesTheLabel(t *testing.T) {
 		if r.Type != "CNAME" {
 			t.Fatalf("off: records = %+v", r)
 		}
+	}
+}
+
+// due makes every domain due and runs one round of checks.
+func due(t *testing.T, st *store.Store, p *domains.Provisioner) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := st.Pool().Exec(ctx, `UPDATE domains SET next_check_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustDomain(t *testing.T, st *store.Store, name string) store.Domain {
+	t.Helper()
+	d, err := st.DomainByName(context.Background(), name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// A custom MAIL FROM with BehaviorOnMxFailure REJECT_MESSAGE makes SES refuse to send until it succeeds, so the domain
+// is not ready meanwhile. Manual (an existing identity OpenOutbox only reads) and check-only domains are only reported;
+// an auto domain's identity is set again with USE_DEFAULT_VALUE and becomes ready.
+func TestMailFromRejectMessage(t *testing.T) {
+	ctx := context.Background()
+
+	// Manual, existing identity: reported, never changed.
+	st, p, ses, _ := setup(t)
+	p.DNS = nil
+	res := newResolver()
+	p.Resolver = res
+	ses.exists, ses.verified, ses.mailFrom = true, true, "bounce.elsewhere.example"
+	ses.mfStatus, ses.mxBehavior = types.MailFromDomainStatusPending, types.BehaviorOnMxFailureRejectMessage
+	if _, err := st.RegisterSender(ctx, "platform", "a@elsewhere.example"); err != nil {
+		t.Fatal(err)
+	}
+	due(t, st, p)
+	res.publish(domains.ExpectedRecords(mustDomain(t, st, "elsewhere.example"), ""))
+	due(t, st, p)
+	if d := mustDomain(t, st, "elsewhere.example"); d.Status == store.DomainReady || d.Detail != "mail_from_rejects" || ses.puts != 0 {
+		t.Fatalf("manual REJECT_MESSAGE: %+v, puts %d", d, ses.puts)
+	}
+	ses.mfStatus = types.MailFromDomainStatusSuccess // the MX record arrived: SES no longer refuses
+	due(t, st, p)
+	if d := mustDomain(t, st, "elsewhere.example"); d.Status != store.DomainReady {
+		t.Fatalf("manual after success: %+v", d)
+	}
+
+	// Auto: the MAIL FROM is already the wanted one, but REJECT_MESSAGE; it is put again with USE_DEFAULT_VALUE.
+	st, p, ses, _ = setup(t)
+	ses.exists, ses.verified, ses.mailFrom = true, true, "send.acme.example"
+	ses.mfStatus, ses.mxBehavior = types.MailFromDomainStatusPending, types.BehaviorOnMxFailureRejectMessage
+	if _, err := st.RegisterSender(ctx, "platform", "a@acme.example"); err != nil {
+		t.Fatal(err)
+	}
+	due(t, st, p)
+	if d := mustDomain(t, st, "acme.example"); ses.puts != 1 || ses.behavior != types.BehaviorOnMxFailureUseDefaultValue ||
+		d.Status != store.DomainReady {
+		t.Fatalf("auto REJECT_MESSAGE: puts %d behavior %q, %+v", ses.puts, ses.behavior, d)
+	}
+}
+
+// Domains that were ready before the upgrade are kept: the leader only checks them. Setups that are valid in SES but
+// that OpenOutbox would not have made stay ready, and nothing is created or changed for them.
+func TestCheckOnlyDomainsAreKept(t *testing.T) {
+	ctx := context.Background()
+	type tc struct {
+		name  string
+		setup func(*fakeSES)
+		want  string // status after a check
+		dtl   string
+	}
+	for _, c := range []tc{
+		{"byodkim", func(f *fakeSES) {
+			f.exists, f.verified, f.origin, f.tokens = true, true, types.DkimSigningAttributesOriginExternal, []string{"sel2024"}
+		}, store.DomainReady, ""},
+		{"legacy identity without dkim", func(f *fakeSES) {
+			f.exists, f.verified, f.signingOff, f.dkimStatus, f.tokens = true, true, true, types.DkimStatusNotStarted, []string{}
+		}, store.DomainReady, ""},
+		{"deterministic easy dkim", func(f *fakeSES) {
+			f.exists, f.verified, f.origin, f.zone = true, true, types.DkimSigningAttributesOriginAwsSesUsEast1, "dkim.us-east-1.amazonses.com"
+		}, store.DomainReady, ""},
+		{"dkim temporarily failing", func(f *fakeSES) {
+			f.exists, f.verified, f.dkimStatus = true, true, types.DkimStatusTemporaryFailure
+		}, store.DomainReady, ""},
+		{"dkim failed", func(f *fakeSES) {
+			f.exists, f.verified, f.dkimStatus = true, true, types.DkimStatusFailed
+		}, store.DomainBroken, "dkim_pending"},
+		{"no identity", func(f *fakeSES) {}, store.DomainBroken, "identity_missing"},
+		{"mail from rejects", func(f *fakeSES) {
+			f.exists, f.verified, f.mailFrom = true, true, "bounce.elsewhere.example"
+			f.mfStatus, f.mxBehavior = types.MailFromDomainStatusFailed, types.BehaviorOnMxFailureRejectMessage
+		}, store.DomainBroken, "mail_from_rejects"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st, p, ses, _ := setup(t)
+			p.DNS = nil                // no Cloudflare token, as on an install that set its domains up by hand
+			p.Resolver = newResolver() // public DNS has none of the records OpenOutbox would ask for
+			c.setup(ses)
+			if _, err := st.RegisterSender(ctx, "platform", "a@elsewhere.example"); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SetDomainStatus(ctx, "elsewhere.example", store.DomainReady, "set by admin"); err != nil {
+				t.Fatal(err)
+			}
+			due(t, st, p)
+			due(t, st, p)
+			d := mustDomain(t, st, "elsewhere.example")
+			if !d.CheckOnly || d.Status != c.want || d.Detail != c.dtl {
+				t.Fatalf("got %s %q (check only %v), want %s %q", d.Status, d.Detail, d.CheckOnly, c.want, c.dtl)
+			}
+			if ses.created != 0 || ses.puts != 0 {
+				t.Fatalf("a check-only domain's identity was changed: created %d, puts %d", ses.created, ses.puts)
+			}
+		})
+	}
+}
+
+// The DKIM CNAMEs point into the identity's SigningHostedZone; an identity with its own key (BYODKIM) gets none.
+func TestDKIMRecordsFollowTheIdentity(t *testing.T) {
+	ctx := context.Background()
+	st, p, ses, _ := setup(t)
+	p.DNS = nil
+	res := newResolver()
+	p.Resolver = res
+	ses.exists, ses.verified, ses.mailFrom = true, true, "send.elsewhere.example"
+	ses.origin, ses.zone = types.DkimSigningAttributesOriginAwsSesUsEast1, "dkim.us-east-1.amazonses.com"
+	if _, err := st.RegisterSender(ctx, "platform", "a@elsewhere.example"); err != nil {
+		t.Fatal(err)
+	}
+	due(t, st, p)
+	d := mustDomain(t, st, "elsewhere.example")
+	var cnames []string
+	for _, r := range domains.ExpectedRecords(d, "") {
+		if r.Type == "CNAME" {
+			cnames = append(cnames, r.Name+" "+r.Value)
+		}
+	}
+	if d.DKIMZone != "dkim.us-east-1.amazonses.com" || len(cnames) != 3 ||
+		cnames[0] != "tok1._domainkey.elsewhere.example tok1.dkim.us-east-1.amazonses.com" {
+		t.Fatalf("zone %q, cnames %v", d.DKIMZone, cnames)
+	}
+	res.publish(domains.ExpectedRecords(d, ""))
+	due(t, st, p)
+	if d := mustDomain(t, st, "elsewhere.example"); d.Status != store.DomainReady {
+		t.Fatalf("with the records in the signing zone: %+v", d)
+	}
+
+	byo := store.Domain{Domain: "byo.example", DKIMTokens: []string{"sel"}, DKIMOrigin: domains.DKIMExternal, MailFrom: new(string)}
+	if recs := domains.ExpectedRecords(byo, ""); len(recs) != 0 {
+		t.Fatalf("BYODKIM records: %+v", recs)
+	}
+}
+
+// A subdomain under a verified parent identity sends with it: no identity of its own is created, no record is asked
+// for, and it is ready while the parent is.
+func TestSubdomainUnderVerifiedParent(t *testing.T) {
+	ctx := context.Background()
+	st, p, ses, _ := setup(t)
+	p.DNS = nil
+	p.Resolver = newResolver()
+	ses.others = map[string]*sesv2.GetEmailIdentityOutput{"elsewhere.example": {
+		VerifiedForSendingStatus: true,
+		DkimAttributes: &types.DkimAttributes{Status: types.DkimStatusSuccess, SigningEnabled: true,
+			Tokens: []string{"p1", "p2", "p3"}, SigningAttributesOrigin: types.DkimSigningAttributesOriginAwsSes},
+	}}
+	if err := st.AllowZone(ctx, "platform", "mail.elsewhere.example"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RegisterSender(ctx, "platform", "a@mail.elsewhere.example"); err != nil {
+		t.Fatal(err)
+	}
+	due(t, st, p)
+	d := mustDomain(t, st, "mail.elsewhere.example")
+	if ses.created != 0 || ses.puts != 0 || d.IdentityOrigin != store.IdentityParent || d.Status != store.DomainReady ||
+		len(domains.ExpectedRecords(d, "")) != 0 {
+		t.Fatalf("created %d, puts %d, domain %+v", ses.created, ses.puts, d)
+	}
+	// Without a verified parent, a new domain still gets its own identity.
+	ses.others = nil
+	due(t, st, p)
+	if ses.created != 1 {
+		t.Fatalf("created %d", ses.created)
 	}
 }

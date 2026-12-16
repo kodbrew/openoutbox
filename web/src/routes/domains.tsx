@@ -40,6 +40,10 @@ export function explainDetail(detail: string): string {
       return 'Waiting for SES to see the MAIL FROM records'
     case 'verification_pending':
       return 'Waiting for SES to verify the domain'
+    case 'mail_from_rejects':
+      return 'SES refuses to send until the custom MAIL FROM succeeds: its setting says REJECT_MESSAGE. Publish its MX record, or change the MAIL FROM behavior in SES to "use default MAIL FROM" (USE_DEFAULT_VALUE)'
+    case 'identity_missing':
+      return 'SES has no identity for this domain or a parent domain, and OpenOutbox creates none for a domain it only checks'
     case 'not_in_cloudflare':
       return 'The domain is no longer in the Cloudflare account'
     case 'set by admin':

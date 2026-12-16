@@ -185,9 +185,12 @@ func (s *Store) ReserveSender(ctx context.Context, appID uuid.UUID, address stri
 }
 
 // SetDomainStatus records a domain's verification state (package domains automates this; admin domain-set sets it by hand).
+// A domain set ready by hand becomes check-only: the leader never creates or changes its SES identity or writes a
+// record for it.
 func (s *Store) SetDomainStatus(ctx context.Context, domain, status, detail string) error {
-	_, err := s.db.Exec(ctx, `INSERT INTO domains (domain, status, detail, checked_at) VALUES ($1,$2,$3,now())
-		ON CONFLICT (domain) DO UPDATE SET status = EXCLUDED.status, detail = EXCLUDED.detail, checked_at = now()`,
+	_, err := s.db.Exec(ctx, `INSERT INTO domains (domain, status, detail, checked_at, check_only) VALUES ($1,$2,$3,now(),$2 = 'ready')
+		ON CONFLICT (domain) DO UPDATE SET status = EXCLUDED.status, detail = EXCLUDED.detail, checked_at = now(),
+		check_only = domains.check_only OR EXCLUDED.check_only`,
 		strings.ToLower(domain), status, detail)
 	return err
 }

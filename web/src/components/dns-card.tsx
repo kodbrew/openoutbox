@@ -231,8 +231,31 @@ export function DnsCardView({
                   .{' '}
                   {automationOff
                     ? 'This server runs no domain checks, so the status stays until an admin changes it.'
-                    : 'The next automatic check sets the status from SES and DNS again.'}
+                    : d.check_only
+                      ? 'The automatic checks set the status from SES; they never create or change its identity or records.'
+                      : 'The next automatic check sets the status from SES and DNS again.'}
                 </span>
+              </Note>
+            )}
+            {d?.check_only && (
+              <Note icon={<Info />} title="Only checked, never changed">
+                <span data-check-only>
+                  This domain was ready before OpenOutbox ran domain checks, or an admin set it ready. OpenOutbox only
+                  checks it: it never creates or changes its SES identity and writes no DNS record for it, and its
+                  status follows what SES reports.
+                </span>
+              </Note>
+            )}
+            {d?.identity_parent && (
+              <Note icon={<Info />} title="Sends with its parent domain's identity">
+                SES has verified a parent domain, and this domain sends under that identity. It needs no records of its
+                own.
+              </Note>
+            )}
+            {d?.dkim_external && (
+              <Note icon={<Info />} title="Its own DKIM key">
+                The identity signs with its own DKIM key (BYODKIM). SES checks its TXT record, so no DKIM CNAME is listed
+                here.
               </Note>
             )}
             {d?.mail_from_conflict && <MailFromInUseNote d={d} />}
@@ -255,7 +278,7 @@ export function DnsCardView({
                 here once a server that sends through SES has checked the domain.
               </Note>
             )}
-            {d && !d.ses_identity && !automationOff && (
+            {d && !d.ses_identity && !automationOff && !d.check_only && !d.identity_parent && (
               <Note tone="amber" icon={<Info />} title="DKIM records come after the first check">
                 OpenOutbox creates the SES identity at the domain's first check, usually within a minute. Its three DKIM
                 records (CNAME) appear here then.

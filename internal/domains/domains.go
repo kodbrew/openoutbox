@@ -15,9 +15,16 @@
 //     pending until public DNS has the DKIM records.
 //
 // In both modes the status comes from SES: ready when verified and DKIM succeeded (and, manual, the DKIM records
-// resolve); a ready domain that stops passing is broken. The custom MAIL FROM never holds a domain back: until SES has
-// verified it (and while it is pending, failed or temporarily failing) SES sends with its own MAIL FROM domain
-// (BehaviorOnMxFailure USE_DEFAULT_VALUE), so its state (Domain.MailFromStatus) is only shown.
+// resolve); a ready domain that stops passing is broken. The custom MAIL FROM never holds a domain back while SES
+// sends with its own MAIL FROM domain until it succeeds (BehaviorOnMxFailure USE_DEFAULT_VALUE, which OpenOutbox sets
+// on the identities it manages); its state (Domain.MailFromStatus) is then only shown. An identity set to
+// REJECT_MESSAGE makes SES refuse to send until its MAIL FROM succeeds, so the domain is not ready meanwhile
+// (mail_from_rejects).
+//
+// Kept domains (Domain.CheckOnly: ready before this release, or set ready by hand) are only checked: no identity is
+// created or changed and no record written for them, and readiness follows SES alone (an identity without DKIM of its
+// own, BYODKIM or Deterministic Easy DKIM stays ready). A domain under a verified parent domain's identity sends with
+// it and gets no identity of its own. The DKIM CNAMEs point into the identity's SigningHostedZone.
 package domains
 
 import (
@@ -49,7 +56,7 @@ type SES interface {
 type DNS interface {
 	ZoneID(ctx context.Context, name string) (string, string, error)
 	Find(ctx context.Context, zoneID, typ, name string) ([]cloudflare.Record, error)
-	Create(ctx context.Context, zoneID string, r cloudflare.Record) (string, error)
+	Create(ctx context.Context, zoneID, zone string, r cloudflare.Record) (string, error)
 }
 
 // Check intervals.
@@ -142,12 +149,21 @@ func (p *Provisioner) Check(ctx context.Context, d *store.Domain) (time.Duration
 	}
 	// zoneID == "": a manual domain, or an auto one after the Cloudflare token was removed; both are checked in DNS.
 
-	ident, err := p.ensureIdentity(ctx, d, zoneID == "")
+	id, err := p.ensureIdentity(ctx, d, zoneID == "")
 	if err != nil {
 		return 0, err
 	}
+	if id.out == nil { // check-only, with no identity of its own and no verified parent: nothing is created for it
+		p.setStatus(ctx, d, before, pendingOr(before), "identity_missing")
+		return CheckSoon, nil
+	}
+	ident := id.out
+	// keep: a check-only domain, or one under a parent's identity. Nothing is written for it, and readiness follows
+	// SES alone; an identity that signs without DKIM of its own (a legacy, TXT-verified one) can be ready.
+	keep := d.CheckOnly || id.parent
 	dnsDetail := ""
-	if zoneID != "" {
+	switch {
+	case zoneID != "" && !keep:
 		conflict, err := p.ensureDNS(ctx, zoneID, zone, d)
 		if err != nil {
 			return 0, err
@@ -156,33 +172,52 @@ func (p *Provisioner) Check(ctx context.Context, d *store.Domain) (time.Duration
 			p.setStatus(ctx, d, before, store.DomainBroken, "dns_conflict:"+conflict)
 			return CheckReady, nil
 		}
-	} else {
+	case zoneID == "" && !id.parent:
 		recs, err := LookupDomain(ctx, p.resolver(), *d, p.Region)
 		if err != nil {
 			return 0, fmt.Errorf("dns lookup: %w", err)
 		}
-		dnsDetail = firstFailing(recs)
 		d.MailFromConflict = mailFromConflict(recs)
+		if !keep {
+			dnsDetail = firstFailing(recs)
+		}
 	}
 
 	// Status from SES (and, manual, from public DNS).
 	verified := ident.VerifiedForSendingStatus
-	dkimOK := ident.DkimAttributes != nil && ident.DkimAttributes.Status == types.DkimStatusSuccess
+	dkim := types.DkimStatusNotStarted
+	if ident.DkimAttributes != nil {
+		dkim = ident.DkimAttributes.Status
+	}
+	dkimOK := dkim == types.DkimStatusSuccess || (keep && dkimOff(ident.DkimAttributes))
 	waiting := store.DomainVerifying
 	if zoneID == "" {
 		waiting = store.DomainPending // manual: the operator still has records to publish
 	}
+	notReady := firstNonEmpty(dnsDetail, reason(dkimOK, verified))
+	if notReady == "" && id.rejects {
+		notReady = "mail_from_rejects"
+	}
 	switch {
-	case verified && dkimOK && dnsDetail == "":
+	case notReady == "":
 		p.setStatus(ctx, d, before, store.DomainReady, "")
 		return CheckReady, nil
+	case before == store.DomainReady && verified && dkim == types.DkimStatusTemporaryFailure && dnsDetail == "" && !id.rejects:
+		// SES could not look at the DKIM records this time: a ready domain stays ready until it knows more.
+		p.setStatus(ctx, d, before, store.DomainReady, "")
+		return CheckSoon, nil
 	case before == store.DomainReady || before == store.DomainBroken:
-		p.setStatus(ctx, d, before, store.DomainBroken, firstNonEmpty(dnsDetail, reason(dkimOK, verified)))
+		p.setStatus(ctx, d, before, store.DomainBroken, notReady)
 		return CheckSoon, nil
 	default:
-		p.setStatus(ctx, d, before, waiting, firstNonEmpty(dnsDetail, reason(dkimOK, verified)))
+		p.setStatus(ctx, d, before, waiting, notReady)
 		return CheckSoon, nil
 	}
+}
+
+// dkimOff: the identity does not sign with DKIM of its own (signing off, or DKIM never set up).
+func dkimOff(a *types.DkimAttributes) bool {
+	return a == nil || !a.SigningEnabled || a.Status == types.DkimStatusNotStarted
 }
 
 func pendingOr(before string) string {
@@ -199,15 +234,49 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
+// identity is what ensureIdentity found: the identity SES reports for the domain (out), or for a verified parent
+// domain it sends under (parent); out is nil when a check-only domain has neither. rejects: the identity's custom MAIL
+// FROM has not succeeded and its BehaviorOnMxFailure is REJECT_MESSAGE, so SES refuses to send until it does.
+type identity struct {
+	out     *sesv2.GetEmailIdentityOutput
+	parent  bool
+	rejects bool
+}
+
 // ensureIdentity creates the SES identity (Easy DKIM RSA-2048, the MAIL FROM of the domain's setting) when it is
-// missing; it fills d's DKIM tokens, MAIL FROM and identity origin and returns the identity as SES reports it.
+// missing; it fills d's DKIM tokens and signing zone, MAIL FROM and identity origin and returns the identity as SES
+// reports it.
 //
-// manual (no Cloudflare zone): an identity that already existed at the domain's first check is only read, never
-// changed, so a hand-managed setup stays as it is. An identity OpenOutbox created gets its MAIL FROM only when it has
-// none (a creation interrupted before that step). auto: the MAIL FROM follows the setting (set, or turned off), the
-// records written on Cloudflare.
-func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain, manual bool) (*sesv2.GetEmailIdentityOutput, error) {
+// A missing identity is not created when a verified parent domain's identity covers the domain (SES sends for its
+// subdomains), nor for a check-only domain. Neither is changed: a parent's identity belongs to the parent domain.
+//
+// manual (no Cloudflare zone) and check-only: an identity that already existed at the domain's first check is only
+// read, never changed, so a hand-managed setup stays as it is. An identity OpenOutbox created gets its MAIL FROM only
+// when it has none (a creation interrupted before that step). auto: the MAIL FROM follows the setting (set, or turned
+// off), the records written on Cloudflare, and a MAIL FROM that would make SES refuse to send while its MX record is
+// missing (REJECT_MESSAGE) is set again with USE_DEFAULT_VALUE.
+func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain, manual bool) (identity, error) {
 	ident, err := p.SES.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(d.Domain)})
+	if sesNotFound(err) {
+		parent, perr := p.parentIdentity(ctx, d.Domain)
+		if perr != nil {
+			return identity{}, perr
+		}
+		if parent != nil {
+			if d.IdentityOrigin != store.IdentityParent {
+				p.Log.InfoContext(ctx, "sender domain uses its parent domain's ses identity", slog.String("domain", d.Domain),
+					slog.String("event", "domain.identity_parent"))
+			}
+			d.IdentityOrigin, d.DKIMTokens, d.DKIMOrigin, d.DKIMZone = store.IdentityParent, []string{}, "", ""
+			d.MailFrom, d.MailFromStatus, d.MailFromConflict = nil, "", ""
+			return identity{out: parent, parent: true, rejects: mailFromRejects(parent)}, nil
+		}
+		if d.CheckOnly {
+			p.Log.WarnContext(ctx, "check-only sender domain has no ses identity: none is created", slog.String("domain", d.Domain),
+				slog.String("event", "domain.identity_missing"))
+			return identity{}, nil
+		}
+	}
 	switch {
 	case sesNotFound(err):
 		out, cerr := p.SES.CreateEmailIdentity(ctx, &sesv2.CreateEmailIdentityInput{
@@ -215,7 +284,7 @@ func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain, manua
 			DkimSigningAttributes: &types.DkimSigningAttributes{NextSigningKeyLength: types.DkimSigningKeyLengthRsa2048Bit},
 		})
 		if cerr != nil {
-			return nil, fmt.Errorf("create identity: %w", cerr)
+			return identity{}, fmt.Errorf("create identity: %w", cerr)
 		}
 		d.IdentityOrigin = store.IdentityCreated
 		p.Log.InfoContext(ctx, "ses identity created", slog.String("domain", d.Domain), slog.String("event", "domain.identity_created"))
@@ -223,26 +292,34 @@ func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain, manua
 			d.DKIMTokens = out.DkimAttributes.Tokens
 		}
 		ident, err = p.SES.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(d.Domain)})
-	case err == nil && d.IdentityOrigin == "":
+	case err == nil && (d.IdentityOrigin == "" || d.IdentityOrigin == store.IdentityParent):
 		d.IdentityOrigin = store.IdentityExisting
-		if manual {
+		if manual || d.CheckOnly {
 			p.Log.InfoContext(ctx, "ses identity exists: it is read, not changed", slog.String("domain", d.Domain),
 				slog.String("event", "domain.identity_existing"))
 		}
 	}
 	if err != nil {
-		return nil, fmt.Errorf("get identity: %w", err)
+		return identity{}, fmt.Errorf("get identity: %w", err)
 	}
-	if ident.DkimAttributes != nil && len(ident.DkimAttributes.Tokens) > 0 {
-		d.DKIMTokens = ident.DkimAttributes.Tokens
+	d.DKIMOrigin, d.DKIMZone = "", ""
+	if a := ident.DkimAttributes; a != nil {
+		if len(a.Tokens) > 0 {
+			d.DKIMTokens = a.Tokens
+		}
+		d.DKIMOrigin, d.DKIMZone = string(a.SigningAttributesOrigin), aws.ToString(a.SigningHostedZone)
 	}
 	current := ""
 	if ident.MailFromAttributes != nil {
 		current = aws.ToString(ident.MailFromAttributes.MailFromDomain)
 	}
 	want := WantedMailFrom(*d)
-	set := current != want
-	if manual {
+	rejects := mailFromRejects(ident)
+	set := current != want || (current != "" && rejects)
+	switch {
+	case d.CheckOnly:
+		set = false
+	case manual:
 		set = d.IdentityOrigin == store.IdentityCreated && current == "" && want != ""
 	}
 	d.MailFromStatus = ""
@@ -251,16 +328,46 @@ func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain, manua
 	}
 	if set {
 		if err := p.putMailFrom(ctx, d.Domain, want); err != nil {
-			return nil, err
+			return identity{}, err
 		}
-		current = want
+		current, rejects = want, false // putMailFrom sets USE_DEFAULT_VALUE
 		d.MailFromStatus = ""
 		if want != "" {
 			d.MailFromStatus = store.MailFromPending // SES checks the new one
 		}
 	}
+	if rejects {
+		p.Log.WarnContext(ctx, "ses refuses to send for the domain until its MAIL FROM succeeds (REJECT_MESSAGE)",
+			slog.String("domain", d.Domain), slog.String("mail_from", current), slog.String("event", "domain.mail_from_rejects"))
+	}
 	d.MailFrom = &current
-	return ident, nil
+	return identity{out: ident, rejects: rejects}, nil
+}
+
+// mailFromRejects: the identity has a custom MAIL FROM that has not succeeded, and SES refuses to send while it does
+// not (BehaviorOnMxFailure REJECT_MESSAGE) instead of using its own MAIL FROM domain.
+func mailFromRejects(ident *sesv2.GetEmailIdentityOutput) bool {
+	a := ident.MailFromAttributes
+	return a != nil && aws.ToString(a.MailFromDomain) != "" && a.BehaviorOnMxFailure == types.BehaviorOnMxFailureRejectMessage &&
+		a.MailFromDomainStatus != types.MailFromDomainStatusSuccess
+}
+
+// parentIdentity returns the identity of the nearest parent domain (with two or more labels) that SES verified for
+// sending: SES sends for its subdomains without an identity of their own. nil when there is none.
+func (p *Provisioner) parentIdentity(ctx context.Context, domain string) (*sesv2.GetEmailIdentityOutput, error) {
+	labels := strings.Split(domain, ".")
+	for i := 1; i+2 <= len(labels); i++ {
+		out, err := p.SES.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(strings.Join(labels[i:], "."))})
+		switch {
+		case sesNotFound(err):
+			continue
+		case err != nil:
+			return nil, fmt.Errorf("get parent identity: %w", err)
+		case out.VerifiedForSendingStatus:
+			return out, nil
+		}
+	}
+	return nil, nil
 }
 
 // mailFromState is SES's MAIL FROM status as a store.MailFrom* state ("" when unknown).
@@ -389,7 +496,7 @@ func (p *Provisioner) ensureDNS(ctx context.Context, zoneID, zone string, d *sto
 		case r.Type == "TXT" && r.Name == mailFrom && anySPF(have):
 			// One SPF record that includes amazonses.com (cloudflareInUse let it through): nothing to add.
 		case len(have) == 0:
-			if _, err := p.DNS.Create(ctx, zoneID, r); err != nil {
+			if _, err := p.DNS.Create(ctx, zoneID, zone, r); err != nil {
 				return "", err
 			}
 			p.Log.InfoContext(ctx, "dns record written", slog.String("event", "dns.record_written"), slog.String("type", r.Type), slog.String("name", r.Name))
@@ -397,7 +504,7 @@ func (p *Provisioner) ensureDNS(ctx context.Context, zoneID, zone string, d *sto
 			if r.Type != "TXT" {
 				return r.Name, nil
 			}
-			if _, err := p.DNS.Create(ctx, zoneID, r); err != nil { // another TXT (not SPF) next to ours is fine
+			if _, err := p.DNS.Create(ctx, zoneID, zone, r); err != nil { // another TXT (not SPF) next to ours is fine
 				return "", err
 			}
 		}
@@ -412,7 +519,7 @@ func (p *Provisioner) ensureDNS(ctx context.Context, zoneID, zone string, d *sto
 		return "", err
 	}
 	if len(dmarc) == 0 {
-		if _, err := p.DNS.Create(ctx, zoneID, DMARCRecord(d.Domain).cloudflare()); err != nil {
+		if _, err := p.DNS.Create(ctx, zoneID, zone, DMARCRecord(d.Domain).cloudflare()); err != nil {
 			return "", err
 		}
 		p.Log.InfoContext(ctx, "dns record written", slog.String("event", "dns.record_written"), slog.String("type", "TXT"), slog.String("name", "_dmarc."+d.Domain))

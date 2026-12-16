@@ -670,16 +670,18 @@ func TestDomainDNSAndCheck(t *testing.T) {
 	w = e.do(adminS, "POST", "/admin/api/domains/acme.example/dns/check", map[string]any{})
 	var cr struct{ Domain domainView }
 	decodeBody(t, w, &cr)
-	// The domain was set ready by hand; its records are missing, so the check marks it broken.
-	if w.Code != 200 || ses.created != 1 || cr.Domain.DNSMode != store.DNSManual || cr.Domain.Status != store.DomainBroken {
+	// The domain was set ready by hand, so it is check-only: no SES identity is created for it, and as it has none the
+	// check marks it broken.
+	if w.Code != 200 || ses.created != 0 || cr.Domain.DNSMode != store.DNSManual || cr.Domain.Status != store.DomainBroken ||
+		cr.Domain.Detail != "identity_missing" || !cr.Domain.CheckOnly {
 		t.Fatalf("admin check: %d %s", w.Code, w.Body)
 	}
 	if got := e.auditActions(); strings.Join(got, ",") != "domain.check_started,domain.check" {
 		t.Fatalf("check audit rows = %v", got)
 	}
 	decodeBody(t, e.do(viewS, "GET", "/admin/api/domains/acme.example/dns", nil), &res)
-	if len(res.Records) != 6 { // MX, SPF, three DKIM, DMARC
-		t.Fatalf("records after the identity exists: %+v", res.Records)
+	if len(res.Records) != 3 { // MX, SPF, DMARC: a check-only domain gets no identity, so there are no DKIM tokens
+		t.Fatalf("records of a check-only domain without an identity: %+v", res.Records)
 	}
 }
 
@@ -1234,7 +1236,7 @@ func (z *zoneDNS) Find(_ context.Context, _, typ, name string) ([]cloudflare.Rec
 	}
 	return out, nil
 }
-func (z *zoneDNS) Create(_ context.Context, _ string, r cloudflare.Record) (string, error) {
+func (z *zoneDNS) Create(_ context.Context, _, _ string, r cloudflare.Record) (string, error) {
 	z.records = append(z.records, r)
 	return "id", nil
 }

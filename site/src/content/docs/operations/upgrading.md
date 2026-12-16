@@ -56,6 +56,21 @@ Read the release notes before you upgrade: a migration may need to run before th
 - There is no default user and no default password. Make the first admin with
   `openoutbox user create -email you@example.com -admin -password-link` and open the link it prints.
 - Run `openoutbox migrate` first: the panel's tables (users, sessions, audit log, settings) come with this release.
+- **Domain checks now run on every install that sends through SES**, with or without `CLOUDFLARE_TOKEN` (earlier
+  releases checked domains only with a token). Migration `00025` keeps every domain that is `ready` at the upgrade
+  as it is: it becomes **check-only**. OpenOutbox never creates or changes its SES identity and writes no DNS record
+  for it, and its status follows SES alone. So these setups stay ready: an identity with its own DKIM key (BYODKIM),
+  Deterministic Easy DKIM, a legacy identity verified without DKIM, and a subdomain that sends under a verified
+  parent domain's identity. A domain set ready by hand later (`admin domain-set` or the panel) becomes check-only
+  too.
+- A check-only domain becomes `broken` only when SES itself stops it: no identity for it or a parent domain
+  (`identity_missing`), DKIM failed, or a MAIL FROM that makes SES refuse to send (`mail_from_rejects`, below).
+- **MAIL FROM set to REJECT_MESSAGE.** An identity whose custom MAIL FROM has not succeeded and whose "behavior on MX
+  failure" is REJECT_MESSAGE makes SES refuse every send. Such a domain is not `ready` (`mail_from_rejects`). On the
+  identities OpenOutbox manages (Cloudflare mode) it sets USE_DEFAULT_VALUE; on the others, publish the MAIL FROM
+  domain's MX record or change the setting in SES.
+- Before the upgrade, `openoutbox admin domain-dns -domain <domain>` lists the records the checks look up for a
+  domain.
 
 ### Upgrading to the release with the Reply-To policy
 
@@ -70,7 +85,7 @@ and conflicts of each domain. Nothing changes for existing applications until yo
   label, or no custom MAIL FROM, gets that as its setting. Nothing is sent to SES by the upgrade.
 - **MAIL FROM no longer holds a domain back.** A domain is `ready` once SES verified it and DKIM succeeded; a MAIL FROM
   that is pending, failing or failed no longer makes it `pending` or `broken` (SES sends with its own MAIL FROM domain
-  meanwhile), and a manual domain no longer waits for its MAIL FROM records. So at the first check after the upgrade a
+  meanwhile, unless the identity is set to REJECT_MESSAGE: see the admin UI notes above), and a manual domain no longer waits for its MAIL FROM records. So at the first check after the upgrade a
   domain that was held back only by its MAIL FROM (detail `mail_from_pending`, or a missing MAIL FROM record) becomes
   `ready` and sends again. Its MAIL FROM state shows as a badge; a `failed` one has a retry. See
   [MAIL FROM domain](/openoutbox/aws-setup/#while-ses-checks-it).

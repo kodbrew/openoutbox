@@ -59,9 +59,12 @@ func TestAllowedRecordContent(t *testing.T) {
 		{Type: "TXT", Name: "send.acme.example", Content: `"v=spf1 include:amazonses.com ~all"`},
 		{Type: "TXT", Name: "_dmarc.acme.example", Content: "v=DMARC1; p=none;"},
 		{Type: "CNAME", Name: "t._domainkey.acme.example", Content: "t.dkim.amazonses.com"},
+		{Type: "CNAME", Name: "t._domainkey.mail.acme.example", Content: "t.dkim.af-south-1.amazonses.com."},
+		{Type: "MX", Name: "send.mail.acme.example", Content: "feedback-smtp.us-east-1.amazonses.com", Priority: &prio},
+		{Type: "TXT", Name: "_acme-challenge.smtp.acme.example", Content: "challenge"},
 	}
 	for _, r := range ok {
-		if !AllowedRecord(r) {
+		if !AllowedRecord("acme.example", r) {
 			t.Errorf("refused %+v", r)
 		}
 	}
@@ -70,11 +73,31 @@ func TestAllowedRecordContent(t *testing.T) {
 		{Type: "MX", Name: "send.acme.example", Content: "amazonses.com.evil.example"},
 		{Type: "TXT", Name: "www.acme.example", Content: "google-site-verification=x"},
 		{Type: "TXT", Name: "bounce.acme.example", Content: "v=spf1 include:evil.example ~all"},
+		// Only the exact values: no look-alike hosts or extra SPF mechanisms.
+		{Type: "TXT", Name: "send.acme.example", Content: "v=spf1 include:amazonses.com.evil.tld ~all"},
+		{Type: "TXT", Name: "send.acme.example", Content: "v=spf1 include:amazonses.com include:evil.example ~all"},
+		{Type: "MX", Name: "send.acme.example", Content: "feedback-smtp.eu-central-1.amazonses.com.evil.tld"},
+		{Type: "MX", Name: "send.acme.example", Content: "feedback-smtp.x.y.amazonses.com"},
+		{Type: "CNAME", Name: "t._domainkey.acme.example", Content: "t.dkim.amazonses.com.evil.tld"},
+		{Type: "CNAME", Name: "t._domainkey.acme.example", Content: "other.dkim.amazonses.com"},
+		{Type: "TXT", Name: "_dmarc.acme.example", Content: "v=spf1 include:amazonses.com ~all"},
+		// Outside the zone, or at its apex.
+		{Type: "TXT", Name: "send.elsewhere.example", Content: "v=spf1 include:amazonses.com ~all"},
+		{Type: "TXT", Name: "send.notacme.example", Content: "v=spf1 include:amazonses.com ~all"},
 	}
 	for _, r := range bad {
-		if AllowedRecord(r) {
+		if AllowedRecord("acme.example", r) {
 			t.Errorf("allowed %+v", r)
 		}
+	}
+	// A MAIL FROM label never lands on a zone's apex: in the zone example.co.uk, "example.co.uk" is refused although it
+	// has three labels.
+	apex := Record{Type: "TXT", Name: "example.co.uk", Content: "v=spf1 include:amazonses.com ~all"}
+	if AllowedRecord("example.co.uk", apex) {
+		t.Errorf("apex of the zone allowed: %+v", apex)
+	}
+	if AllowedRecord("", Record{Type: "TXT", Name: "send.acme.example", Content: "v=spf1 include:amazonses.com ~all"}) {
+		t.Error("allowed without a zone")
 	}
 	if deletable("MX", "bounce.acme.example") || deletable("TXT", "www.acme.example") || !deletable("TXT", "_acme-challenge.acme.example") ||
 		!deletable("TXT", "send.acme.example") {
@@ -130,7 +153,7 @@ func TestClient(t *testing.T) {
 	if err != nil || zid != "z1" || zone != "example.com" {
 		t.Fatalf("zone = %s %s %v", zid, zone, err)
 	}
-	id, err := c.Create(ctx, zid, Record{Type: "TXT", Name: "_acme-challenge.smtp.example.com", Content: "abc", TTL: 60})
+	id, err := c.Create(ctx, zid, zone, Record{Type: "TXT", Name: "_acme-challenge.smtp.example.com", Content: "abc", TTL: 60})
 	if err != nil || id != "r1" {
 		t.Fatalf("create = %s %v", id, err)
 	}
@@ -141,7 +164,7 @@ func TestClient(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A record outside the allowed set never reaches Cloudflare.
-	if _, err := c.Create(ctx, zid, Record{Type: "MX", Name: "example.com", Content: "evil.example"}); !errors.Is(err, ErrNotAllowed) {
+	if _, err := c.Create(ctx, zid, zone, Record{Type: "MX", Name: "example.com", Content: "evil.example"}); !errors.Is(err, ErrNotAllowed) {
 		t.Fatalf("root MX: %v", err)
 	}
 	if err := c.Delete(ctx, zid, Record{ID: "x", Type: "A", Name: "example.com"}); !errors.Is(err, ErrNotAllowed) {

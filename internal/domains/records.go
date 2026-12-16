@@ -13,7 +13,7 @@ import (
 // Record values. The Cloudflare path writes these and the manual path asks the operator for the same ones: both come
 // from Records, so they cannot drift.
 const (
-	SPFValue   = "v=spf1 include:amazonses.com ~all"
+	SPFValue   = cloudflare.SPFValue
 	DMARCValue = "v=DMARC1; p=none;"
 	MXPriority = 10
 )
@@ -69,35 +69,54 @@ func regionOr(region string) string {
 // SES feedback host) and SPF TXT, and one DKIM CNAME per SES Easy DKIM token. DMARC is not here: it is written (or
 // asked for) only when missing.
 func Records(domain, region string, dkimTokens []string) []Record {
-	return recordsFor(domain, MailFrom(domain), region, dkimTokens)
+	return recordsFor(domain, MailFrom(domain), region, dkimTokens, "", "")
 }
 
 // WantedRecords are the records d's settings ask for: the MX and SPF records of its MAIL FROM setting (none when it
 // is off) and its DKIM CNAMEs. The Cloudflare path writes these.
 func WantedRecords(d store.Domain, region string) []Record {
-	return recordsFor(d.Domain, WantedMailFrom(d), region, d.DKIMTokens)
+	return recordsFor(d.Domain, WantedMailFrom(d), region, d.DKIMTokens, d.DKIMOrigin, d.DKIMZone)
 }
 
 // ExpectedRecords are the records d needs as its SES identity is set up: the MX and SPF records of the identity's
 // own MAIL FROM domain (none when it has no custom MAIL FROM; before the identity was read, those of the domain's
-// MAIL FROM setting) and its DKIM CNAMEs.
+// MAIL FROM setting) and its DKIM CNAMEs. A domain that sends under a parent domain's identity needs none of its own.
 func ExpectedRecords(d store.Domain, region string) []Record {
+	if d.IdentityOrigin == store.IdentityParent {
+		return nil
+	}
 	mailFrom := WantedMailFrom(d)
 	if d.MailFrom != nil {
 		mailFrom = *d.MailFrom
 	}
-	return recordsFor(d.Domain, mailFrom, region, d.DKIMTokens)
+	return recordsFor(d.Domain, mailFrom, region, d.DKIMTokens, d.DKIMOrigin, d.DKIMZone)
 }
 
-func recordsFor(domain, mailFrom, region string, dkimTokens []string) []Record {
+// DKIMExternal is the SigningAttributesOrigin of an identity with its own DKIM key (BYODKIM): its tokens are a
+// selector, its record a TXT with the public key that only the operator knows, and SES alone says whether it is there.
+const DKIMExternal = "EXTERNAL"
+
+// defaultDKIMZone is SES's Easy DKIM zone when the identity names none (SigningHostedZone).
+const defaultDKIMZone = "dkim.amazonses.com"
+
+// recordsFor builds the records: DKIM CNAMEs <token>._domainkey.<domain> → <token>.<zone>, where zone is the
+// identity's SigningHostedZone (it differs per region and identity, e.g. for Deterministic Easy DKIM); none for an
+// identity with its own DKIM key (dkimOrigin EXTERNAL).
+func recordsFor(domain, mailFrom, region string, dkimTokens []string, dkimOrigin, dkimZone string) []Record {
 	var out []Record
 	if mailFrom != "" {
 		out = append(out,
 			Record{Type: "MX", Name: mailFrom, Value: feedbackHost(region), Priority: MXPriority},
 			Record{Type: "TXT", Name: mailFrom, Value: SPFValue})
 	}
+	if dkimOrigin == DKIMExternal {
+		return out
+	}
+	if dkimZone == "" {
+		dkimZone = defaultDKIMZone
+	}
 	for _, t := range dkimTokens {
-		out = append(out, Record{Type: "CNAME", Name: t + "._domainkey." + domain, Value: t + ".dkim.amazonses.com"})
+		out = append(out, Record{Type: "CNAME", Name: t + "._domainkey." + domain, Value: t + "." + strings.TrimSuffix(dkimZone, ".")})
 	}
 	return out
 }

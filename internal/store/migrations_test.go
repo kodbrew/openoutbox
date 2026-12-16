@@ -110,3 +110,55 @@ func TestMigrationDefaults(t *testing.T) {
 		}
 	}
 }
+
+// 00025: the domains that are ready when the release with the admin UI is installed are kept as they are (check
+// only); the others are set up as before. Earlier releases had no dns_mode or identity_origin (00011 is the last
+// migration they shipped).
+func TestMigrationKeepsReadyDomains(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	goose.SetBaseFS(deploy.Migrations)
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatal(err)
+	}
+	goose.SetLogger(goose.NopLogger())
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	defer sqlDB.Close()
+	if err := goose.DownToContext(ctx, sqlDB, "migrations", 11); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO domains (domain, status) VALUES ('ready.example', 'ready')`,
+		`INSERT INTO domains (domain, status) VALUES ('pending.example', 'pending')`,
+		`INSERT INTO domains (domain, status, dkim_tokens) VALUES ('broken.example', 'broken', '{a,b,c}')`,
+	} {
+		if _, err := pool.Exec(ctx, q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := db.MigrateUp(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(ctx, `SELECT domain, check_only FROM domains ORDER BY domain`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for rows.Next() {
+		var d string
+		var keep bool
+		if err := rows.Scan(&d, &keep); err != nil {
+			t.Fatal(err)
+		}
+		got[d] = keep
+	}
+	if !got["ready.example"] || got["pending.example"] || got["broken.example"] {
+		t.Fatalf("check_only after the upgrade: %v", got)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE domains SET identity_origin = 'parent' WHERE domain = 'pending.example'`); err != nil {
+		t.Fatalf("identity_origin parent: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE domains SET identity_origin = 'other' WHERE domain = 'pending.example'`); err == nil {
+		t.Error("an unknown identity origin was stored")
+	}
+}

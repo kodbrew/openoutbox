@@ -447,6 +447,13 @@ type domainView struct {
 	MailFromConflict string `json:"mail_from_conflict"`
 	// Purpose: what the domain sends, as an admin said it (transactional, marketing, mixed; "" when not said).
 	Purpose string `json:"purpose"`
+	// CheckOnly: the domain was ready before this release, or was set ready by hand; OpenOutbox only checks it and
+	// never creates or changes its SES identity or writes a record for it.
+	CheckOnly bool `json:"check_only"`
+	// IdentityParent: the domain has no SES identity of its own and sends under a verified parent domain's.
+	IdentityParent bool `json:"identity_parent"`
+	// DKIMExternal: the identity signs with its own DKIM key (BYODKIM); SES alone checks its TXT record.
+	DKIMExternal bool `json:"dkim_external"`
 }
 
 func viewDomain(d store.Domain) domainView {
@@ -457,7 +464,8 @@ func viewDomain(d store.Domain) domainView {
 	return domainView{Domain: d.Domain, Status: d.Status, Detail: d.Detail, DNSMode: d.DNSMode, CheckedAt: d.CheckedAt,
 		ReadySince: d.ReadySince, Identity: len(d.DKIMTokens) > 0, MailFrom: mf, MailFromLabel: d.MailFromLabel,
 		IdentityExisting: d.IdentityOrigin == store.IdentityExisting, MailFromStatus: d.MailFromStatus,
-		MailFromConflict: d.MailFromConflict, Purpose: d.Purpose}
+		MailFromConflict: d.MailFromConflict, Purpose: d.Purpose, CheckOnly: d.CheckOnly,
+		IdentityParent: d.IdentityOrigin == store.IdentityParent, DKIMExternal: d.DKIMOrigin == domains.DKIMExternal}
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) error {

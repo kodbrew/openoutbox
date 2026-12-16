@@ -119,6 +119,16 @@ describe('DNS setup card', () => {
     expect(none).toContain('no custom MAIL FROM domain')
   })
 
+  it('notes a check-only domain, a parent identity and BYODKIM, and promises no identity for them', () => {
+    const kept = render({ data: dns({ check_only: true, ses_identity: false }, []) })
+    expect(kept).toContain('data-check-only')
+    expect(kept).not.toContain('DKIM records come after the first check')
+    const parent = render({ data: dns({ identity_parent: true, ses_identity: false }, []) })
+    expect(parent).toContain("Sends with its parent domain&#x27;s identity")
+    expect(parent).not.toContain('DKIM records come after the first check')
+    expect(render({ data: dns({ dkim_external: true }) })).toContain('Its own DKIM key')
+  })
+
   it('says the DKIM records come after the first check when there is no identity yet', () => {
     expect(render({ data: dns({ ses_identity: false }, []) })).toContain('DKIM records come after the first check')
     // Without domain checks no identity is ever created here: do not promise one.

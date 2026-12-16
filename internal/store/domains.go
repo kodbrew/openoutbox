@@ -57,6 +57,13 @@ type Domain struct {
 	MailFromConflict string
 	// Purpose is what the domain sends, as an admin said it (Purpose* constants; "" when not said). A hint only.
 	Purpose string
+	// CheckOnly: the leader only checks the domain; it never creates or changes its SES identity or writes a record
+	// for it, and readiness follows SES. Domains that were ready before the release with the admin UI have it.
+	CheckOnly bool
+	// DKIMOrigin and DKIMZone are the identity's SigningAttributesOrigin and SigningHostedZone as the last check read
+	// them: the DKIM CNAMEs point into DKIMZone; with DKIMOrigin "EXTERNAL" (BYODKIM) DKIMTokens holds the selector.
+	DKIMOrigin string
+	DKIMZone   string
 }
 
 // Domain purposes (domains.purpose).
@@ -81,6 +88,7 @@ const (
 const (
 	IdentityCreated  = "created"
 	IdentityExisting = "existing"
+	IdentityParent   = "parent" // no identity of its own: it sends under a verified parent domain's identity
 )
 
 type SenderView struct {
@@ -159,11 +167,12 @@ func (s *Store) RegisterSender(ctx context.Context, appSlug, address string) (Se
 
 const domainCols = `d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since, coalesce(d.dns_mode, ''),
 	d.mail_from, coalesce(d.identity_origin, ''), d.mail_from_label, d.mail_from_status,
-	d.mail_from_conflict, d.purpose`
+	d.mail_from_conflict, d.purpose, d.check_only, d.dkim_origin, d.dkim_zone`
 
 func domainDest(d *Domain) []any {
 	return []any{&d.Domain, &d.Status, &d.Detail, &d.DKIMTokens, &d.CheckedAt, &d.ReadySince, &d.DNSMode, &d.MailFrom,
-		&d.IdentityOrigin, &d.MailFromLabel, &d.MailFromStatus, &d.MailFromConflict, &d.Purpose}
+		&d.IdentityOrigin, &d.MailFromLabel, &d.MailFromStatus, &d.MailFromConflict, &d.Purpose,
+		&d.CheckOnly, &d.DKIMOrigin, &d.DKIMZone}
 }
 
 func scanDomain(row pgx.Row, d *Domain) error {
@@ -269,9 +278,9 @@ func (s *Store) SaveDomainCheck(ctx context.Context, d Domain, next time.Duratio
 		ready_since = CASE WHEN $2 = 'ready' THEN coalesce(ready_since, now()) ELSE NULL END,
 		next_check_at = now() + $5::interval, dns_mode = coalesce(NULLIF($6, ''), dns_mode),
 		mail_from = coalesce($7, mail_from), identity_origin = coalesce(NULLIF($8, ''), identity_origin),
-		mail_from_status = $9, mail_from_conflict = $10 WHERE domain = $1`,
+		mail_from_status = $9, mail_from_conflict = $10, dkim_origin = $11, dkim_zone = $12 WHERE domain = $1`,
 		d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String(), d.DNSMode, d.MailFrom, d.IdentityOrigin, d.MailFromStatus,
-		d.MailFromConflict)
+		d.MailFromConflict, d.DKIMOrigin, d.DKIMZone)
 	return err
 }
 

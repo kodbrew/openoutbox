@@ -85,6 +85,12 @@ export interface Domain {
   mail_from_conflict: string
   /** What the domain sends, as an admin said it; a hint for guidance only. */
   purpose?: DomainPurpose
+  /** Ready before this release or set ready by hand: OpenOutbox only checks it and never changes its identity or records. */
+  check_only?: boolean
+  /** No SES identity of its own: it sends under a verified parent domain's identity. */
+  identity_parent?: boolean
+  /** The identity signs with its own DKIM key (BYODKIM); SES alone checks its TXT record. */
+  dkim_external?: boolean
 }
 
 export type DomainPurpose = '' | 'transactional' | 'marketing' | 'mixed'
