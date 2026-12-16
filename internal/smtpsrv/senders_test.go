@@ -81,6 +81,32 @@ func TestSubmitDefaultFromName(t *testing.T) {
 	}
 }
 
+// Over SMTP the default From address never takes the place of a message's own: submission requires a From header and
+// the relay sends the message as it is. A default the rules no longer allow changes nothing there; the message's From
+// is checked on its own (the API test covers default_from_not_allowed, where the default applies).
+func TestSubmitIgnoresADisallowedDefaultFrom(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	a := e.auth
+	a.DefaultFrom, a.DefaultFromName = "gone@elsewhere.example", "Eski"
+	if err := e.st.UpdateApp(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.submit(t, "noreply@example.org", plainMsg("noreply@example.org", "", "g1")); got != "ok" {
+		t.Fatalf("own From: %s", got)
+	}
+	o, err := e.st.Claim(ctx, 1, e.auth.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.FromAddr != "noreply@example.org" || o.FromName != "Eski" {
+		t.Fatalf("queued from %q %q", o.FromAddr, o.FromName)
+	}
+	if got := e.submit(t, "gone@elsewhere.example", plainMsg("gone@elsewhere.example", "", "g2")); got != "550" {
+		t.Fatalf("the default address itself as From: %s", got)
+	}
+}
+
 // The Reply-To policy over SMTP: a submitted message with a Reply-To the policy refuses gets a 550, as does a relayed
 // one; an allowed one passes.
 func TestSubmitAndRelayReplyTo(t *testing.T) {

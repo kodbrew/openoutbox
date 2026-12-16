@@ -57,6 +57,8 @@ export interface App {
   created_at: string
   /** Rules that match an address reserved for another application (the reservation wins). */
   overlaps: Overlap[] | null
+  /** Why the sender rules no longer allow the default From ('' when they do): requests relying on it are refused. */
+  default_from_issue?: '' | 'sender_not_allowed' | 'sender_reserved'
 }
 
 export type DomainStatus = 'pending' | 'verifying' | 'ready' | 'broken' | 'external'

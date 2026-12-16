@@ -201,6 +201,8 @@ func reply(reason string) *smtp.SMTPError {
 		return smtpErr(451, smtp.EnhancedCode{4, 7, 1}, "Sending limit reached, try again later")
 	case reason == "domain_not_ready":
 		return smtpErr(451, smtp.EnhancedCode{4, 3, 0}, "Sender domain not ready, try again later")
+	case reason == "default_from_not_allowed":
+		return smtpErr(550, smtp.EnhancedCode{5, 7, 1}, "The application's default From address is no longer allowed by its sender rules")
 	case reason == "reply_to_not_allowed":
 		return smtpErr(550, smtp.EnhancedCode{5, 7, 1}, "Reply-To address not allowed for this application")
 	case reason == "sender_not_allowed" || reason == "sender_reserved" || reason == "on_behalf_of_not_allowed" ||

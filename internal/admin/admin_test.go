@@ -1432,11 +1432,20 @@ func TestDefaultFromSetting(t *testing.T) {
 	if w := e.do(adminS, "DELETE", "/admin/api/apps/acme/rules/*@acme.example", nil); w.Code != 200 {
 		t.Fatal(w.Body)
 	}
-	if w := patch(map[string]any{"weight": 2}); w.Code != 200 {
+	if res.App.DefaultFromIssue != "" {
+		t.Fatalf("flagged while allowed: %q", res.App.DefaultFromIssue)
+	}
+	w = patch(map[string]any{"weight": 2})
+	decodeBody(t, w, &res)
+	if w.Code != 200 {
 		t.Fatalf("edit after the rule went: %d %s", w.Code, w.Body)
 	}
+	// The panel is told the default is no longer allowed.
+	if res.App.DefaultFromIssue != "sender_not_allowed" {
+		t.Fatalf("not flagged after the rule went: %+v", res.App)
+	}
 	decodeBody(t, patch(map[string]any{"default_from": "", "default_from_name": ""}), &res)
-	if res.App.DefaultFrom != "" || res.App.DefaultFromName != "" {
+	if res.App.DefaultFrom != "" || res.App.DefaultFromName != "" || res.App.DefaultFromIssue != "" {
 		t.Fatalf("cleared = %+v", res.App)
 	}
 }

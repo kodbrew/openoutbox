@@ -14,7 +14,7 @@ import { Confirm } from '@/components/confirm'
 import { DomainStatusBadge } from '@/components/status'
 import { RateMeter } from '@/components/meter'
 import { resumeRule, stopReason } from '@/lib/reputation'
-import { describeRule, reservedOverlaps, ruleError, shadowedRules } from '@/lib/senders'
+import { defaultFromWarning, describeRule, reservedOverlaps, ruleError, shadowedRules } from '@/lib/senders'
 import { OverlapNote } from '@/components/sender-overlaps'
 import { ReplyToDialog, ReplyToView, SendingDefaultsView, SendingDialog } from '@/components/app-sending'
 import { Button } from '@/components/ui/button'
@@ -93,6 +93,11 @@ export function AppsPage() {
                       </Link>
                       <div className="flex flex-wrap items-center gap-2">
                         <Mono className="text-[12px] text-muted">{a.slug}</Mono>
+                        {defaultFromWarning(a) && (
+                          <span title={defaultFromWarning(a)}>
+                            <Badge tone="rose">Default From not allowed</Badge>
+                          </span>
+                        )}
                         {a.reply_to_mode === 'any' && (
                           <span title="Any Reply-To address is accepted. Open the application to choose a stricter mode.">
                             <Badge tone="amber">Reply-To: any</Badge>

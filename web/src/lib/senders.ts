@@ -69,11 +69,24 @@ export function ruleMatches(rule: string, address: string): boolean {
 }
 
 /** A warning when the default From is no longer allowed by the application's rules (sending from it fails), or ''. */
-export function defaultFromWarning(app: { slug: string; default_from: string; sender_rules: string[] | null; overlaps: Overlap[] | null }): string {
+export function defaultFromWarning(app: {
+  slug: string
+  default_from: string
+  sender_rules: string[] | null
+  overlaps: Overlap[] | null
+  default_from_issue?: '' | 'sender_not_allowed' | 'sender_reserved'
+}): string {
   if (!app.default_from) return ''
-  if (shadowedRules(app.slug, app.overlaps).some((o) => o.address === app.default_from))
-    return 'This address is reserved for another application: requests without a From are refused.'
-  if (!(app.sender_rules ?? []).some((r) => ruleMatches(r, app.default_from)))
-    return 'No sender rule allows this address any more: requests without a From are refused.'
+  // The server's answer when it gave one; otherwise worked out from the rules and overlaps here.
+  let issue = app.default_from_issue
+  if (issue === undefined) {
+    if (shadowedRules(app.slug, app.overlaps).some((o) => o.address === app.default_from)) issue = 'sender_reserved'
+    else if (!(app.sender_rules ?? []).some((r) => ruleMatches(r, app.default_from))) issue = 'sender_not_allowed'
+    else issue = ''
+  }
+  if (issue === 'sender_reserved')
+    return 'This address is reserved for another application: requests without a From are refused (default_from_not_allowed).'
+  if (issue === 'sender_not_allowed')
+    return 'No sender rule allows this address any more: requests without a From are refused (default_from_not_allowed).'
   return ''
 }

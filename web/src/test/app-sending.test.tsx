@@ -61,6 +61,17 @@ describe('sending defaults', () => {
     expect(renderToStaticMarkup(<SendingDefaultsView app={reserved} />)).toContain('data-default-from-warning')
     expect(defaultFromWarning(app({ default_from: 'billing@acme.example' }))).toBe('')
   })
+
+  it('flags the default From the server says is no longer allowed, with the error code', () => {
+    const gone = app({ default_from: 'billing@acme.example', default_from_issue: 'sender_not_allowed' })
+    expect(defaultFromWarning(gone)).toContain('default_from_not_allowed')
+    const html = renderToStaticMarkup(<SendingDefaultsView app={gone} />)
+    expect(html).toContain('The default From is no longer allowed')
+    expect(html).toContain('Add a sender rule for it, or change the default.')
+    expect(defaultFromWarning(app({ default_from: 'x@acme.example', default_from_issue: 'sender_reserved' }))).toContain('reserved')
+    // The server's "allowed" wins over the local reading.
+    expect(defaultFromWarning(app({ default_from: 'hello@elsewhere.example', default_from_issue: '' }))).toBe('')
+  })
 })
 
 describe('Reply-To policy', () => {

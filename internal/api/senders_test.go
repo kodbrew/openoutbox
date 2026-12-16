@@ -113,13 +113,31 @@ func TestDefaultFrom(t *testing.T) {
 			t.Errorf("%s: queued from %q %q, want %q %q", tc.name, a, n, tc.wantAddr, tc.wantName)
 		}
 	}
-	// A default the rules no longer allow (or another application's reserved address) is refused like any sender.
-	e.setDefaults(t, "platform", "billing@globex.example", "")
-	if _, err := c.Send(ctx, connect.NewRequest(msg("d8", nil))); !hasReason(err, "sender_not_allowed") {
-		t.Fatalf("default not allowed: %v", err)
+	// The default is checked against the rules at every send: once a rule that allowed it is removed, a request that
+	// relies on it is refused with default_from_not_allowed; one with its own From is not affected.
+	platform, err := e.st.AppBySlug(ctx, "platform")
+	if err != nil {
+		t.Fatal(err)
 	}
+	if err := e.st.RemoveSenderRule(ctx, platform.ID, "*@acme.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.AddSenderRule(ctx, platform.ID, "orders@acme.example"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Send(ctx, connect.NewRequest(msg("d6", nil))); !hasReason(err, "default_from_not_allowed") {
+		t.Fatalf("default after its rule was removed: %v", err)
+	}
+	if _, err := c.Send(ctx, connect.NewRequest(msg("d7", &mailv1.Address{Email: "orders@acme.example"}))); err != nil {
+		t.Fatalf("own From while the default is not allowed: %v", err)
+	}
+	// An address that is not the default keeps its own reason.
+	if _, err := c.Send(ctx, connect.NewRequest(msg("d8", &mailv1.Address{Email: "hello@acme.example"}))); !hasReason(err, "sender_not_allowed") {
+		t.Fatalf("explicit From not allowed: %v", err)
+	}
+	// A default reserved for another application is refused the same way.
 	e.setDefaults(t, "globex", "noreply@example.org", "")
-	if _, err := e.client("globex").Send(ctx, connect.NewRequest(msg("d9", nil))); !hasReason(err, "sender_reserved") {
+	if _, err := e.client("globex").Send(ctx, connect.NewRequest(msg("d9", nil))); !hasReason(err, "default_from_not_allowed") {
 		t.Fatalf("default reserved for another application: %v", err)
 	}
 }

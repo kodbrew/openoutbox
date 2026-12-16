@@ -103,6 +103,50 @@ func TestDefaultFromStored(t *testing.T) {
 	if err := f.s.UpdateApp(ctx, b); err == nil {
 		t.Fatal("a display name over 100 characters was stored")
 	}
+
+	// The panel's flag: whether the rules still allow the default From, read with the application.
+	issue := func() string {
+		t.Helper()
+		info, err := f.s.AppInfoBySlug(ctx, "beta")
+		if err != nil {
+			t.Fatal(err)
+		}
+		all, err := f.s.ListApps(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range all {
+			if a.Slug == "beta" && a.DefaultFromIssue != info.DefaultFromIssue {
+				t.Fatalf("list and one disagree: %q, %q", a.DefaultFromIssue, info.DefaultFromIssue)
+			}
+		}
+		return info.DefaultFromIssue
+	}
+	if got := issue(); got != "sender_not_allowed" { // no rule yet
+		t.Fatalf("without a rule: %q", got)
+	}
+	if err := f.s.AddSenderRule(ctx, b.ID, "*@beta.example"); err != nil {
+		t.Fatal(err)
+	}
+	if got := issue(); got != "" {
+		t.Fatalf("allowed: %q", got)
+	}
+	acme, _ := f.s.AppBySlug(ctx, "acme")
+	if err := f.s.ReserveSender(ctx, acme.ID, "news@beta.example"); err != nil {
+		t.Fatal(err)
+	}
+	if got := issue(); got != "sender_reserved" {
+		t.Fatalf("reserved for another application: %q", got)
+	}
+	if err := f.s.UnreserveSender(ctx, acme.ID, "news@beta.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.RemoveSenderRule(ctx, b.ID, "*@beta.example"); err != nil {
+		t.Fatal(err)
+	}
+	if got := issue(); got != "sender_not_allowed" {
+		t.Fatalf("after the rule was removed: %q", got)
+	}
 }
 
 // New applications get the sender_domains Reply-To mode; UpdateApp keeps the mode when it is left empty; the policy

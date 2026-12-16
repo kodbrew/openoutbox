@@ -28,6 +28,9 @@ type AppInfo struct {
 	// Overlaps are the rules of this application that match an address reserved for another one, and the rules of
 	// other applications that match an address reserved for this one: in both, the reservation wins.
 	Overlaps []policy.Overlap
+	// DefaultFromIssue says why the sender rules no longer allow the default From ("sender_not_allowed" or
+	// "sender_reserved"); "" when they do, or there is none. A request relying on it is refused then.
+	DefaultFromIssue string
 }
 
 const appInfoCols = `a.id, a.slug, a.name, a.max_priority, a.default_priority, a.weight, a.hourly_limit, a.daily_limit,
@@ -57,12 +60,14 @@ func (s *Store) ListApps(ctx context.Context) ([]AppInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	ov, err := s.SenderOverlaps(ctx)
+	rules, reserved, err := s.senderMaps(ctx)
 	if err != nil {
 		return nil, err
 	}
+	ov := policy.Overlaps(rules, reserved)
 	for i := range apps {
 		apps[i].Overlaps = overlapsOf(ov, apps[i].Slug)
+		apps[i].DefaultFromIssue = defaultFromIssue(apps[i], rules, reserved)
 	}
 	return apps, nil
 }
@@ -73,9 +78,28 @@ func (s *Store) AppInfoBySlug(ctx context.Context, slug string) (AppInfo, error)
 	if err != nil {
 		return a, err
 	}
-	ov, err := s.SenderOverlaps(ctx)
-	a.Overlaps = overlapsOf(ov, slug)
-	return a, err
+	rules, reserved, err := s.senderMaps(ctx)
+	if err != nil {
+		return a, err
+	}
+	a.Overlaps = overlapsOf(policy.Overlaps(rules, reserved), slug)
+	a.DefaultFromIssue = defaultFromIssue(a, rules, reserved)
+	return a, nil
+}
+
+// defaultFromIssue is why a's sender rules no longer allow its default From, "" when they do (or it has none).
+func defaultFromIssue(a AppInfo, rules map[string][]policy.Rule, reserved map[string]string) string {
+	if a.DefaultFrom == "" {
+		return ""
+	}
+	switch err := (policy.Sender{App: a.Slug, Rules: rules[a.Slug], Reserved: reserved}).Allows(a.DefaultFrom); {
+	case err == nil:
+		return ""
+	case errors.Is(err, policy.ErrSenderReserved):
+		return "sender_reserved"
+	default:
+		return "sender_not_allowed"
+	}
 }
 
 func overlapsOf(all []policy.Overlap, slug string) []policy.Overlap {
@@ -91,16 +115,25 @@ func overlapsOf(all []policy.Overlap, slug string) []policy.Overlap {
 // SenderOverlaps lists every sender rule (exact, domain or prefix) that matches an address reserved for another
 // application. Such a rule does not allow that address; the panel shows these so nobody is surprised.
 func (s *Store) SenderOverlaps(ctx context.Context) ([]policy.Overlap, error) {
+	rules, reserved, err := s.senderMaps(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return policy.Overlaps(rules, reserved), nil
+}
+
+// senderMaps reads every application's sender rules (by slug) and every reserved address (address → owner slug).
+func (s *Store) senderMaps(ctx context.Context) (map[string][]policy.Rule, map[string]string, error) {
 	rules := map[string][]policy.Rule{}
 	rows, err := s.db.Query(ctx, `SELECT a.slug, r.rule FROM sender_rules r JOIN apps a ON a.id = r.app_id`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for rows.Next() {
 		var slug, raw string
 		if err := rows.Scan(&slug, &raw); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		if r, err := policy.ParseRule(raw); err == nil {
 			rules[slug] = append(rules[slug], r)
@@ -108,25 +141,25 @@ func (s *Store) SenderOverlaps(ctx context.Context) ([]policy.Overlap, error) {
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	reserved := map[string]string{}
 	rows, err = s.db.Query(ctx, `SELECT v.address, a.slug FROM reserved_senders v JOIN apps a ON a.id = v.app_id`)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var addr, slug string
 		if err := rows.Scan(&addr, &slug); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		reserved[addr] = slug
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return policy.Overlaps(rules, reserved), nil
+	return rules, reserved, nil
 }
 
 // ReservedOwner returns the slug of the application address is reserved for, or "" when it is not reserved.

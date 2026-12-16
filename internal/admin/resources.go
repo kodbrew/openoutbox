@@ -42,6 +42,9 @@ type appView struct {
 	// Overlaps: this application's rules that match an address reserved for another one, and other applications'
 	// rules that match an address reserved for this one. The reservation wins in both.
 	Overlaps []policy.Overlap `json:"overlaps"`
+	// DefaultFromIssue: the sender rules no longer allow the default From ("sender_not_allowed", "sender_reserved");
+	// requests relying on it are refused with default_from_not_allowed. "" when they do.
+	DefaultFromIssue string `json:"default_from_issue"`
 }
 
 func viewApp(a store.AppInfo) appView {
@@ -53,7 +56,7 @@ func viewApp(a store.AppInfo) appView {
 		HourlyLimit: a.HourlyLimit, DailyLimit: a.DailyLimit, ActsFor: a.ActsFor, DefaultFrom: a.DefaultFrom,
 		DefaultFromName: a.DefaultFromName, ReplyToMode: a.ReplyToMode, ReplyToDomains: a.ReplyToDomains, SenderZones: a.SenderZones,
 		SenderRules: a.Rules, Reserved: a.Reserved, ReputationPaused: a.ReputationPaused, ReputationReason: a.ReputationReason,
-		ReputationPausedAt: a.ReputationPausedAt, CreatedAt: a.CreatedAt, Overlaps: ov}
+		ReputationPausedAt: a.ReputationPausedAt, CreatedAt: a.CreatedAt, Overlaps: ov, DefaultFromIssue: a.DefaultFromIssue}
 }
 
 func (s *Server) listApps(w http.ResponseWriter, r *http.Request) error {

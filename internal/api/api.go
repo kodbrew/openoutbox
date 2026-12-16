@@ -184,7 +184,8 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 	}
 	// No From address: the application's default one. No display name: the default one.
 	fromAddr, fromName := m.GetFrom().GetEmail(), m.GetFrom().GetName()
-	if strings.TrimSpace(fromAddr) == "" {
+	defaulted := strings.TrimSpace(fromAddr) == "" && pol.DefaultFrom != ""
+	if defaulted {
 		fromAddr = pol.DefaultFrom
 	}
 	if fromName == "" {
@@ -271,8 +272,11 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
 	}
 
+	// The effective From passes the sender rules, also the default one: the rules may have changed since it was set.
 	if err := pol.Check(from); err != nil {
 		switch {
+		case defaulted && (errors.Is(err, policy.ErrSenderReserved) || errors.Is(err, policy.ErrSenderNotAllowed)):
+			return nil, reason(connect.CodePermissionDenied, "default_from_not_allowed")
 		case errors.Is(err, policy.ErrSenderReserved):
 			return nil, reason(connect.CodePermissionDenied, "sender_reserved")
 		case errors.Is(err, policy.ErrDomainNotReady):
