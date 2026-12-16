@@ -470,7 +470,7 @@ export function AppPage() {
         >
           {a.reputation_snapshot ? (
             <>
-              Stopped on {dateTime(a.reputation_paused_at)} at a {snapshotRate(a.reputation_reason, a.reputation_snapshot)} in{' '}
+              Stopped on {dateTime(a.reputation_paused_at)} at {snapshotRate(a.reputation_reason, a.reputation_snapshot)} in{' '}
               {a.reputation_snapshot.window_hours} hours (stop line {snapshotStopLine(a.reputation_reason, a.reputation_snapshot)}
               {isRepeat(a.reputation_reason) ? ', again soon after an automatic resume' : ''}).{' '}
             </>

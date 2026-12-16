@@ -58,10 +58,10 @@ export function gateRule(t: Thresholds): string {
   )
 }
 
-/** The rate that stopped an application, from the snapshot kept with the stop: "bounce rate 6.1% of 820 sent". */
+/** The rate that stopped an application, from the snapshot kept with the stop: "bounce 6.1% of 820 sent". */
 export function snapshotRate(reason: string, s: ReputationSnapshot): string {
   const complaint = reason.replace(/_repeat$/, '') === 'complaint_rate'
-  const rate = complaint ? `complaint rate ${percent(s.complaint_rate)}` : `bounce rate ${percent(s.bounce_rate)}`
+  const rate = complaint ? `complaints ${percent(s.complaint_rate)}` : `bounce ${percent(s.bounce_rate)}`
   return `${rate} of ${number(s.sent)} sent`
 }
 

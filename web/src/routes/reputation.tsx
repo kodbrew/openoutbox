@@ -137,7 +137,7 @@ function Rates() {
                         <div className="mt-0.5 text-[12px] text-muted" data-stop-reason>
                           {r.snapshot ? (
                             <>
-                              Stopped{r.paused_at ? ` on ${dateTime(r.paused_at)}` : ''} at a {snapshotRate(r.reason, r.snapshot)}. The
+                              Stopped{r.paused_at ? ` on ${dateTime(r.paused_at)}` : ''} at {snapshotRate(r.reason, r.snapshot)}. The
                               rates beside it are the last 24 hours now.
                             </>
                           ) : (

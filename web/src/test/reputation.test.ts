@@ -55,8 +55,8 @@ describe('stop snapshot', () => {
     complaint_stop: 0.0008,
   }
   it('names the rate that stopped it, as it was', () => {
-    expect(snapshotRate('bounce_rate', s)).toBe('bounce rate 6.1% of 820 sent')
-    expect(snapshotRate('complaint_rate_repeat', s)).toBe('complaint rate 0.12% of 820 sent')
+    expect(snapshotRate('bounce_rate', s)).toBe('bounce 6.1% of 820 sent')
+    expect(snapshotRate('complaint_rate_repeat', s)).toBe('complaints 0.12% of 820 sent')
     expect(snapshotStopLine('bounce_rate', s)).toBe('4%')
     expect(snapshotStopLine('complaint_rate', s)).toBe('0.08%')
   })
