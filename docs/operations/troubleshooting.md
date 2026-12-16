@@ -19,7 +19,8 @@ In Portainer, restart the container, or the service on Docker Swarm. With severa
 start, so restart the one your browser reaches (or all of them).
 
 Until the first admin exists, anyone who can reach port 8081 can create it. Keep the port private until then (see
-[Admin UI](/configuration/#admin-ui)).
+[Admin UI](/configuration/#admin-ui)). On Docker Swarm, where a port cannot be published on `127.0.0.1` only, see
+[First admin on Docker Swarm](/operations/production/#first-admin-on-docker-swarm).
 
 ## "Open the panel by its address" on a new server
 
