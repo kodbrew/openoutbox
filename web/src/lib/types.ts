@@ -75,11 +75,13 @@ export interface Domain {
   identity_existing: boolean
   /** SES's state of the custom MAIL FROM; it never holds the domain back (SES uses its own until it succeeds). */
   mail_from_status: MailFromStatus
+  /** Records at the MAIL FROM name OpenOutbox does not own (another MX or SPF record); '' when none. */
+  mail_from_conflict: string
 }
 
 export type MailFromStatus = '' | 'pending' | 'success' | 'failed' | 'temporary_failure'
 
-export type RecordState = 'ok' | 'missing' | 'differs'
+export type RecordState = 'ok' | 'missing' | 'differs' | 'in_use'
 
 export interface DnsRecord {
   type: 'CNAME' | 'MX' | 'TXT'

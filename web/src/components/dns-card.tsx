@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { CircleCheck, Info, RefreshCw } from 'lucide-react'
+import { CircleCheck, Info, RefreshCw, TriangleAlert } from 'lucide-react'
 import { ApiError, get, post, seg } from '@/lib/api'
 import type { DnsRecord, Domain, DomainDns } from '@/lib/types'
 import { relative } from '@/lib/format'
@@ -111,11 +111,31 @@ export function RecordRow({ r, domain }: { r: DnsRecord; domain: string }) {
             Found instead: <code className="font-mono break-all">{r.current.join(', ')}</code>
           </p>
         )}
+        {r.status === 'in_use' && r.current && r.current.length > 0 && (
+          <p className="mt-1 text-xs text-rose" data-in-use>
+            Already at this name: <code className="font-mono break-all">{r.current.join(', ')}</code>
+          </p>
+        )}
       </div>
       <div className="sm:text-right">
         <RecordStateBadge state={r.status} />
       </div>
     </li>
+  )
+}
+
+/** The MAIL FROM name already has records OpenOutbox does not own: another MX, or another SPF record. */
+export function MailFromInUseNote({ d }: { d: Domain }) {
+  const name = d.mail_from || (d.mail_from_label ? `${d.mail_from_label}.${d.domain}` : '')
+  return (
+    <Note tone="amber" icon={<TriangleAlert />} title={`${name} is already in use`}>
+      <span data-mail-from-in-use>
+        It has <code className="font-mono break-all">{d.mail_from_conflict}</code>. A MAIL FROM domain needs exactly one MX
+        record, SES&apos;s, and one SPF record, and must not receive mail
+        {d.dns_mode === 'auto' ? ', so OpenOutbox writes no record there' : ''}. Mail goes out with SES&apos;s default bounce
+        domain meanwhile. Pick another MAIL FROM label, or remove those records.
+      </span>
+    </Note>
   )
 }
 
@@ -197,6 +217,7 @@ export function DnsCardView({
                 Every required record is in place and SES has verified the domain. Applications can send from it.
               </Note>
             )}
+            {d?.mail_from_conflict && <MailFromInUseNote d={d} />}
             {d?.identity_existing && (
               <Note icon={<Info />} title="This identity already existed in SES">
                 OpenOutbox uses its current settings and changes them only when an admin changes the MAIL FROM setting

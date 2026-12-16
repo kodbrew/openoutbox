@@ -16,6 +16,7 @@ const dom = (over: Partial<Domain> = {}): Domain => ({
   mail_from_label: 'send',
   identity_existing: false,
   mail_from_status: 'success',
+  mail_from_conflict: '',
   ...over,
 })
 

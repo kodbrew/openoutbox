@@ -23,6 +23,7 @@ function dns(over: Partial<DomainDns['domain']> = {}, records?: DnsRecord[], aut
       mail_from_label: 'send',
       identity_existing: false,
       mail_from_status: 'success',
+      mail_from_conflict: '',
       ...over,
     },
     records: records ?? [
@@ -123,5 +124,30 @@ describe('DNS setup card', () => {
 
   it('shows a loading state before the lookup answers', () => {
     expect(render({ data: undefined })).toContain('aria-busy="true"')
+  })
+
+  it('warns when the MAIL FROM name is already in use, and marks its records', () => {
+    const recs = [
+      rec({ type: 'CNAME', name: 'a._domainkey.mail.example', value: 'a.dkim.amazonses.com', status: 'ok' }),
+      rec({
+        type: 'MX',
+        name: 'send.mail.example',
+        value: 'feedback-smtp.eu-central-1.amazonses.com',
+        priority: 10,
+        status: 'in_use',
+        purpose: 'mail_from',
+        current: ['aspmx.l.google.com'],
+      }),
+    ]
+    const conflict = 'MX aspmx.l.google.com'
+    const manual = render({ data: dns({ mail_from_conflict: conflict }, recs) })
+    expect(manual).toContain('send.mail.example is already in use')
+    expect(manual).toContain('data-mail-from-in-use')
+    expect(manual).toContain(conflict)
+    expect(manual).not.toContain('writes no record there')
+    expect(rowOf(manual, 'MX send.mail.example')).toContain('data-in-use')
+    expect(rowOf(manual, 'MX send.mail.example')).toContain('in use')
+    expect(render({ data: dns({ mail_from_conflict: conflict, dns_mode: 'auto' }, recs) })).toContain('writes no record there')
+    expect(render()).not.toContain('data-mail-from-in-use')
   })
 })

@@ -54,6 +54,13 @@ export function RecordStateBadge({ state }: { state: RecordState }) {
           differs
         </Badge>
       )
+    case 'in_use':
+      return (
+        <Badge tone="rose">
+          <X />
+          in use
+        </Badge>
+      )
     default:
       return (
         <Badge tone="amber">

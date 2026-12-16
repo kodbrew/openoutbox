@@ -93,7 +93,7 @@ func recordsFor(domain, mailFrom, region string, dkimTokens []string) []Record {
 	var out []Record
 	if mailFrom != "" {
 		out = append(out,
-			Record{Type: "MX", Name: mailFrom, Value: "feedback-smtp." + regionOr(region) + ".amazonses.com", Priority: MXPriority},
+			Record{Type: "MX", Name: mailFrom, Value: feedbackHost(region), Priority: MXPriority},
 			Record{Type: "TXT", Name: mailFrom, Value: SPFValue})
 	}
 	for _, t := range dkimTokens {
@@ -121,7 +121,75 @@ const (
 	RecordOK      = "ok"
 	RecordMissing = "missing"
 	RecordDiffers = "differs"
+	RecordInUse   = "in_use" // the MAIL FROM name has records OpenOutbox does not own (Current lists them)
 )
+
+// feedbackHost is the region's SES feedback host, the one MX a MAIL FROM domain may have.
+func feedbackHost(region string) string {
+	return "feedback-smtp." + regionOr(region) + ".amazonses.com"
+}
+
+// foreignMX are the MX hosts at a MAIL FROM name other than SES's feedback host (ours). SES needs exactly one MX record
+// there, its own: with another one the custom MAIL FROM fails, and a name that receives mail must not be a MAIL FROM
+// domain.
+func foreignMX(hosts []string, ours string) []string {
+	var out []string
+	for _, h := range hosts {
+		if norm(h) != norm(ours) {
+			out = append(out, norm(h))
+		}
+	}
+	return out
+}
+
+// spfInUse are the SPF records at a MAIL FROM name that are in the way: every SPF record that does not include
+// amazonses.com, or every SPF record when there are several (two SPF records are a permanent error). One SPF record
+// that includes amazonses.com is fine as it is.
+func spfInUse(txts []string) []string {
+	var spf, foreign []string
+	for _, t := range txts {
+		n := norm(t)
+		if !strings.HasPrefix(n, "v=spf1") {
+			continue
+		}
+		spf = append(spf, t)
+		if !strings.Contains(n, "include:amazonses.com") {
+			foreign = append(foreign, t)
+		}
+	}
+	if len(foreign) == 0 && len(spf) > 1 {
+		return spf
+	}
+	return foreign
+}
+
+// inUseText describes the records in the way at a MAIL FROM name, "" when there are none.
+func inUseText(mx, spf []string) string {
+	var parts []string
+	for _, h := range mx {
+		parts = append(parts, "MX "+h)
+	}
+	for _, t := range spf {
+		parts = append(parts, `TXT "`+strings.Trim(t, `"`)+`"`)
+	}
+	return strings.Join(parts, "; ")
+}
+
+// mailFromConflict describes the records in the way at the MAIL FROM name of a lookup, "" when there are none.
+func mailFromConflict(recs []RecordStatus) string {
+	var mx, spf []string
+	for _, r := range recs {
+		if r.Purpose != PurposeMailFrom || r.Status != RecordInUse {
+			continue
+		}
+		if r.Type == "MX" {
+			mx = append(mx, r.Current...)
+		} else {
+			spf = append(spf, r.Current...)
+		}
+	}
+	return inUseText(mx, spf)
+}
 
 // Record purposes in a lookup.
 const (
@@ -201,13 +269,13 @@ func lookup(ctx context.Context, res Resolver, domain string, recs []Record) ([]
 			}
 			st.Status = RecordMissing
 			if !missing && len(mxs) > 0 {
-				st.Status = RecordDiffers
+				var hosts []string
 				for _, mx := range mxs {
-					st.Current = append(st.Current, norm(mx.Host))
-					if norm(mx.Host) == norm(r.Value) {
-						st.Status, st.Current = RecordOK, nil
-						break
-					}
+					hosts = append(hosts, mx.Host)
+				}
+				st.Status = RecordOK
+				if foreign := foreignMX(hosts, r.Value); len(foreign) > 0 {
+					st.Status, st.Current = RecordInUse, foreign
 				}
 			}
 		case "TXT":
@@ -221,12 +289,12 @@ func lookup(ctx context.Context, res Resolver, domain string, recs []Record) ([]
 			if !missing {
 				for _, t := range txts {
 					n := norm(t)
-					switch {
-					case strings.HasPrefix(n, "v=spf1") && strings.Contains(n, "include:amazonses.com"):
-						st.Status, st.Current = RecordOK, nil
-					case strings.HasPrefix(n, "v=spf1") && st.Status != RecordOK:
-						st.Status, st.Current = RecordDiffers, []string{t}
+					if strings.HasPrefix(n, "v=spf1") && strings.Contains(n, "include:amazonses.com") {
+						st.Status = RecordOK
 					}
+				}
+				if inUse := spfInUse(txts); len(inUse) > 0 {
+					st.Status, st.Current = RecordInUse, inUse
 				}
 			}
 		}

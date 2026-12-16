@@ -4,8 +4,10 @@
 //   - auto: the domain is a zone (or under a zone) of the configured Cloudflare account, and the leader writes the
 //     records there: three DKIM CNAMEs, the MAIL FROM domain's MX and SPF TXT (send.<domain> unless the domain's MAIL
 //     FROM setting says otherwise; none when it is off); _dmarc TXT only at the zone apex and only when none
-//     exists (a subdomain inherits the apex policy and never gets a weaker one). An existing record with other content is
-//     never overwritten: the domain is marked broken (dns_conflict) for a person to look at.
+//     exists (a subdomain inherits the apex policy and never gets a weaker one). An existing DKIM record with other
+//     content is never overwritten: the domain is marked broken (dns_conflict) for a person to look at. When the MAIL
+//     FROM name already has records OpenOutbox does not own (another MX, another SPF record), nothing is written there
+//     and Domain.MailFromConflict says why; SES then sends with its own MAIL FROM.
 //   - manual: any other domain (or every domain without a Cloudflare token). The leader creates the SES identity only
 //     when it is missing; an identity that already exists is only read, never changed, and the records follow its own
 //     settings (its MAIL FROM domain and DKIM tokens). The only exception is an admin changing the domain's MAIL FROM
@@ -160,6 +162,7 @@ func (p *Provisioner) Check(ctx context.Context, d *store.Domain) (time.Duration
 			return 0, fmt.Errorf("dns lookup: %w", err)
 		}
 		dnsDetail = firstFailing(recs)
+		d.MailFromConflict = mailFromConflict(recs)
 	}
 
 	// Status from SES (and, manual, from public DNS).
@@ -355,25 +358,42 @@ func (p *Provisioner) setStatus(ctx context.Context, d *store.Domain, before, st
 	}
 }
 
-// ensureDNS creates the missing records. It returns the name of a record that exists with other content (a conflict
-// the service does not resolve by itself), or "".
+// ensureDNS creates the missing records. It returns the name of a DKIM record that exists with other content (a
+// conflict the service does not resolve by itself), or "". At the MAIL FROM name it writes nothing while records it
+// does not own are there (d.MailFromConflict lists them): our MX next to another one would break both the other
+// party's mail and SES's MAIL FROM, and a second SPF record breaks SPF.
 func (p *Provisioner) ensureDNS(ctx context.Context, zoneID, zone string, d *store.Domain) (string, error) {
+	mailFrom := WantedMailFrom(*d)
+	d.MailFromConflict = ""
+	if mailFrom != "" {
+		inUse, err := p.cloudflareInUse(ctx, zoneID, mailFrom)
+		if err != nil {
+			return "", err
+		}
+		if inUse != "" {
+			d.MailFromConflict = inUse
+			p.Log.WarnContext(ctx, "mail from name in use: no record written there", slog.String("event", "dns.mail_from_in_use"),
+				slog.String("domain", d.Domain), slog.String("name", mailFrom))
+		}
+	}
 	for _, rec := range WantedRecords(*d, p.Region) {
 		r := rec.cloudflare()
+		if r.Name == mailFrom && d.MailFromConflict != "" {
+			continue
+		}
 		have, err := p.DNS.Find(ctx, zoneID, r.Type, r.Name)
 		if err != nil {
 			return "", err
 		}
 		switch {
+		case r.Type == "TXT" && r.Name == mailFrom && anySPF(have):
+			// One SPF record that includes amazonses.com (cloudflareInUse let it through): nothing to add.
 		case len(have) == 0:
 			if _, err := p.DNS.Create(ctx, zoneID, r); err != nil {
 				return "", err
 			}
 			p.Log.InfoContext(ctx, "dns record written", slog.String("event", "dns.record_written"), slog.String("type", r.Type), slog.String("name", r.Name))
 		case !contains(have, r):
-			if r.Type == "TXT" && anySPF(have) && !hasOurSPF(have) {
-				return r.Name, nil
-			}
 			if r.Type != "TXT" {
 				return r.Name, nil
 			}
@@ -400,6 +420,61 @@ func (p *Provisioner) ensureDNS(ctx context.Context, zoneID, zone string, d *sto
 	return "", nil
 }
 
+// cloudflareInUse describes the records at the MAIL FROM name in the zone that OpenOutbox does not own ("" when none).
+func (p *Provisioner) cloudflareInUse(ctx context.Context, zoneID, name string) (string, error) {
+	mxs, err := p.DNS.Find(ctx, zoneID, "MX", name)
+	if err != nil {
+		return "", err
+	}
+	txts, err := p.DNS.Find(ctx, zoneID, "TXT", name)
+	if err != nil {
+		return "", err
+	}
+	var hosts, texts []string
+	for _, r := range mxs {
+		hosts = append(hosts, r.Content)
+	}
+	for _, r := range txts {
+		texts = append(texts, r.Content)
+	}
+	return inUseText(foreignMX(hosts, feedbackHost(p.Region)), spfInUse(texts)), nil
+}
+
+// MailFromInUse describes the records at name, a MAIL FROM domain d could get, that OpenOutbox does not own: another
+// MX or another SPF record ("" when there are none). It reads the Cloudflare zone of an auto domain and public DNS
+// otherwise. An admin's change of the MAIL FROM setting is refused while it is not "".
+func (p *Provisioner) MailFromInUse(ctx context.Context, d store.Domain, name string) (string, error) {
+	if name == "" {
+		return "", nil
+	}
+	if p.DNS != nil && d.DNSMode != store.DNSManual {
+		zoneID, _, err := p.DNS.ZoneID(ctx, d.Domain)
+		switch {
+		case err == nil:
+			return p.cloudflareInUse(ctx, zoneID, name)
+		case !noZone(err):
+			return "", err
+		}
+	}
+	res := p.resolver()
+	var hosts, texts []string
+	mxs, err := res.LookupMX(ctx, name)
+	if missing, lerr := notFound(err); lerr != nil {
+		return "", lerr
+	} else if !missing {
+		for _, mx := range mxs {
+			hosts = append(hosts, mx.Host)
+		}
+	}
+	txts, err := res.LookupTXT(ctx, name)
+	if missing, lerr := notFound(err); lerr != nil {
+		return "", lerr
+	} else if !missing {
+		texts = txts
+	}
+	return inUseText(foreignMX(hosts, feedbackHost(p.Region)), spfInUse(texts)), nil
+}
+
 func norm(s string) string { return strings.ToLower(strings.TrimSuffix(strings.Trim(s, `"`), ".")) }
 
 func contains(have []cloudflare.Record, want cloudflare.Record) bool {
@@ -414,15 +489,6 @@ func contains(have []cloudflare.Record, want cloudflare.Record) bool {
 func anySPF(have []cloudflare.Record) bool {
 	for _, h := range have {
 		if strings.HasPrefix(norm(h.Content), "v=spf1") {
-			return true
-		}
-	}
-	return false
-}
-
-func hasOurSPF(have []cloudflare.Record) bool {
-	for _, h := range have {
-		if strings.Contains(norm(h.Content), "include:amazonses.com") {
 			return true
 		}
 	}

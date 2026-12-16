@@ -210,14 +210,110 @@ func TestExistingDMARCAndSPFConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = p.RunDue(ctx)
-	v, _ := st.GetSender(ctx, "platform", "no-reply@acme.example")
-	if v.Status != store.DomainBroken || v.Detail != "dns_conflict:send.acme.example" {
-		t.Fatalf("conflict = %+v", v)
+	// Another SPF record at the MAIL FROM name: no second one is written, and no MX either; the DKIM records are, and
+	// the domain is not held back (SES sends with its own MAIL FROM).
+	d, _ := st.DomainByName(ctx, "acme.example")
+	if d.Status == store.DomainBroken || d.MailFromConflict != `TXT "v=spf1 include:_spf.other.example ~all"` {
+		t.Fatalf("conflict = %+v", d)
+	}
+	if dns.has("TXT", "send.acme.example", domains.SPFValue) || dns.has("MX", "send.acme.example", "feedback-smtp.eu-central-1.amazonses.com") ||
+		!dns.has("CNAME", "tok1._domainkey.acme.example", "tok1.dkim.amazonses.com") {
+		t.Fatalf("records = %+v", dns.records)
 	}
 	for _, r := range dns.records {
 		if r.Name == "_dmarc.acme.example" && r.Content == "v=DMARC1; p=none;" {
 			t.Fatal("an existing DMARC policy was weakened")
 		}
+	}
+}
+
+// Cloudflare mode: a MAIL FROM name with another MX (it receives mail) or another SPF record gets no record from
+// OpenOutbox, the conflict names what is there, and an admin's change to such a name is refused (MailFromInUse). One
+// SPF record that already includes amazonses.com is used as it is, never doubled.
+func TestMailFromNameInUseOnCloudflare(t *testing.T) {
+	st, p, ses, dns := setup(t)
+	ctx := context.Background()
+	mx := 10
+	dns.records = []cloudflare.Record{{Type: "MX", Name: "send.acme.example", Content: "mx.other.example", Priority: &mx}}
+	if _, err := st.RegisterSender(ctx, "platform", "a@acme.example"); err != nil {
+		t.Fatal(err)
+	}
+	ses.verified = true
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := st.DomainByName(ctx, "acme.example")
+	if d.MailFromConflict != "MX mx.other.example" || d.Status != store.DomainReady {
+		t.Fatalf("MX in use: %+v", d)
+	}
+	if dns.has("MX", "send.acme.example", "feedback-smtp.eu-central-1.amazonses.com") || dns.has("TXT", "send.acme.example", domains.SPFValue) {
+		t.Fatalf("a record was written next to another MX: %+v", dns.records)
+	}
+	// The pre-check of an admin's change: MX and SPF cases; a free name.
+	dns.records = append(dns.records, cloudflare.Record{Type: "TXT", Name: "rp.acme.example", Content: "v=spf1 -all"},
+		cloudflare.Record{Type: "TXT", Name: "rp.acme.example", Content: "site-verification=x"})
+	for name, want := range map[string]string{"send.acme.example": "MX mx.other.example", "rp.acme.example": `TXT "v=spf1 -all"`, "free.acme.example": ""} {
+		if got, err := p.MailFromInUse(ctx, d, name); err != nil || got != want {
+			t.Errorf("%s: in use %q, %v; want %q", name, got, err, want)
+		}
+	}
+	// The other MX is gone: the records are written, and the conflict is cleared.
+	dns.records = []cloudflare.Record{{Type: "TXT", Name: "send.acme.example", Content: "v=spf1 include:amazonses.com include:_spf.other.example ~all"}}
+	if d, err := p.CheckNow(ctx, "acme.example"); err != nil || d.MailFromConflict != "" {
+		t.Fatalf("after: %+v, %v", d, err)
+	}
+	if !dns.has("MX", "send.acme.example", "feedback-smtp.eu-central-1.amazonses.com") || dns.has("TXT", "send.acme.example", domains.SPFValue) {
+		t.Fatalf("records after = %+v", dns.records)
+	}
+	// Two SPF records (both with amazonses.com) are a permanent error: in use.
+	dns.records = append(dns.records, cloudflare.Record{Type: "TXT", Name: "send.acme.example", Content: domains.SPFValue})
+	if got, _ := p.MailFromInUse(ctx, d, "send.acme.example"); !strings.Contains(got, "include:_spf.other.example") || !strings.Contains(got, domains.SPFValue) {
+		t.Fatalf("two SPF records: %q", got)
+	}
+}
+
+// Manual mode: the lookup marks the MAIL FROM records in use and the domain carries the same conflict; the pre-check of
+// an admin's change reads public DNS.
+func TestMailFromNameInUseManual(t *testing.T) {
+	st, p, ses, _ := setup(t)
+	ctx := context.Background()
+	p.DNS = nil
+	res := newResolver()
+	p.Resolver = res
+	if _, err := st.RegisterSender(ctx, "platform", "a@elsewhere.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := st.DomainByName(ctx, "elsewhere.example")
+	recs := domains.Records(d.Domain, "", d.DKIMTokens)
+	res.publish(recs) // ours, and next to them another MX and another SPF record
+	res.mx["send.elsewhere.example"] = append(res.mx["send.elsewhere.example"], "inbound.other.example")
+	res.txt["send.elsewhere.example"] = append(res.txt["send.elsewhere.example"], "v=spf1 include:_spf.other.example ~all")
+	ses.verified = true
+	got, err := p.CheckNow(ctx, d.Domain)
+	want := `MX inbound.other.example; TXT "v=spf1 include:_spf.other.example ~all"`
+	if err != nil || got.MailFromConflict != want || got.Status != store.DomainReady {
+		t.Fatalf("manual in use: %+v, %v", got, err)
+	}
+	look, err := domains.LookupDomain(ctx, res, got, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range look {
+		if r.Purpose == domains.PurposeMailFrom && (r.Status != domains.RecordInUse || len(r.Current) != 1) {
+			t.Errorf("%s %s: %s %v", r.Type, r.Name, r.Status, r.Current)
+		}
+	}
+	for name, want := range map[string]string{"send.elsewhere.example": want, "bounce.elsewhere.example": ""} {
+		if got, err := p.MailFromInUse(ctx, got, name); err != nil || got != want {
+			t.Errorf("%s: %q, %v", name, got, err)
+		}
+	}
+	res.mx["mail.elsewhere.example"] = []string{"aspmx.l.google.com"}
+	if got, _ := p.MailFromInUse(ctx, got, "mail.elsewhere.example"); got != "MX aspmx.l.google.com" {
+		t.Errorf("mail: %q", got)
 	}
 }
 
@@ -339,8 +435,8 @@ func TestLookupRecordsStatuses(t *testing.T) {
 		got[r.Type+" "+r.Name] = r.Status
 	}
 	want := map[string]string{
-		"MX send.acme.example":             domains.RecordDiffers,
-		"TXT send.acme.example":            domains.RecordDiffers,
+		"MX send.acme.example":             domains.RecordInUse,
+		"TXT send.acme.example":            domains.RecordInUse,
 		"CNAME t1._domainkey.acme.example": domains.RecordOK,
 		"CNAME t2._domainkey.acme.example": domains.RecordMissing,
 		"CNAME t3._domainkey.acme.example": domains.RecordMissing,

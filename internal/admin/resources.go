@@ -390,6 +390,9 @@ type domainView struct {
 	// MailFromStatus is SES's state of the custom MAIL FROM (pending, success, failed, temporary_failure, or ""). It
 	// never holds the domain back: until it succeeds SES sends with its own MAIL FROM domain.
 	MailFromStatus string `json:"mail_from_status"`
+	// MailFromConflict lists records at the MAIL FROM name OpenOutbox does not own (another MX or SPF record), as the
+	// last check found them; "" when there are none.
+	MailFromConflict string `json:"mail_from_conflict"`
 }
 
 func viewDomain(d store.Domain) domainView {
@@ -399,7 +402,8 @@ func viewDomain(d store.Domain) domainView {
 	}
 	return domainView{Domain: d.Domain, Status: d.Status, Detail: d.Detail, DNSMode: d.DNSMode, CheckedAt: d.CheckedAt,
 		ReadySince: d.ReadySince, Identity: len(d.DKIMTokens) > 0, MailFrom: mf, MailFromLabel: d.MailFromLabel,
-		IdentityExisting: d.IdentityOrigin == store.IdentityExisting, MailFromStatus: d.MailFromStatus}
+		IdentityExisting: d.IdentityOrigin == store.IdentityExisting, MailFromStatus: d.MailFromStatus,
+		MailFromConflict: d.MailFromConflict}
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) error {
@@ -543,6 +547,25 @@ func (s *Server) setMailFrom(w http.ResponseWriter, r *http.Request) error {
 		if !domains.ValidMailFromLabel(name, label) {
 			return newErr(http.StatusBadRequest, "invalid_mail_from_label",
 				"the label must be one DNS label: letters, digits and inner hyphens, up to 63 characters")
+		}
+		// A name that already has another MX (it receives mail, or SES's MAIL FROM would fail) or another SPF record is
+		// refused before SES is touched.
+		cur, err := s.Store.DomainByName(r.Context(), name)
+		if errors.Is(err, store.ErrNotFound) {
+			return errNotFound("domain")
+		}
+		if err != nil {
+			return err
+		}
+		mf := domains.MailFromFor(name, label)
+		inUse, err := s.Domains.MailFromInUse(r.Context(), cur, mf)
+		if err != nil {
+			return newErr(http.StatusBadGateway, "dns_lookup_failed", "the DNS lookup of %s failed; try again", mf)
+		}
+		if inUse != "" {
+			return newErr(http.StatusConflict, "mail_from_name_in_use",
+				"%s already has %s. A MAIL FROM domain needs exactly one MX record, SES's, and one SPF record, and must not "+
+					"receive mail. Pick another label, or remove those records first", mf, inUse)
 		}
 	}
 	var after store.Domain

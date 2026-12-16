@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kodbrew/openoutbox/internal/auth"
+	"github.com/kodbrew/openoutbox/internal/cloudflare"
 	"github.com/kodbrew/openoutbox/internal/domains"
 	"github.com/kodbrew/openoutbox/internal/feedback"
 	lim "github.com/kodbrew/openoutbox/internal/limiter"
@@ -1190,6 +1191,99 @@ func TestDomainMailFromSetting(t *testing.T) {
 	}
 	if got := e.auditActions(); got[len(got)-1] != "domain.mail_from_failed" {
 		t.Fatalf("audit rows = %v", got)
+	}
+}
+
+// mapResolver is public DNS with a few MX and TXT records (everything else does not exist).
+type mapResolver struct{ mx, txt map[string][]string }
+
+func (mapResolver) LookupCNAME(_ context.Context, h string) (string, error) { return "", nx(h) }
+func (m mapResolver) LookupMX(_ context.Context, n string) ([]*net.MX, error) {
+	var out []*net.MX
+	for _, h := range m.mx[n] {
+		out = append(out, &net.MX{Host: h + ".", Pref: 10})
+	}
+	if len(out) == 0 {
+		return nil, nx(n)
+	}
+	return out, nil
+}
+func (m mapResolver) LookupTXT(_ context.Context, n string) ([]string, error) {
+	if v, ok := m.txt[n]; ok {
+		return v, nil
+	}
+	return nil, nx(n)
+}
+
+// zoneDNS is a Cloudflare zone acme.example with a few records.
+type zoneDNS struct{ records []cloudflare.Record }
+
+func (zoneDNS) ZoneID(_ context.Context, name string) (string, string, error) {
+	if name == "acme.example" || strings.HasSuffix(name, ".acme.example") {
+		return "z1", "acme.example", nil
+	}
+	return "", "", fmt.Errorf("cloudflare: no zone for %s in this account", name)
+}
+func (z *zoneDNS) Find(_ context.Context, _, typ, name string) ([]cloudflare.Record, error) {
+	var out []cloudflare.Record
+	for _, r := range z.records {
+		if r.Type == typ && r.Name == name {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+func (z *zoneDNS) Create(_ context.Context, _ string, r cloudflare.Record) (string, error) {
+	z.records = append(z.records, r)
+	return "id", nil
+}
+
+// A MAIL FROM name that already has another MX (it receives mail) or another SPF record is refused before SES is
+// touched, with mail_from_name_in_use naming the record: on Cloudflare (the zone is read) and in manual mode (public
+// DNS).
+func TestMailFromNameInUse(t *testing.T) {
+	e := newEnv(t)
+	adminS := e.login("root@example.org")
+	put := func(label string) *httptest.ResponseRecorder {
+		return e.do(adminS, "PUT", "/admin/api/domains/acme.example/mail-from", map[string]any{"enabled": true, "label": label})
+	}
+	ses := &fakeSES{created: 1}
+	mx := 10
+	zone := &zoneDNS{records: []cloudflare.Record{
+		{Type: "MX", Name: "mail.acme.example", Content: "aspmx.l.google.com", Priority: &mx},
+		{Type: "TXT", Name: "rp.acme.example", Content: "v=spf1 include:_spf.google.com ~all"},
+	}}
+	public := mapResolver{mx: map[string][]string{"mail.acme.example": {"inbound.example.net"}},
+		txt: map[string][]string{"rp.acme.example": {"v=spf1 -all"}}}
+	for _, c := range []struct {
+		mode   string
+		dns    domains.DNS
+		mx, sp string
+	}{
+		{"cloudflare", zone, "MX aspmx.l.google.com", `TXT "v=spf1 include:_spf.google.com ~all"`},
+		{"manual", nil, "MX inbound.example.net", `TXT "v=spf1 -all"`},
+	} {
+		e.srv.Domains = &domains.Provisioner{SES: ses, DNS: c.dns, Store: e.st, Log: discard(), Resolver: public}
+		for label, want := range map[string]string{"mail": c.mx, "rp": c.sp} {
+			w := put(label)
+			var body struct {
+				Error struct{ Code, Message string } `json:"error"`
+			}
+			_ = json.Unmarshal(w.Body.Bytes(), &body)
+			if w.Code != 409 || body.Error.Code != "mail_from_name_in_use" || !strings.Contains(body.Error.Message, want) {
+				t.Errorf("%s, %s: %d %s", c.mode, label, w.Code, w.Body)
+			}
+		}
+		if ses.puts != 0 {
+			t.Fatalf("%s: a refused change reached SES", c.mode)
+		}
+	}
+	if w := put("bounce"); w.Code != 200 || ses.puts != 1 {
+		t.Fatalf("a free name: %d %s", w.Code, w.Body)
+	}
+	// Turning it off needs no lookup.
+	if w := e.do(adminS, "PUT", "/admin/api/domains/acme.example/mail-from", map[string]any{"enabled": false}); w.Code != 200 {
+		t.Fatalf("off: %d %s", w.Code, w.Body)
 	}
 }
 

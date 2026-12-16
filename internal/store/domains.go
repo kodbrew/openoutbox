@@ -51,6 +51,10 @@ type Domain struct {
 	// constants; "" when it has none or it was not read). It is shown only: SES sends with its own MAIL FROM domain
 	// until the custom one succeeds, so it never holds a domain back.
 	MailFromStatus string
+	// MailFromConflict lists the records at the MAIL FROM name OpenOutbox does not own ("MX mx.example.net; TXT
+	// "v=spf1 ..."), as the last check found them; "" when there are none. OpenOutbox writes no MAIL FROM record
+	// next to them.
+	MailFromConflict string
 }
 
 // SES states of a custom MAIL FROM (domains.mail_from_status).
@@ -142,11 +146,12 @@ func (s *Store) RegisterSender(ctx context.Context, appSlug, address string) (Se
 }
 
 const domainCols = `d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since, coalesce(d.dns_mode, ''),
-	d.mail_from, coalesce(d.identity_origin, ''), d.mail_from_label, d.mail_from_status`
+	d.mail_from, coalesce(d.identity_origin, ''), d.mail_from_label, d.mail_from_status,
+	d.mail_from_conflict`
 
 func domainDest(d *Domain) []any {
 	return []any{&d.Domain, &d.Status, &d.Detail, &d.DKIMTokens, &d.CheckedAt, &d.ReadySince, &d.DNSMode, &d.MailFrom,
-		&d.IdentityOrigin, &d.MailFromLabel, &d.MailFromStatus}
+		&d.IdentityOrigin, &d.MailFromLabel, &d.MailFromStatus, &d.MailFromConflict}
 }
 
 func scanDomain(row pgx.Row, d *Domain) error {
@@ -243,8 +248,9 @@ func (s *Store) SaveDomainCheck(ctx context.Context, d Domain, next time.Duratio
 		ready_since = CASE WHEN $2 = 'ready' THEN coalesce(ready_since, now()) ELSE NULL END,
 		next_check_at = now() + $5::interval, dns_mode = coalesce(NULLIF($6, ''), dns_mode),
 		mail_from = coalesce($7, mail_from), identity_origin = coalesce(NULLIF($8, ''), identity_origin),
-		mail_from_status = $9 WHERE domain = $1`,
-		d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String(), d.DNSMode, d.MailFrom, d.IdentityOrigin, d.MailFromStatus)
+		mail_from_status = $9, mail_from_conflict = $10 WHERE domain = $1`,
+		d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String(), d.DNSMode, d.MailFrom, d.IdentityOrigin, d.MailFromStatus,
+		d.MailFromConflict)
 	return err
 }
 
