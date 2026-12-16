@@ -8,7 +8,8 @@
 /*
  * OpenOutbox admin tokens (same structure as the OpenConsentry panel).
  * Ink: text and quiet controls. Paper: the page; Sheet: panels.
- * Accent: the OpenOutbox blue (site and favicon, #0a6bb5), for primary actions and links.
+ * Accent: the OpenOutbox blue (#0a6bb5), for primary actions and links. The mark (public/favicon.svg) has its own
+ * colours, Rose and Rose Light, and follows the panel theme through color-scheme.
  * Ok: delivered, ready. Amber: waiting, test mode. Rose: bounces, stops, destructive actions.
  */
 :root {

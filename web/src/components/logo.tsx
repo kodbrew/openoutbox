@@ -1,7 +1,8 @@
 import { cn } from '@/lib/utils'
 
 // The brand mark is one asset: web/public/favicon.svg is both the browser tab icon (index.html) and the mark in the
-// sidebar and on the sign-in page. To change the logo, replace that file; the accent colour is --accent in index.css.
+// sidebar and on the sign-in page. To change the logo, replace that file. Its colours are in the file: its dark variant
+// (prefers-color-scheme) follows the panel theme, because html sets color-scheme to match (index.css).
 export const MARK_URL = `${import.meta.env.BASE_URL}favicon.svg`
 
 export function Mark({ className }: { className?: string }) {
