@@ -39,7 +39,7 @@ const (
 )
 
 // MinPasswordLength is the minimum password length.
-const MinPasswordLength = 10
+const MinPasswordLength = 12
 
 // CheckPasswordPolicy validates a new password.
 func CheckPasswordPolicy(pw string) error {

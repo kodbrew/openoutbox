@@ -218,13 +218,13 @@ export function SetupPage() {
               <p className="mt-1.5 text-[14px] text-muted">For {info.data?.email ?? '…'}</p>
             </div>
             <ErrorNote error={error} />
-            <Field label="Password" hint="At least 10 characters.">
+            <Field label="Password" hint="At least 12 characters.">
               {(id) => (
                 <Input
                   id={id}
                   type="password"
                   autoComplete="new-password"
-                  minLength={10}
+                  minLength={12}
                   maxLength={256}
                   required
                   value={pw}
