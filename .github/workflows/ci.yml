@@ -29,6 +29,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
@@ -72,7 +74,7 @@ jobs:
         run: docker rm -f "$CI_PG_CONTAINER" >/dev/null 2>&1 || true
 
   vulncheck:
-    name: Go vulnerabilities (govulncheck)
+    name: Go vulnerabilities and staticcheck
     if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     # govulncheck loads the whole program and needs memory, so on a self-hosted runner it asks for the label heavy.
     # Fails only on a vulnerability the code calls.
@@ -80,12 +82,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: ${{ runner.environment == 'github-hosted' }}
-      - name: govulncheck
-        run: make vulncheck
+      - name: govulncheck and staticcheck
+        run: make security
 
   sdk-ts:
     name: TypeScript SDK (test, build)
@@ -97,6 +101,8 @@ jobs:
         working-directory: sdk/ts
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
@@ -112,6 +118,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: gitleaks
         env:
           EVENT: ${{ github.event_name }}

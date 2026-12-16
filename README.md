@@ -6,6 +6,9 @@ retries, SES rate and quota limits, bounce and complaint handling, and per-appli
 
 **Documentation:** <https://kodbrew.github.io/openoutbox/>
 
+[![CI](https://github.com/kodbrew/openoutbox/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/kodbrew/openoutbox/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/kodbrew/openoutbox/badge)](https://scorecard.dev/viewer/?uri=github.com/kodbrew/openoutbox)
+
 It runs as one Go binary with PostgreSQL as its only store. Two or more replicas share the work, and one leader sends.
 
 ## Features
@@ -95,6 +98,11 @@ are set.
 | `OPENOUTBOX_METRICS_PREFIX` | `openoutbox` | first part of the service's own metric names (`openoutbox.messages`, `openoutbox.queue.depth`, `openoutbox.sender.state`, …; in Prometheus `openoutbox_messages_total`, …) |
 | `OPENOUTBOX_ENV` | `production` | `development` only lets `admin token-create` print the secret in plain text |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | OTLP/HTTP endpoint; without it no spans or metrics are exported. The standard `OTEL_*` variables apply (`OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, …) |
+
+## Contributing
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and [MAINTAINERS.md](MAINTAINERS.md). Questions go to
+[Discussions](https://github.com/kodbrew/openoutbox/discussions).
 
 ## License
 

@@ -60,6 +60,10 @@ export default defineConfig({
           ],
         },
         { label: 'Security and privacy', slug: 'security' },
+        {
+          label: 'Development',
+          items: [{ label: 'Repository settings', slug: 'development/repository' }],
+        },
       ],
     }),
   ],

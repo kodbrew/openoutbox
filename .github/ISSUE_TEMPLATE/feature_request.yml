@@ -1,0 +1,38 @@
+name: Feature request
+description: Suggest a change or a new feature.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        OpenOutbox is evidence software. Changes to the evidence chain, gate decisions or erasure need discussion
+        before code, so please describe the problem first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what stops you?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What would you like to see? Mention the API, SDK or panel part it touches.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways you considered or work around it today.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The version you use today, if it matters.
+  - type: textarea
+    id: deployment
+    attributes:
+      label: How it is deployed
+      description: Container image, Docker Compose or from source, and which SDK if it applies.
