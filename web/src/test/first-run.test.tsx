@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ApiError } from '@/lib/api'
-import { closesAtLabel, firstRunOutcome, isHostNotAllowed, TIMED_OUT_MESSAGE, validateFirstAdmin, type FirstAdminForm } from '@/lib/firstrun'
+import { closesAtLabel, firstRunOutcome, goesToFirstRun, isHostNotAllowed, TIMED_OUT_MESSAGE, validateFirstAdmin, type FirstAdminForm } from '@/lib/firstrun'
 import { FirstRunView, type FirstRunViewProps } from '@/routes/first-run'
 
 const good: FirstAdminForm = {
@@ -98,5 +98,20 @@ describe('first-run outcomes', () => {
     expect(isHostNotAllowed(new ApiError(403, 'forbidden', 'x'))).toBe(false)
     expect(firstRunOutcome(new ApiError(400, 'password_mismatch', 'the two passwords differ'))).toBe('error')
     expect(firstRunOutcome(new Error('network'))).toBe('error')
+  })
+})
+
+describe('sign-in page and the first-run screen', () => {
+  it('stays on the sign-in for an SSO-only server and once set up, on any host', () => {
+    expect(goesToFirstRun('sso', null)).toBe(false)
+    expect(goesToFirstRun('done', null)).toBe(false)
+    expect(goesToFirstRun(undefined, null)).toBe(false)
+    expect(goesToFirstRun(undefined, new ApiError(500, 'internal', 'x'))).toBe(false)
+  })
+
+  it('goes to the first-run screen for the form, the timed-out note and a refused host', () => {
+    expect(goesToFirstRun('open', null)).toBe(true)
+    expect(goesToFirstRun('timed_out', null)).toBe(true)
+    expect(goesToFirstRun(undefined, new ApiError(403, 'first_run_host_not_allowed', 'x'))).toBe(true)
   })
 })

@@ -130,8 +130,9 @@ func (s *Server) firstRunStatus(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	// Once a user exists the answer is the sign-in on any host; before that only an allowed host learns more.
-	if state != firstRunDone && !s.firstRunHostAllowed(r) {
+	// Only the setup screen and its timed-out note are guarded: "done" and "sso" both lead to the sign-in, which must
+	// render on any host (an SSO-only instance opened by name over http would otherwise never show its SSO button).
+	if (state == firstRunOpen || state == firstRunTimedOut) && !s.firstRunHostAllowed(r) {
 		return errFirstRunHost()
 	}
 	resp := map[string]any{"state": state}

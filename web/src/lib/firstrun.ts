@@ -33,6 +33,15 @@ export function isHostNotAllowed(err: unknown): boolean {
   return err instanceof ApiError && err.code === HOST_NOT_ALLOWED
 }
 
+/**
+ * Whether the sign-in page hands over to the first-run screen: only for the setup form, its timed-out note, or the
+ * note to open the panel by address. "done" and "sso" stay on the sign-in (an SSO-only server shows its SSO button
+ * there, on any host).
+ */
+export function goesToFirstRun(state: FirstRunState | undefined, err: unknown): boolean {
+  return isHostNotAllowed(err) || state === 'open' || state === 'timed_out'
+}
+
 /** Checks the form before it is sent; the server checks the same again. Empty: nothing to fix. */
 export function validateFirstAdmin(f: FirstAdminForm): FirstAdminErrors {
   const e: FirstAdminErrors = {}

@@ -403,6 +403,7 @@ func TestFirstRunOriginAndCSRF(t *testing.T) {
 }
 
 // TestFirstRunSSOOnly: with password sign-in off there is no setup screen; the identity provider makes the first admin.
+// The status answers "sso" on any host (the sign-in page needs it to show the SSO button).
 func TestFirstRunSSOOnly(t *testing.T) {
 	e, _, logs := newFirstRunEnv(t, false)
 	if strings.Contains(logs.String(), "first_run_open") {
@@ -413,6 +414,31 @@ func TestFirstRunSSOOnly(t *testing.T) {
 	}
 	if w := e.createFirst("a@example.org"); w.Code != http.StatusForbidden {
 		t.Fatalf("setup: %d %s", w.Code, w.Body)
+	}
+	// By name over plain http, from an untrusted peer: still "sso", not first_run_host_not_allowed.
+	r := httptest.NewRequest("GET", "http://panel.example.com:8081/admin/api/first-run", nil)
+	r.RemoteAddr = "203.0.113.5:1000"
+	w := httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	var st firstRunStatus
+	if w.Code != 200 {
+		t.Fatalf("sso by name over http: %d %s", w.Code, w.Body)
+	}
+	decodeBody(t, w, &st)
+	if st.State != "sso" || st.ClosesAt != nil {
+		t.Fatalf("sso by name over http: %+v", st)
+	}
+}
+
+// TestFirstRunTimedOutHostGuard: the timed-out note is guarded like the form (it tells to restart the container).
+func TestFirstRunTimedOutHostGuard(t *testing.T) {
+	e, clk, _ := newFirstRunEnv(t, true)
+	clk.add(FirstRunWindow)
+	r := httptest.NewRequest("GET", "http://panel.example.com:8081/admin/api/first-run", nil)
+	w := httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden || errCode(t, w) != "first_run_host_not_allowed" {
+		t.Fatalf("timed out by name over http: %d %s", w.Code, w.Body)
 	}
 }
 
