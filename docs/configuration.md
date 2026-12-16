@@ -26,7 +26,9 @@ file is an error, not a fall-through to the next name.
 | Variable | Meaning |
 |---|---|
 | `OPENOUTBOX_DATABASE_URL` | PostgreSQL connection URL. |
-| `OPENOUTBOX_TOKEN_PEPPER` | 32 or more characters. The HMAC key for tokens and addresses, and the source of the at-rest encryption keys. Do not lose or change it. |
+| `OPENOUTBOX_TOKEN_PEPPER` | 32 or more characters. The HMAC key for tokens and addresses, and the source of the at-rest encryption keys. Do not lose or change it. When it is not set, the server generates one on its first start and keeps it in `/var/lib/openoutbox`; see [Running in production](/operations/production/#the-token-pepper). |
+
+<!-- ASSUMES: pepper generation into /var/lib/openoutbox when OPENOUTBOX_TOKEN_PEPPER is unset (product decision b). Today the variable is required. -->
 
 ## General
 
@@ -35,6 +37,9 @@ file is an error, not a fall-through to the next name.
 | `OPENOUTBOX_LISTEN` | `:8080` | Address of the API and `/healthz`. Also used by `openoutbox healthcheck`. |
 | `OPENOUTBOX_ENV` | `production` | `development` lets `admin token-create` print the secret in plain text. `KB_ENV=development` is accepted too. |
 | `OPENOUTBOX_DB_POOLER` | unset | `1` when PostgreSQL is behind PgBouncer in transaction pooling mode. |
+| `OPENOUTBOX_AUTO_MIGRATE` | unset | `true`: `serve` applies pending migrations before it starts. |
+
+<!-- ASSUMES: OPENOUTBOX_AUTO_MIGRATE (product decision a). -->
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. One JSON line per event. |
 
 ## Sending
@@ -72,7 +77,7 @@ file is an error, not a fall-through to the next name.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPENOUTBOX_CLOUDFLARE_TOKEN` | none | Enables sender domain automation (SES identity and DNS records) and the ACME DNS challenge. With `OPENOUTBOX_SENDER=ses`, the leader sets up registered domains and checks them again every 30 seconds. |
+| `OPENOUTBOX_CLOUDFLARE_TOKEN` | none | Enables sender domain automation (SES identity and DNS records) and the ACME DNS challenge. With `OPENOUTBOX_SENDER=ses`, the leader sets up registered domains: it checks a domain again every minute while it is being set up, every 6 hours once it is ready, and every hour when it is not on Cloudflare. |
 
 ## Data and secrets
 

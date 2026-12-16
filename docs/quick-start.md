@@ -1,49 +1,50 @@
 ---
-description: Run OpenOutbox locally with Docker Compose and the log sender (no SES needed), then queue a first message.
+description: Run the published OpenOutbox image with the log sender, create an application and a token in the admin panel, and queue a first message. About ten minutes, no AWS account.
 ---
 
 # Quick start
 
-This page runs OpenOutbox without SES. With `OPENOUTBOX_SENDER=log` (the default) the service accepts and queues mail,
-but only logs a line instead of sending it. That is enough to try the API.
+This runs OpenOutbox on your machine with Docker, sets up an application in the admin panel, and queues a first message. It uses the `log` sender: mail is accepted, queued and logged, but never sent, so you need no AWS account. Plan for about ten minutes.
 
-You need Docker with Compose, `openssl` and `curl`.
+You need Docker and `curl`. Nothing is cloned or built: the server is the published image `ghcr.io/kodbrew/openoutbox:0.1.0`, signed with cosign (see [verifying an image](/operations/upgrading/#released-images)).
 
-## 1. Get the code and create the secret files
+<!-- ASSUMES: the image tag above is a release that contains the admin panel, OPENOUTBOX_AUTO_MIGRATE, pepper generation and `user create`. v0.1.0 has none of them; update the tag (here and below) when that release is published. -->
 
-```sh
-git clone https://github.com/kodbrew/openoutbox.git
-cd openoutbox
-
-mkdir -p config
-openssl rand -base64 24 | tr -d '/+=' > config/postgres_password
-printf 'postgres://openoutbox:%s@postgres:5432/openoutbox?sslmode=disable\n' "$(cat config/postgres_password)" > config/database_url
-openssl rand -base64 48 > config/token_pepper
-chmod 644 config/*
-chmod 700 config
-```
-
-The files stay on your machine (`config/` is git-ignored). Compose mounts them in the containers under
-`/run/openoutbox`. The container runs as user 65532, so the files must be readable (`chmod 644`). The containers read
-each file through its bind mount, so the directory mode does not affect them; `chmod 700 config` keeps other users on
-the host out.
-
-Keep `config/token_pepper`. It is the key for token hashes, and it must be 32 or more bytes. If you change or lose it,
-every token stops working.
-
-## 2. Start
+## 1. Start PostgreSQL
 
 ```sh
-docker compose up -d
+docker network create openoutbox
+docker run -d --name openoutbox-db --network openoutbox \
+  -p 127.0.0.1:5432:5432 \
+  -e POSTGRES_USER=openoutbox -e POSTGRES_PASSWORD=openoutbox -e POSTGRES_DB=openoutbox \
+  -v openoutbox-db:/var/lib/postgresql \
+  postgres:18-alpine
 ```
 
-The first run builds the image `openoutbox:dev`. Compose starts three services:
+The password is fixed and only fit for a trial, so the port is published on `127.0.0.1` only: nothing outside your machine can reach the database. OpenOutbox itself reaches it over the `openoutbox` network, so you can also leave out `-p` entirely.
 
-- `postgres`: the database.
-- `migrate`: applies the schema, then exits. It runs on every `up` and does nothing when the schema is current.
-- `openoutbox`: the service. It starts after `migrate` has finished, and listens on `127.0.0.1:8080`.
+## 2. Start OpenOutbox
 
-Check that it is up:
+```sh
+docker run -d --name openoutbox --network openoutbox --restart unless-stopped \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 \
+  -v openoutbox-data:/var/lib/openoutbox \
+  -e OPENOUTBOX_DATABASE_URL='postgres://openoutbox:openoutbox@openoutbox-db:5432/openoutbox?sslmode=disable' \
+  -e OPENOUTBOX_AUTO_MIGRATE=true \
+  -e OPENOUTBOX_SENDER=log \
+  ghcr.io/kodbrew/openoutbox:0.1.0
+```
+
+On the first start, OpenOutbox:
+
+- applies the database schema, because of `OPENOUTBOX_AUTO_MIGRATE=true`;
+- creates the token pepper, the server secret that token hashes are made with, and keeps it in the `openoutbox-data` volume at `/var/lib/openoutbox`. The database only gets a fingerprint of it, never the pepper itself.
+
+<!-- ASSUMES: (a) OPENOUTBOX_AUTO_MIGRATE=true makes `serve` apply pending migrations before it starts. -->
+<!-- ASSUMES: (b) with no OPENOUTBOX_TOKEN_PEPPER set, the server generates a pepper on first start under a lock, writes it to /var/lib/openoutbox (owned by uid 65532 in the image), and stores only a non-secret fingerprint in the database. -->
+<!-- ASSUMES: (c) the admin panel listens on :8081 (published by the image) and works by IP address or behind a proxy. -->
+
+`--restart unless-stopped` starts it again if PostgreSQL was not ready yet. Port 8080 is the API, 8081 the admin panel. Check that it is up:
 
 ```sh
 curl -i http://127.0.0.1:8080/healthz
@@ -51,36 +52,54 @@ curl -i http://127.0.0.1:8080/healthz
 
 The answer is `204 No Content`.
 
-## 3. Create an application and a token
-
-Admin commands run in a one-off container of the `openoutbox` service:
+## 3. Create the first admin
 
 ```sh
-docker compose run --rm openoutbox admin app-create -app shop -name Shop -max-priority 1 -default-priority 2
-docker compose run --rm openoutbox admin rule-add -app shop -value 'no-reply@example.com'
-docker compose run --rm openoutbox admin domain-set -domain example.com -status ready
-docker compose run --rm -e OPENOUTBOX_ENV=development openoutbox admin token-create -app shop -mode test
+docker exec openoutbox /openoutbox user create --email you@example.com --admin --password-link
 ```
 
-What each step does:
+Open the printed link, choose a password, and sign in at <http://localhost:8081>.
 
-1. `app-create` makes the application `shop`.
-2. `rule-add` lets `shop` send from `no-reply@example.com`. A rule is `local@domain` or `*@domain`.
-3. `domain-set` marks the sender domain as ready by hand. With SES you would [set the domain up](/aws-setup/).
-4. `token-create` makes a test token. The first line it prints is the secret, which starts with `oobs_`. It is shown
-   once and not stored, so copy it. The secret is printed in plain text only with `OPENOUTBOX_ENV=development`, which is why the
-   command sets it. In production the secret is sealed to age recipients instead (see
-   [Admin commands](/admin-commands/)).
+<!-- ASSUMES: (d) `openoutbox user create --email … --admin --password-link` exists and prints a one-time setup link to the panel. -->
 
-Put the secret in a shell variable:
+## 4. Set up an application
+
+In the panel:
+
+1. **Applications → New application.** Slug `shop`, name "Shop". Leave the priorities and limits as they are.
+2. **Senders → Add.** Allow `no-reply@example.com` for `shop`.
+3. **Domains → Add.** Add `example.com` and mark it **ready** by hand. The `log` sender sends nothing, so no DNS is needed yet; with SES you [set the domain up](/aws-setup/#_1-sender-domain) instead.
+4. **Tokens → New token.** Mode **Test**, scopes `send` and `read`. Copy the secret, which starts with `oobs_test_`: it is shown once and not stored.
+
+<Screenshot title="New application form">The panel's Applications page with the form filled in for shop.</Screenshot>
+
+<Screenshot title="New token, secret shown once">The token dialog right after creation, with the secret and the copy button.</Screenshot>
+
+<!-- ASSUMES: the panel has pages for applications, sender rules, domains (with a manual "ready" switch) and tokens, and shows a new token's secret once in every environment. -->
+
+A test token really sends only to the [SES mailbox simulator](/concepts/tokens/#live-and-test) and your own allowlist. Other recipients are recorded with status `test` and not sent.
+
+## 5. Queue a first message
+
+In the panel, open **Messages → New message**. Send from `no-reply@example.com` to `success@simulator.amazonses.com`, with any subject and text.
+
+The message appears in the list as `queued`, and a moment later as `sent`. Open it to see its events. The server log has the matching line:
+
+```sh
+docker logs openoutbox 2>&1 | grep message.dry_run
+```
+
+`message not sent (OPENOUTBOX_SENDER=log)`: the log sender took the message and did not send it.
+
+<Screenshot title="Message list and one message's events">The Messages page with the first message, and its detail with the queued and sent events.</Screenshot>
+
+<!-- ASSUMES: the panel can compose and queue a message for an application (as that application, through the same rules as Send), and lists messages with their events. -->
+
+Your applications send the same way through the API. With the token's secret:
 
 ```sh
 export OOBS_SECRET=oobs_test_...
-```
 
-## 4. Queue a message
-
-```sh
 curl -sS http://127.0.0.1:8080/openoutbox.v1.MailService/Send \
   -H 'Content-Type: application/json' \
   -H 'Connect-Protocol-Version: 1' \
@@ -94,31 +113,44 @@ curl -sS http://127.0.0.1:8080/openoutbox.v1.MailService/Send \
   }'
 ```
 
-The answer looks like this:
+The answer is the new message:
 
 ```json
 {"messageId":"01a27e8f-...","status":"STATUS_QUEUED","priority":"PRIORITY_TRANSACTIONAL"}
 ```
 
-See what the service did with it:
+Send the same request again and you get the same `messageId`, not a second message: the [idempotency key](/concepts/retries/#idempotency) makes retries safe.
+
+## With the command line instead
+
+Everything in steps 4 and 5 can also be done with the admin commands, inside the running container:
 
 ```sh
-docker compose logs openoutbox
+docker exec openoutbox /openoutbox admin app-create -app shop -name Shop
+docker exec openoutbox /openoutbox admin rule-add -app shop -value 'no-reply@example.com'
+docker exec openoutbox /openoutbox admin domain-set -domain example.com -status ready
+docker exec -e OPENOUTBOX_ENV=development openoutbox /openoutbox admin token-create -app shop -mode test
 ```
 
-You will see `message queued` and then `message not sent (OPENOUTBOX_SENDER=log)`: the log sender accepted the message
-and did not send it.
+`token-create` prints the secret in plain text only with `OPENOUTBOX_ENV=development`. In production it seals the secret to age recipients instead, see [Admin commands](/admin-commands/#creating-tokens).
 
-## 5. Stop
+<!-- ASSUMES: admin commands read the generated pepper from /var/lib/openoutbox when OPENOUTBOX_TOKEN_PEPPER is not set. Today every admin command requires OPENOUTBOX_TOKEN_PEPPER. -->
+
+## Clean up
 
 ```sh
-docker compose down        # stop and remove the containers, keep the data
-docker compose down -v     # also delete the database volume
+docker rm -f openoutbox openoutbox-db
+docker volume rm openoutbox-data openoutbox-db
+docker network rm openoutbox
 ```
 
-## Next
+## Before you go to production
 
-- Send through [real SES](/aws-setup/): set `OPENOUTBOX_SENDER=ses` and see the commented SES settings in
-  `compose.yaml`.
-- Pick an SDK: [Go](/sending/go-sdk/) or [TypeScript](/sending/typescript-sdk/).
-- All settings are in [Configuration](/configuration/).
+This setup is for trying OpenOutbox. For a real installation, read [Running in production](/operations/production/) and [Migrations and upgrading](/operations/upgrading/). In short:
+
+- **Keep the pepper.** Token hashes are made with it. The server refuses to start when the pepper does not match the fingerprint in the database, and it never makes a new one over an existing fingerprint. Back up the `/var/lib/openoutbox` volume, or set `OPENOUTBOX_TOKEN_PEPPER` yourself; every replica must use the same pepper.
+- **Back up** the database and the data volume together.
+- **Use TLS.** The API and the panel speak plain HTTP. Put them behind a TLS-terminating proxy, and keep the panel off the public internet if you can.
+- **Send for real** with `OPENOUTBOX_SENDER=ses` once your AWS account is ready: see [AWS setup](/aws-setup/).
+
+<!-- ASSUMES: (b) continued: when a fingerprint exists and the pepper does not match (lost volume, or a replica with a different pepper), the server refuses to start with a clear message and never generates a new pepper. -->

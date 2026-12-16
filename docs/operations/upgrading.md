@@ -15,7 +15,10 @@ openoutbox migrate
 
 - It applies every pending migration and needs only `OPENOUTBOX_DATABASE_URL`.
 - It uses a **direct** database connection, not a pooler.
-- `serve` does **not** migrate by itself. Run `migrate` as a separate step.
+- `serve` migrates by itself only with `OPENOUTBOX_AUTO_MIGRATE=true`, which suits a single machine. With several
+  replicas, run `migrate` once as a separate step.
+
+<!-- ASSUMES: OPENOUTBOX_AUTO_MIGRATE (product decision a). Today `serve` never migrates. -->
 
 ## Released images
 

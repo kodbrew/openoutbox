@@ -47,7 +47,7 @@ export default defineConfig({
       { text: 'Concepts', link: '/concepts/applications/' },
       { text: 'Sending', link: '/sending/api/' },
       { text: 'Reference', link: '/configuration/' },
-      { text: 'Operations', link: '/operations/replicas/' },
+      { text: 'Operations', link: '/operations/production/' },
     ],
     sidebar: [
       {
@@ -92,6 +92,7 @@ export default defineConfig({
       {
         text: 'Operations',
         items: [
+          { text: 'Running in production', link: '/operations/production/' },
           { text: 'Running replicas', link: '/operations/replicas/' },
           { text: 'Migrations and upgrading', link: '/operations/upgrading/' },
           { text: 'Health checks', link: '/operations/health/' },

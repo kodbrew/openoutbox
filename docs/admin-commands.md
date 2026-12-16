@@ -5,7 +5,7 @@ description: The openoutbox command line, including the admin commands.
 # Admin commands
 
 ```
-openoutbox serve | migrate | healthcheck | admin <command> [flags]
+openoutbox serve | migrate | healthcheck | user create | admin <command> [flags]
 ```
 
 | Command | What it does |
@@ -13,7 +13,10 @@ openoutbox serve | migrate | healthcheck | admin <command> [flags]
 | `serve` | Runs the service: API, SMTP (if enabled), the sender, feedback and retention. |
 | `migrate` | Applies pending database migrations. |
 | `healthcheck` | Calls `/healthz` on `OPENOUTBOX_LISTEN` and exits non-zero on failure. Meant for container health checks. |
+| `user create` | `--email <address> --admin --password-link` creates a panel user and prints a one-time link to set the password. |
 | `admin ...` | Operator commands, below. They need `OPENOUTBOX_DATABASE_URL` and `OPENOUTBOX_TOKEN_PEPPER`. |
+
+<!-- ASSUMES: `openoutbox user create` and the admin panel (product decision d). -->
 
 ## Admin commands
 
