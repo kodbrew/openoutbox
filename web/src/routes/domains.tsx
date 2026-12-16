@@ -12,6 +12,8 @@ import { BackLink, PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { DnsCard, dnsKey } from '@/components/dns-card'
 import { MailFromDialog, MailFromInfo, MailFromRetryDialog } from '@/components/mail-from'
+import { DomainRatesPanel, PurposeAdvice, PurposeDialog } from '@/components/domain-purpose'
+import { purposeLabel } from '@/lib/purpose'
 import { DomainStatusBadge } from '@/components/status'
 import { Confirm } from '@/components/confirm'
 import { Button } from '@/components/ui/button'
@@ -221,6 +223,7 @@ export function DomainPage() {
   const [statusOpen, setStatusOpen] = useState(false)
   const [mailFromOpen, setMailFromOpen] = useState(false)
   const [retryOpen, setRetryOpen] = useState(false)
+  const [purposeOpen, setPurposeOpen] = useState(false)
   const isAdmin = useIsAdmin()
   const [status, setStatus] = useState<DomainStatus>('pending')
   const d = q.data?.find((x) => x.domain === domain)
@@ -260,8 +263,10 @@ export function DomainPage() {
         </Note>
       )}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
-        <div className="min-w-0">
+        <div className="min-w-0 space-y-5">
           {d ? <DnsCard domain={domain} highlight={search.new || manualNotReady} /> : !q.data ? <Skeleton className="h-64" /> : null}
+          {d && apps.data && <PurposeAdvice d={d} apps={apps.data} />}
+          {d && <DomainRatesPanel domain={domain} />}
         </div>
         <Panel className="self-start">
           <PanelHeader title="About this domain" />
@@ -278,6 +283,20 @@ export function DomainPage() {
                         ? 'You publish the records; OpenOutbox checks them.'
                         : 'Decided at the first check: Cloudflare when the zone is in the account, manual otherwise.'}
                   </p>
+                </dd>
+              </div>
+              <div>
+                <dt className="flex items-center justify-between text-xs text-muted">
+                  Purpose
+                  <AdminOnly>
+                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5" onClick={() => setPurposeOpen(true)}>
+                      <Pencil /> Change
+                    </Button>
+                  </AdminOnly>
+                </dt>
+                <dd>
+                  <span data-purpose={d.purpose || 'unset'}>{purposeLabel(d.purpose)}</span>
+                  <p className="text-[12.5px] text-muted">A hint for the guidance on this page; sending does not change.</p>
                 </dd>
               </div>
               <div>
@@ -326,6 +345,7 @@ export function DomainPage() {
         </Panel>
       </div>
       {d && <MailFromRetryDialog d={d} open={retryOpen} onOpenChange={setRetryOpen} />}
+      {d && <PurposeDialog d={d} open={purposeOpen} onOpenChange={setPurposeOpen} />}
       {d && (
         <MailFromDialog
           d={d}

@@ -1582,3 +1582,50 @@ func TestReputationSnapshotShown(t *testing.T) {
 		t.Fatalf("reputation = %+v", rep.Apps)
 	}
 }
+
+// A domain's purpose is set by an admin (audited) and cleared with ""; its rates are the gate's sample of its mail.
+func TestDomainPurposeAndRates(t *testing.T) {
+	e := newEnv(t)
+	s := e.login("root@example.org")
+	w := e.do(s, "PUT", "/admin/api/domains/acme.example/purpose", map[string]any{"purpose": "marketing"})
+	if w.Code != 200 {
+		t.Fatalf("set purpose: %d %s", w.Code, w.Body)
+	}
+	var got struct {
+		Domain struct{ Purpose string } `json:"domain"`
+	}
+	decodeBody(t, w, &got)
+	if got.Domain.Purpose != "marketing" {
+		t.Fatalf("purpose = %q", got.Domain.Purpose)
+	}
+	for _, body := range []any{map[string]any{"purpose": "newsletters"}, map[string]any{}} {
+		if w := e.do(s, "PUT", "/admin/api/domains/acme.example/purpose", body); w.Code != 400 || errCode(t, w) != "invalid_purpose" {
+			t.Errorf("%v: %d %s", body, w.Code, w.Body)
+		}
+	}
+	if w := e.do(s, "PUT", "/admin/api/domains/none.example/purpose", map[string]any{"purpose": "mixed"}); w.Code != 404 {
+		t.Errorf("unknown domain: %d", w.Code)
+	}
+	if w := e.do(s, "PUT", "/admin/api/domains/acme.example/purpose", map[string]any{"purpose": ""}); w.Code != 200 {
+		t.Fatalf("clear purpose: %d %s", w.Code, w.Body)
+	}
+	if n := strings.Count(strings.Join(e.auditActions(), " "), "domain.purpose"); n != 2 {
+		t.Fatalf("domain.purpose audit rows = %d", n)
+	}
+	var rates struct {
+		WindowHours int     `json:"window_hours"`
+		Sent        int     `json:"sent"`
+		BounceRate  float64 `json:"bounce_rate"`
+		Thresholds  struct {
+			BounceStop float64 `json:"bounce_stop"`
+		} `json:"thresholds"`
+	}
+	w = e.do(e.login("view@example.org"), "GET", "/admin/api/domains/acme.example/rates", nil)
+	if w.Code != 200 {
+		t.Fatalf("rates: %d %s", w.Code, w.Body)
+	}
+	decodeBody(t, w, &rates)
+	if rates.WindowHours != 24 || rates.Sent != 0 || rates.Thresholds.BounceStop == 0 {
+		t.Fatalf("rates = %+v", rates)
+	}
+}

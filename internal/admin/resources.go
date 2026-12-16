@@ -445,6 +445,8 @@ type domainView struct {
 	// MailFromConflict lists records at the MAIL FROM name OpenOutbox does not own (another MX or SPF record), as the
 	// last check found them; "" when there are none.
 	MailFromConflict string `json:"mail_from_conflict"`
+	// Purpose: what the domain sends, as an admin said it (transactional, marketing, mixed; "" when not said).
+	Purpose string `json:"purpose"`
 }
 
 func viewDomain(d store.Domain) domainView {
@@ -455,7 +457,7 @@ func viewDomain(d store.Domain) domainView {
 	return domainView{Domain: d.Domain, Status: d.Status, Detail: d.Detail, DNSMode: d.DNSMode, CheckedAt: d.CheckedAt,
 		ReadySince: d.ReadySince, Identity: len(d.DKIMTokens) > 0, MailFrom: mf, MailFromLabel: d.MailFromLabel,
 		IdentityExisting: d.IdentityOrigin == store.IdentityExisting, MailFromStatus: d.MailFromStatus,
-		MailFromConflict: d.MailFromConflict}
+		MailFromConflict: d.MailFromConflict, Purpose: d.Purpose}
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) error {
@@ -726,6 +728,64 @@ func (s *Server) retryMailFrom(w http.ResponseWriter, r *http.Request) error {
 			slog.String("domain", name), obs.Err(cerr))
 	}
 	return ok(w, map[string]any{"domain": viewDomain(after)})
+}
+
+// setDomainPurpose records what the domain sends: {"purpose": "transactional" | "marketing" | "mixed" | ""}. It is a
+// hint for the panel's guidance and changes nothing in sending.
+func (s *Server) setDomainPurpose(w http.ResponseWriter, r *http.Request) error {
+	var b struct {
+		Purpose *string `json:"purpose"`
+	}
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	if b.Purpose == nil || (*b.Purpose != "" && !slices.Contains(store.Purposes, *b.Purpose)) {
+		return newErr(http.StatusBadRequest, "invalid_purpose", "purpose must be one of %s, or empty",
+			strings.Join(store.Purposes, ", "))
+	}
+	name := strings.ToLower(r.PathValue("domain"))
+	var out store.Domain
+	err := s.change(r, func(tx *store.Store) (audit, error) {
+		before, err := tx.DomainByName(r.Context(), name)
+		if errors.Is(err, store.ErrNotFound) {
+			return audit{}, errNotFound("domain")
+		}
+		if err != nil {
+			return audit{}, err
+		}
+		if err := tx.SetDomainPurpose(r.Context(), name, *b.Purpose); err != nil {
+			return audit{}, err
+		}
+		if out, err = tx.DomainByName(r.Context(), name); err != nil {
+			return audit{}, err
+		}
+		return audit{action: "domain.purpose", target: name, before: map[string]string{"purpose": before.Purpose},
+			after: map[string]string{"purpose": out.Purpose}}, nil
+	})
+	if err != nil {
+		return err
+	}
+	return ok(w, map[string]any{"domain": viewDomain(out)})
+}
+
+// domainRates is the domain's reputation sample, counted as the gate counts an application's: live mail from the
+// domain sent in the last 24 hours, bounced and complained among it, with the gate's lines for comparison. The gate
+// stops applications, not domains.
+func (s *Server) domainRates(w http.ResponseWriter, r *http.Request) error {
+	name := strings.ToLower(r.PathValue("domain"))
+	if _, err := s.Store.DomainByName(r.Context(), name); errors.Is(err, store.ErrNotFound) {
+		return errNotFound("domain")
+	} else if err != nil {
+		return err
+	}
+	x, err := s.Store.DomainRates(r.Context(), name)
+	if err != nil {
+		return err
+	}
+	t := s.Thresholds
+	return ok(w, map[string]any{"domain": name, "window_hours": int(store.ReputationWindow.Hours()), "sent": x.Sent,
+		"bounced": x.Bounced, "complained": x.Complained, "bounce_rate": x.BounceRate(), "complaint_rate": x.ComplaintRate(),
+		"thresholds": thresholdsView(t)})
 }
 
 // ---- tokens ----
@@ -1019,10 +1079,15 @@ func (s *Server) reputation(w http.ResponseWriter, r *http.Request) error {
 		out = append(out, row{x.App, x.Sent, x.Bounced, x.Complained, x.BounceRate(), x.ComplaintRate(), x.Paused, x.Reason,
 			x.PausedAt, x.AutoResumedAt, x.Snapshot})
 	}
-	t := s.Thresholds
-	return ok(w, map[string]any{"window_hours": int(store.ReputationWindow.Hours()), "apps": out, "thresholds": map[string]any{
+	return ok(w, map[string]any{"window_hours": int(store.ReputationWindow.Hours()), "apps": out,
+		"thresholds": thresholdsView(s.Thresholds)})
+}
+
+// thresholdsView is the reputation gate's lines as the panel reads them.
+func thresholdsView(t store.ReputationPolicy) map[string]any {
+	return map[string]any{
 		"min_sent": t.MinSent, "bounce_stop": t.BounceStop, "complaint_stop": t.ComplaintStop,
 		"bounce_resume": t.BounceClean, "complaint_resume": t.ComplaintClean,
 		"min_paused_minutes": int(t.MinPaused.Minutes()), "auto_resume_every_hours": int(t.AutoResumeEvery.Hours()),
-	}})
+	}
 }

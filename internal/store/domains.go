@@ -55,7 +55,19 @@ type Domain struct {
 	// "v=spf1 ..."), as the last check found them; "" when there are none. OpenOutbox writes no MAIL FROM record
 	// next to them.
 	MailFromConflict string
+	// Purpose is what the domain sends, as an admin said it (Purpose* constants; "" when not said). A hint only.
+	Purpose string
 }
+
+// Domain purposes (domains.purpose).
+const (
+	PurposeTransactional = "transactional"
+	PurposeMarketing     = "marketing"
+	PurposeMixed         = "mixed"
+)
+
+// Purposes are the purposes an admin may give a domain ("" clears it).
+var Purposes = []string{PurposeTransactional, PurposeMarketing, PurposeMixed}
 
 // SES states of a custom MAIL FROM (domains.mail_from_status).
 const (
@@ -147,11 +159,11 @@ func (s *Store) RegisterSender(ctx context.Context, appSlug, address string) (Se
 
 const domainCols = `d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since, coalesce(d.dns_mode, ''),
 	d.mail_from, coalesce(d.identity_origin, ''), d.mail_from_label, d.mail_from_status,
-	d.mail_from_conflict`
+	d.mail_from_conflict, d.purpose`
 
 func domainDest(d *Domain) []any {
 	return []any{&d.Domain, &d.Status, &d.Detail, &d.DKIMTokens, &d.CheckedAt, &d.ReadySince, &d.DNSMode, &d.MailFrom,
-		&d.IdentityOrigin, &d.MailFromLabel, &d.MailFromStatus, &d.MailFromConflict}
+		&d.IdentityOrigin, &d.MailFromLabel, &d.MailFromStatus, &d.MailFromConflict, &d.Purpose}
 }
 
 func scanDomain(row pgx.Row, d *Domain) error {
@@ -166,6 +178,15 @@ func (s *Store) DomainByName(ctx context.Context, domain string) (Domain, error)
 		return d, ErrNotFound
 	}
 	return d, err
+}
+
+// SetDomainPurpose records what the domain sends (one of Purposes, or "" for not said).
+func (s *Store) SetDomainPurpose(ctx context.Context, domain, purpose string) error {
+	tag, err := s.db.Exec(ctx, `UPDATE domains SET purpose = $2 WHERE domain = $1`, strings.ToLower(domain), purpose)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
 }
 
 // ListDomains returns every domain, by name.

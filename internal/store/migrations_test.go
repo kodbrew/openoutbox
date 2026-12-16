@@ -96,6 +96,14 @@ func TestMigrationDefaults(t *testing.T) {
 		len(prios) != 3 || prios[0] != 1 || prios[2] != 3 {
 		t.Fatalf("existing rule priorities %v, %v", prios, err)
 	}
+	// 00024: no domain has a purpose until an admin gives it one.
+	var purposes int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM domains WHERE purpose <> ''`).Scan(&purposes); err != nil || purposes != 0 {
+		t.Fatalf("existing domains with a purpose: %d, %v", purposes, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE domains SET purpose = 'spam' WHERE domain = 'new.example'`); err == nil {
+		t.Error("an unknown purpose was stored")
+	}
 	for _, bad := range []string{`'{}'`, `'{4}'`, `'{0,1}'`} {
 		if _, err := pool.Exec(ctx, `UPDATE sender_rules SET priorities = `+bad+` WHERE rule = '*@old.example'`); err == nil {
 			t.Errorf("rule priorities %s were stored", bad)

@@ -278,3 +278,34 @@ func TestNewFeedbackRestartsTheSuppressionWindow(t *testing.T) {
 		t.Fatalf("retention two days later = %+v, %v (the restarted suppression must stay)", c, err)
 	}
 }
+
+// A domain's rates are the gate's sample (live mail sent in 24 hours) narrowed to the From address's domain: for an
+// application sending from one domain they equal its own rates.
+func TestDomainRates(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	ids := []string{sent(t, f, "d1", "a@example.com"), sent(t, f, "d2", "b@example.com"), sent(t, f, "d3", "c@example.com")}
+	if _, err := f.s.ApplySESEvent(ctx, sesevents.Event{ID: "db", Type: sesevents.Bounce, BounceType: "Permanent", TaggedID: ids[0],
+		Recipients: []string{"a@example.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Outside the sample: a message sent 25 hours ago, and one in test mode.
+	if _, err := f.s.Pool().Exec(ctx, `UPDATE messages SET sent_at = now() - interval '25 hours' WHERE id = $1`, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Pool().Exec(ctx, `UPDATE messages SET mode = 'test' WHERE id = $1`, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	ids = append(ids, sent(t, f, "d4", "d@example.com"))
+	got, err := f.s.DomainRates(ctx, "Acme.Example")
+	if err != nil || got.Sent != 2 || got.Bounced != 1 || got.Complained != 0 || got.BounceRate() != 0.5 {
+		t.Fatalf("DomainRates = %+v, %v", got, err)
+	}
+	rates, err := f.s.ReputationRates(ctx)
+	if err != nil || rates[0].App != "acme" || rates[0].Sent != got.Sent || rates[0].Bounced != got.Bounced {
+		t.Fatalf("the application's rates %+v differ from its only domain's %+v (%v)", rates, got, err)
+	}
+	if other, err := f.s.DomainRates(ctx, "else.example"); err != nil || other.Sent != 0 {
+		t.Fatalf("another domain = %+v, %v", other, err)
+	}
+}

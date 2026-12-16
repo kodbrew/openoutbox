@@ -228,6 +228,8 @@ func (s *Server) routes() []route {
 		{"POST", a + "/domains/{domain}/dns/check", admin, s.checkDomain},
 		{"PUT", a + "/domains/{domain}/mail-from", admin, s.setMailFrom},
 		{"POST", a + "/domains/{domain}/mail-from/retry", admin, s.retryMailFrom},
+		{"PUT", a + "/domains/{domain}/purpose", admin, s.setDomainPurpose},
+		{"GET", a + "/domains/{domain}/rates", viewer, s.domainRates},
 
 		{"GET", a + "/tokens", viewer, s.listTokens},
 		{"POST", a + "/tokens", admin, s.createToken},

@@ -202,6 +202,15 @@ func (r AppRate) ComplaintRate() float64 {
 // ReputationWindow is the period the reputation gate counts live mail over.
 const ReputationWindow = 24 * time.Hour
 
+// The reputation sample, shared by every count of it (the gate, the panel's application rates, a domain's rates): live
+// messages m sent within ReputationWindow, joined on rateSample, counted with rateCounts (sent, bounced, complained).
+const (
+	rateSample = `m.mode = 'live' AND m.sent_at > now() - interval '24 hours'`
+	rateCounts = `count(m.id) FILTER (WHERE m.sent_at IS NOT NULL),
+			count(m.id) FILTER (WHERE m.status = 'bounced'),
+			count(m.id) FILTER (WHERE m.status = 'complained')`
+)
+
 // ReputationSnapshot is what the gate saw when it stopped an application (apps.reputation_snapshot): the counts and
 // rates over ReputationWindow and the thresholds that applied. The stop's time is reputation_paused_at.
 type ReputationSnapshot struct {
@@ -268,16 +277,14 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 	}
 	rows, err := s.db.Query(ctx, `SELECT a.slug, a.reputation_paused, a.reputation_reason, coalesce(a.reputation_paused_at < now() - $1::interval, false),
 			coalesce(a.reputation_auto_resumed_at > now() - $2::interval, false),
-			count(m.id) FILTER (WHERE m.sent_at IS NOT NULL),
-			count(m.id) FILTER (WHERE m.status = 'bounced'),
-			count(m.id) FILTER (WHERE m.status = 'complained'),
+			`+rateCounts+`,
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '1 hour' AND m.sent_at > now() - interval '2 hours'),
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '1 hour' AND m.sent_at > now() - interval '2 hours' AND m.status = 'bounced'),
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '1 hour' AND m.sent_at > now() - interval '2 hours' AND m.status = 'complained'),
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '2 hours' AND m.sent_at > now() - interval '3 hours'),
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '2 hours' AND m.sent_at > now() - interval '3 hours' AND m.status = 'bounced'),
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '2 hours' AND m.sent_at > now() - interval '3 hours' AND m.status = 'complained')
-		FROM apps a LEFT JOIN messages m ON m.for_app_id = a.id AND m.mode = 'live' AND m.sent_at > now() - interval '24 hours'
+		FROM apps a LEFT JOIN messages m ON m.for_app_id = a.id AND `+rateSample+`
 		GROUP BY a.slug, a.reputation_paused, a.reputation_reason, a.reputation_paused_at, a.reputation_auto_resumed_at ORDER BY a.slug`,
 		p.MinPaused.String(), every.String())
 	if err != nil {

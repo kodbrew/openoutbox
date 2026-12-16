@@ -427,11 +427,8 @@ type AppReputation struct {
 // ReputationRates returns every application's last-24-hour rates (live mail, as the leader's check counts them).
 func (s *Store) ReputationRates(ctx context.Context) ([]AppReputation, error) {
 	rows, err := s.db.Query(ctx, `SELECT a.slug, a.reputation_paused, a.reputation_reason, a.reputation_paused_at,
-			a.reputation_auto_resumed_at, a.reputation_snapshot,
-			count(m.id) FILTER (WHERE m.sent_at IS NOT NULL),
-			count(m.id) FILTER (WHERE m.status = 'bounced'),
-			count(m.id) FILTER (WHERE m.status = 'complained')
-		FROM apps a LEFT JOIN messages m ON m.for_app_id = a.id AND m.mode = 'live' AND m.sent_at > now() - interval '24 hours'
+			a.reputation_auto_resumed_at, a.reputation_snapshot, `+rateCounts+`
+		FROM apps a LEFT JOIN messages m ON m.for_app_id = a.id AND `+rateSample+`
 		GROUP BY a.slug, a.reputation_paused, a.reputation_reason, a.reputation_paused_at, a.reputation_auto_resumed_at,
 			a.reputation_snapshot
 		ORDER BY a.slug`)
@@ -443,4 +440,15 @@ func (s *Store) ReputationRates(ctx context.Context) ([]AppReputation, error) {
 		err := r.Scan(&x.App, &x.Paused, &x.Reason, &x.PausedAt, &x.AutoResumedAt, &x.Snapshot, &x.Sent, &x.Bounced, &x.Complained)
 		return x, err
 	})
+}
+
+// DomainRates returns the reputation sample of mail from one sender domain (the From address's domain), counted as the
+// gate counts an application's: live mail sent in the last ReputationWindow. App is empty. The gate judges
+// applications, not domains; these are for the panel.
+func (s *Store) DomainRates(ctx context.Context, domain string) (AppRate, error) {
+	var r AppRate
+	err := s.db.QueryRow(ctx, `SELECT `+rateCounts+` FROM messages m
+		WHERE `+rateSample+` AND lower(split_part(m.from_addr, '@', 2)) = $1`, strings.ToLower(domain)).
+		Scan(&r.Sent, &r.Bounced, &r.Complained)
+	return r, err
 }

@@ -83,6 +83,22 @@ export interface Domain {
   mail_from_status: MailFromStatus
   /** Records at the MAIL FROM name OpenOutbox does not own (another MX or SPF record); '' when none. */
   mail_from_conflict: string
+  /** What the domain sends, as an admin said it; a hint for guidance only. */
+  purpose?: DomainPurpose
+}
+
+export type DomainPurpose = '' | 'transactional' | 'marketing' | 'mixed'
+
+/** A domain's reputation sample: live mail from it sent in the gate's window, with the gate's lines to compare. */
+export interface DomainRates {
+  domain: string
+  window_hours: number
+  sent: number
+  bounced: number
+  complained: number
+  bounce_rate: number
+  complaint_rate: number
+  thresholds: Thresholds
 }
 
 export type MailFromStatus = '' | 'pending' | 'success' | 'failed' | 'temporary_failure'
