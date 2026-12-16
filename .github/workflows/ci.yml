@@ -59,10 +59,22 @@ jobs:
           echo "OPENOUTBOX_TEST_DATABASE_URL=postgres://openoutbox:openoutbox-ci-test@localhost:5432/openoutbox_test?sslmode=disable" >> "$GITHUB_ENV"
       - name: Tools
         run: make tools
-      - name: Generated code is current
+      # `make gen` writes the server's code (gen/) and the Go SDK's own client (sdk/openoutbox/internal/gen) from the same
+      # proto. Either one differing from what is committed fails the job, so the two cannot drift apart. The status
+      # check also catches a generated file that was never added.
+      - name: Generated code is current (server and Go SDK)
         run: |
           make gen
-          git diff --exit-code -- gen || { echo "::error::run make gen and commit the result"; exit 1; }
+          if [ -n "$(git status --porcelain -- gen sdk/openoutbox/internal/gen)" ]; then
+            git --no-pager diff --stat -- gen sdk/openoutbox/internal/gen
+            echo "::error::run make gen and commit the result"
+            exit 1
+          fi
+      - name: Go SDK module is tidy
+        working-directory: sdk/openoutbox
+        run: |
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum || { echo "::error::run go mod tidy in sdk/openoutbox and commit the result"; exit 1; }
       - name: Lint
         run: make lint
       - name: Test
@@ -114,6 +126,9 @@ jobs:
       - run: npm run build
       - name: Declarations compile on TypeScript 5 and 6
         run: ../../scripts/check-sdk-types.sh 5.9.3 6.0.3
+      - name: Stub package for the old npm name packs
+        working-directory: sdk/npm-stub
+        run: npm pack --dry-run
 
   web:
     name: Admin UI (typecheck, test, build)

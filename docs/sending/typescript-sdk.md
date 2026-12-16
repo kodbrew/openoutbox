@@ -1,15 +1,18 @@
 ---
-description: Send mail from Node.js with the openoutbox package.
+description: Send mail from Node.js with the @openoutbox/node package.
 ---
 
 # TypeScript SDK
 
-The TypeScript SDK is published as the npm package `openoutbox` (source: `sdk/ts`). It needs Node.js 20 or newer, has no
-runtime dependencies, and is licensed under Apache 2.0.
+The TypeScript SDK is published as the npm package [`@openoutbox/node`](https://www.npmjs.com/package/@openoutbox/node)
+(source: `sdk/ts`). It needs Node.js 20 or newer, has no runtime dependencies, and is licensed under Apache 2.0.
 
 ```sh
-npm install openoutbox
+npm install @openoutbox/node
 ```
+
+The unscoped package `openoutbox` is only a stub that points here and is deprecated. If you installed it, replace it:
+`npm uninstall openoutbox && npm install @openoutbox/node`, and change the imports.
 
 It speaks the Connect protocol's JSON form over `fetch`, retries network errors and `unavailable` /
 `deadline_exceeded` answers with the same idempotency key, and throws one error type. It never logs.
@@ -17,7 +20,7 @@ It speaks the Connect protocol's JSON form over `fetch`, retries network errors 
 ## Send
 
 ```ts
-import { Mail } from 'openoutbox'
+import { Mail } from '@openoutbox/node'
 
 const mail = new Mail({
   apiKey: process.env.OPENOUTBOX_API_KEY!, // oobs_live_... or oobs_test_...
@@ -78,7 +81,7 @@ Every failure throws `MailError` with `code` (the Connect code), `reason` (see t
 retries; nothing was queued twice).
 
 ```ts
-import { MailError } from 'openoutbox'
+import { MailError } from '@openoutbox/node'
 
 try {
   await mail.send(message)
