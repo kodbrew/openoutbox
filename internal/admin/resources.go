@@ -650,7 +650,7 @@ func (s *Server) reputation(w http.ResponseWriter, r *http.Request) error {
 	t := s.Thresholds
 	return ok(w, map[string]any{"window_hours": 24, "apps": out, "thresholds": map[string]any{
 		"min_sent": t.MinSent, "bounce_stop": t.BounceStop, "complaint_stop": t.ComplaintStop,
-		"bounce_warn": t.BounceClean, "complaint_warn": t.ComplaintClean,
+		"bounce_resume": t.BounceClean, "complaint_resume": t.ComplaintClean,
 		"min_paused_minutes": int(t.MinPaused.Minutes()), "auto_resume_every_hours": int(t.AutoResumeEvery.Hours()),
 	}})
 }

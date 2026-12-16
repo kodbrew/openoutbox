@@ -120,8 +120,9 @@ export interface Thresholds {
   min_sent: number
   bounce_stop: number
   complaint_stop: number
-  bounce_warn: number
-  complaint_warn: number
+  /** An hour below these is clean; a stop lifts by itself after two clean hours. Not a warning. */
+  bounce_resume: number
+  complaint_resume: number
   min_paused_minutes: number
   auto_resume_every_hours: number
 }
@@ -199,6 +200,8 @@ export interface Message {
   content_purged: boolean
   addresses_reduced: boolean
   bypass_suppression: boolean
+  /** The subject's first 40 characters: admins only, in the message list (each list is audited). */
+  subject_preview?: string
   events?: MessageEvent[]
 }
 

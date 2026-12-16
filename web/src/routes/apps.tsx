@@ -13,6 +13,7 @@ import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { Confirm } from '@/components/confirm'
 import { DomainStatusBadge } from '@/components/status'
 import { RateMeter } from '@/components/meter'
+import { resumeRule, stopReason } from '@/lib/reputation'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
@@ -396,8 +397,8 @@ export function AppPage() {
             </AdminOnly>
           }
         >
-          {a.reputation_reason || 'Its bounce or complaint rate passed the stop threshold.'} · since {dateTime(a.reputation_paused_at)}.
-          {t && <> It resumes by itself after {t.auto_resume_every_hours} hours if the rates allow it.</>}
+          Stopped {dateTime(a.reputation_paused_at)} because {stopReason(a.reputation_reason, t)}.{' '}
+          {resumeRule(a.reputation_reason, t)}
         </Note>
       )}
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -437,7 +438,7 @@ export function AppPage() {
         <Panel>
           <PanelHeader
             title="Reputation, last 24 hours"
-            description={t ? `Judged from ${number(t.min_sent)} sent messages. Warn and stop marks on each bar.` : undefined}
+            description={t ? `Judged from ${number(t.min_sent)} sent messages. Each bar marks the stop line and, lighter, the resume line.` : undefined}
             actions={
               a &&
               !a.reputation_paused && (
@@ -454,13 +455,13 @@ export function AppPage() {
               <Setting label="Sent">{number(r.sent)}</Setting>
               <Setting label={`Bounce rate · stop ${percent(t.bounce_stop)}`}>
                 <span className="tabular">{percent(r.bounce_rate)}</span>
-                <RateMeter rate={r.bounce_rate} warn={t.bounce_warn} stop={t.bounce_stop} judged={r.sent >= t.min_sent} label="Bounce rate" />
+                <RateMeter rate={r.bounce_rate} resume={t.bounce_resume} stop={t.bounce_stop} judged={r.sent >= t.min_sent} label="Bounce rate" />
               </Setting>
               <Setting label={`Complaint rate · stop ${percent(t.complaint_stop)}`}>
                 <span className="tabular">{percent(r.complaint_rate)}</span>
                 <RateMeter
                   rate={r.complaint_rate}
-                  warn={t.complaint_warn}
+                  resume={t.complaint_resume}
                   stop={t.complaint_stop}
                   judged={r.sent >= t.min_sent}
                   label="Complaint rate"

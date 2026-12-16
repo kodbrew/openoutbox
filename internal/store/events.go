@@ -204,7 +204,7 @@ type ReputationPolicy struct {
 	MinSent        int     // smallest 24-hour sample for a stop
 	BounceStop     float64 // 24-hour rate that stops an application
 	ComplaintStop  float64
-	BounceClean    float64 // an hour is clean below these (the warning thresholds)
+	BounceClean    float64 // an hour is clean below these (the resume lines; a stop lifts after two clean hours)
 	ComplaintClean float64
 	MinPaused      time.Duration // a stop lasts at least this long (two clean hourly windows)
 	// AutoResumeEvery: at most one automatic resume per application in this period (default 7 days). A stop within it

@@ -25,14 +25,14 @@ type SQS interface {
 	DeleteMessage(ctx context.Context, in *sqs.DeleteMessageInput, opts ...func(*sqs.Options)) (*sqs.DeleteMessageOutput, error)
 }
 
-// Thresholds. SES reviews an account at 5 % bounces or 0.1 % complaints; the service warns earlier, stops
-// the offending application (everything but CRITICAL) before the account is at risk, and opens it again by itself once
-// two hourly windows are clean.
+// Thresholds. SES reviews an account at 5 % bounces or 0.1 % complaints; the service stops the offending application
+// (everything but CRITICAL) before the account is at risk, and opens it again by itself once two hourly windows are
+// under the resume lines. There is no separate warning.
 type Thresholds struct {
 	MinSent        int           // smallest 24-hour sample for a stop (default 100)
 	BounceStop     float64       // default 0.04
 	ComplaintStop  float64       // default 0.0008
-	BounceClean    float64       // default 0.02 (the warning threshold)
+	BounceClean    float64       // default 0.02 (the resume line: an hour below it is clean)
 	ComplaintClean float64       // default 0.0005
 	MinPaused      time.Duration // default 2h: two clean hourly windows
 	// AutoResumeEvery: one automatic resume per application in this period (default 7 days); then an operator.

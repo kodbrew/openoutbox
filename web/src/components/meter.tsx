@@ -2,25 +2,27 @@ import { cn } from '@/lib/utils'
 import { percent } from '@/lib/format'
 
 /**
- * A rate against its thresholds: the bar fills to the rate, with ticks at the warn and stop values. The scale ends a
- * little past the stop value so both ticks are visible; a rate past the end fills the bar.
+ * A rate against the reputation gate: the bar fills to the rate, with a tick at the stop line (more than this over 24
+ * hours stops the application) and a lighter tick at the resume line (a stopped application needs hours below it to
+ * resume). The resume line is not a warning: below the stop line the bar stays green. The scale ends a little past the
+ * stop line so both ticks are visible; a rate past the end fills the bar.
  */
 export function RateMeter({
   rate,
-  warn,
+  resume,
   stop,
   judged,
   label,
 }: {
   rate: number
-  warn: number
+  resume: number
   stop: number
   judged: boolean
   label: string
 }) {
   const max = stop * 1.25
   const pos = (v: number) => `${Math.min(100, (v / max) * 100)}%`
-  const tone = !judged ? 'bg-rule-strong' : rate >= stop ? 'bg-rose' : rate >= warn ? 'bg-amber' : 'bg-ok'
+  const tone = !judged ? 'bg-rule-strong' : rate > stop ? 'bg-rose' : 'bg-ok'
   return (
     <div className="min-w-36">
       <div
@@ -30,11 +32,11 @@ export function RateMeter({
         aria-valuemin={0}
         aria-valuemax={max}
         aria-valuenow={rate}
-        aria-valuetext={`${percent(rate)}; warn at ${percent(warn)}, stop at ${percent(stop)}`}
+        aria-valuetext={`${percent(rate)}; stops over ${percent(stop)}, resume line ${percent(resume)}`}
       >
         <div className={cn('absolute inset-y-0 left-0 rounded-full', tone)} style={{ width: pos(rate) }} />
-        <div className="absolute -top-0.5 -bottom-0.5 w-px bg-amber" style={{ left: pos(warn) }} title={`warn ${percent(warn)}`} />
-        <div className="absolute -top-0.5 -bottom-0.5 w-px bg-rose" style={{ left: pos(stop) }} title={`stop ${percent(stop)}`} />
+        <div className="absolute -top-0.5 -bottom-0.5 w-px bg-muted/60" style={{ left: pos(resume) }} title={`resume line ${percent(resume)}`} />
+        <div className="absolute -top-0.5 -bottom-0.5 w-px bg-rose" style={{ left: pos(stop) }} title={`stop line ${percent(stop)}`} />
       </div>
     </div>
   )

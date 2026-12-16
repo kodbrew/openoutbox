@@ -11,6 +11,7 @@ import { localToRFC3339 } from '@/lib/time'
 import { PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { RateMeter } from '@/components/meter'
+import { gateRule, stopReason } from '@/lib/reputation'
 import { Confirm } from '@/components/confirm'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/field'
@@ -58,7 +59,7 @@ function Rates() {
           title="Applications, last 24 hours"
           description={
             t
-              ? `Live mail only. The gate judges an application from ${number(t.min_sent)} sent messages: it warns at ${percent(t.bounce_warn)} bounces or ${percent(t.complaint_warn)} complaints and stops sending at ${percent(t.bounce_stop)} or ${percent(t.complaint_stop)}.`
+              ? gateRule(t)
               : undefined
           }
         />
@@ -103,7 +104,7 @@ function Rates() {
                     <Td>
                       <div className="flex items-center gap-3">
                         <span className="w-14 text-right tabular">{percent(r.bounce_rate)}</span>
-                        <RateMeter rate={r.bounce_rate} warn={t!.bounce_warn} stop={t!.bounce_stop} judged={judged} label={`Bounce rate of ${r.app}`} />
+                        <RateMeter rate={r.bounce_rate} resume={t!.bounce_resume} stop={t!.bounce_stop} judged={judged} label={`Bounce rate of ${r.app}`} />
                       </div>
                       <span className="text-[12px] text-muted">{number(r.bounced)} bounced</span>
                     </Td>
@@ -112,7 +113,7 @@ function Rates() {
                         <span className="w-14 text-right tabular">{percent(r.complaint_rate)}</span>
                         <RateMeter
                           rate={r.complaint_rate}
-                          warn={t!.complaint_warn}
+                          resume={t!.complaint_resume}
                           stop={t!.complaint_stop}
                           judged={judged}
                           label={`Complaint rate of ${r.app}`}
@@ -127,12 +128,17 @@ function Rates() {
                         </Badge>
                       ) : !judged ? (
                         <Badge>too few to judge</Badge>
-                      ) : r.bounce_rate >= t!.bounce_warn || r.complaint_rate >= t!.complaint_warn ? (
-                        <Badge tone="amber">warning</Badge>
+                      ) : r.bounce_rate > t!.bounce_stop || r.complaint_rate > t!.complaint_stop ? (
+                        <Badge tone="rose">over the stop line</Badge>
                       ) : (
                         <Badge tone="ok">healthy</Badge>
                       )}
-                      {r.paused && r.reason && <div className="mt-0.5 text-[12px] text-muted">{r.reason}</div>}
+                      {r.paused && r.reason && (
+                        <div className="mt-0.5 text-[12px] text-muted" data-stop-reason>
+                          Stopped{r.paused_at ? ` ${relative(r.paused_at)}` : ''} because {stopReason(r.reason, t)}. The rates beside it are
+                          the last 24 hours now.
+                        </div>
+                      )}
                     </Td>
                   </Tr>
                 )
