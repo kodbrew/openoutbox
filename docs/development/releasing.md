@@ -43,6 +43,8 @@ Do not move or delete a tag after the Go proxy has seen it: the proxy keeps the 
 
 Working on the server and the SDK together needs no `go.work` and no `replace` directive, because the two modules share only the proto file. If you ever want a workspace for your editor, create one locally (`go work init . ./sdk/openoutbox`); it is not committed.
 
+The server module must never import `sdk/openoutbox`, not even in a test. Both generated packages register the same proto file name, so a binary that links both panics at start with a duplicate registration.
+
 ## npm package
 
 `@openoutbox/node` (`sdk/ts`) is published by `.github/workflows/release-npm.yml` when a tag `sdk-ts-vX.Y.Z` is pushed:

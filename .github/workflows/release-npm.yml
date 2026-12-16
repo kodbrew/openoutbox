@@ -96,6 +96,14 @@ jobs:
         with:
           name: npm-tarballs
           path: tarballs
+      - name: Check npm supports trusted publishing
+        run: |
+          # Trusted publishing (OIDC) needs npm 11.5.1 or newer; an older npm fails later with a confusing auth error.
+          v=$(npm --version)
+          if [ "$(printf '%s\n11.5.1\n' "$v" | sort -V | head -1)" != "11.5.1" ]; then
+            echo "npm $v is older than 11.5.1, which trusted publishing needs"; exit 1
+          fi
+          echo "npm $v"
       - name: Publish the tarball
         run: |
           ls -l tarballs
