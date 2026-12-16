@@ -16,6 +16,24 @@ openoutbox migrate
 - It uses a **direct** database connection, not a pooler.
 - `serve` does **not** migrate by itself. Run `migrate` as a separate step.
 
+## Released images
+
+Each release is published to GitHub Container Registry for `linux/amd64` and `linux/arm64`, with an SBOM and a
+provenance attestation, and signed with cosign. There is no `latest` tag: pin a version.
+
+```sh
+docker pull ghcr.io/kodbrew/openoutbox:0.1.0
+```
+
+Check that an image was built by this repository's release workflow before you run it. This needs cosign v3 or later;
+v2 cannot read the signature format and reports "no signatures found".
+
+```sh
+cosign verify ghcr.io/kodbrew/openoutbox:0.1.0 \
+  --certificate-identity-regexp '^https://github.com/kodbrew/openoutbox/.github/workflows/release-image.yml@refs/tags/v' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
 ## Upgrading
 
 1. Take a backup of the database.
