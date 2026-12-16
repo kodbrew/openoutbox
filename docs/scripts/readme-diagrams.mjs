@@ -45,17 +45,26 @@ rect, .shape { stroke-width: 1.5; }
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
 
+// Removes every match of re, again and again, until nothing matches (one pass can leave a new match behind).
+const stripAll = (s, re) => {
+  for (let prev; prev !== s; ) {
+    prev = s
+    s = s.replace(re, '')
+  }
+  return s
+}
+
 mkdirSync(out, { recursive: true })
 for (const [name, page, index, title] of diagrams) {
   const html = readFileSync(join(dist, page), 'utf8')
   const figures = [...html.matchAll(/<figure class="oo-dg"[\s\S]*?<\/figure>/g)].map((m) => m[0])
   const fig = figures[index]
   if (!fig) throw new Error(`${page}: no diagram ${index}`)
-  const desc = fig.match(/<div class="oo-dg-sr">([\s\S]*?)<\/div>/)[1]
-    .replace(/<\/li>/g, ' ').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+  const desc = stripAll(fig.match(/<div class="oo-dg-sr">([\s\S]*?)<\/div>/)[1].replace(/<\/li>/g, ' '), /<[^>]*>/g)
+    .replace(/[<>]/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ').trim()
   const wide = fig.match(/<div class="oo-dg-wide"[^>]*>([\s\S]*?)<\/div>/)[1]
-  let svg = wide.match(/<svg[\s\S]*<\/svg>/)[0].replace(/<!--[\s\S]*?-->/g, '')
+  let svg = stripAll(wide.match(/<svg[\s\S]*<\/svg>/)[0], /<!--[\s\S]*?-->/g)
   const [, , , w, h] = svg.match(/viewBox="([\d.-]+) ([\d.-]+) ([\d.]+) ([\d.]+)"/).map(Number)
   svg = svg.replace(/<svg[^>]*>/, (open) => {
     const viewBox = open.match(/viewBox="[^"]+"/)[0]

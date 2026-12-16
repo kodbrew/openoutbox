@@ -89,7 +89,7 @@ test('size budget: warnings only for a PDF or zip over budget', async () => {
   assert.deepEqual(sizeWarnings(tmp, { pdfMB: 1, zipMB: 4 }), []);
   const w = sizeWarnings(tmp, { pdfMB: 1, zipMB: 2 });
   assert.equal(w.length, 1);
-  assert.match(w[0], new RegExp(`${KIT.zip.replace(/[.]/g, '\\.')} is 3\\.0 MB`));
+  assert.match(w[0], new RegExp(`${KIT.zip.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} is 3\\.0 MB`));
 });
 
 test('build includes icons, social images and the e-mail signature', () => {
