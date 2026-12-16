@@ -70,11 +70,12 @@ jobs:
             echo "::error::run make gen and commit the result"
             exit 1
           fi
-      - name: Go SDK module is tidy
-        working-directory: sdk/openoutbox
+      - name: Go modules are tidy (server and Go SDK)
         run: |
-          go mod tidy
-          git diff --exit-code -- go.mod go.sum || { echo "::error::run go mod tidy in sdk/openoutbox and commit the result"; exit 1; }
+          for m in . sdk/openoutbox; do
+            (cd "$m" && go mod tidy)
+            git diff --exit-code -- "$m/go.mod" "$m/go.sum" || { echo "::error::run go mod tidy in $m and commit the result"; exit 1; }
+          done
       - name: Lint
         run: make lint
       - name: Test
