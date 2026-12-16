@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/kodbrew/openoutbox/internal/policy"
@@ -29,13 +30,39 @@ var (
 
 type Store struct {
 	pool   *pgxpool.Pool
+	db     dbtx // the pool, or the transaction of a store returned to an InTx callback
 	pepper []byte
 }
 
+// dbtx is what both *pgxpool.Pool and pgx.Tx offer. Inside a transaction, Begin opens a savepoint, so a store
+// function that runs its own transaction works unchanged inside InTx.
+type dbtx interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
 // New returns a store. pepper keys the token and address hashes (32 bytes or more, a Docker secret).
-func New(pool *pgxpool.Pool, pepper []byte) *Store { return &Store{pool: pool, pepper: pepper} }
+func New(pool *pgxpool.Pool, pepper []byte) *Store {
+	return &Store{pool: pool, db: pool, pepper: pepper}
+}
 
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
+// InTx runs fn with a store bound to one transaction: every store function fn calls on it, and the admin audit row
+// written with it, commit or roll back together. fn's error rolls back.
+func (s *Store) InTx(ctx context.Context, fn func(tx *Store) error) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a no-op after Commit
+	if err := fn(&Store{pool: s.pool, db: tx, pepper: s.pepper}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
 
 // ---- applications, rules, tokens (panel and bootstrap) ----
 
@@ -49,6 +76,14 @@ type App struct {
 	HourlyLimit     int
 	DailyLimit      int
 	ActsFor         []string
+	// DefaultFrom and DefaultFromName are used by a request without a From address, or without a display name
+	// ("" = no default). DefaultFrom must still pass the sender rules when a message uses it.
+	DefaultFrom     string
+	DefaultFromName string
+	// ReplyToMode is a policy.ReplyTo* mode (CreateApp: policy.ReplyToSenderDomains when empty); ReplyToDomains is
+	// the list of the policy.ReplyToDomains mode.
+	ReplyToMode    string
+	ReplyToDomains []string
 	// ReputationPaused is set by the reputation gate (read only; AppBySlug fills it).
 	ReputationPaused bool
 }
@@ -72,17 +107,26 @@ func (s *Store) CreateApp(ctx context.Context, a App) (App, error) {
 	if a.ActsFor == nil {
 		a.ActsFor = []string{}
 	}
-	err := s.pool.QueryRow(ctx, `INSERT INTO apps (slug, name, max_priority, default_priority, weight, hourly_limit, daily_limit, acts_for)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-		a.Slug, a.Name, a.MaxPriority, a.DefaultPriority, a.Weight, a.HourlyLimit, a.DailyLimit, a.ActsFor).Scan(&a.ID)
+	if a.ReplyToMode == "" {
+		a.ReplyToMode = policy.ReplyToSenderDomains
+	}
+	if a.ReplyToDomains == nil {
+		a.ReplyToDomains = []string{}
+	}
+	err := s.db.QueryRow(ctx, `INSERT INTO apps (slug, name, max_priority, default_priority, weight, hourly_limit, daily_limit, acts_for,
+			default_from, default_from_name, reply_to_mode, reply_to_domains)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+		a.Slug, a.Name, a.MaxPriority, a.DefaultPriority, a.Weight, a.HourlyLimit, a.DailyLimit, a.ActsFor,
+		a.DefaultFrom, a.DefaultFromName, a.ReplyToMode, a.ReplyToDomains).Scan(&a.ID)
 	return a, err
 }
 
 func (s *Store) AppBySlug(ctx context.Context, slug string) (App, error) {
 	var a App
-	err := s.pool.QueryRow(ctx, `SELECT id, slug, name, max_priority, default_priority, weight, hourly_limit, daily_limit, acts_for,
-		reputation_paused FROM apps WHERE slug = $1`, slug).Scan(&a.ID, &a.Slug, &a.Name, &a.MaxPriority, &a.DefaultPriority, &a.Weight,
-		&a.HourlyLimit, &a.DailyLimit, &a.ActsFor, &a.ReputationPaused)
+	err := s.db.QueryRow(ctx, `SELECT id, slug, name, max_priority, default_priority, weight, hourly_limit, daily_limit, acts_for,
+		default_from, default_from_name, reply_to_mode, reply_to_domains, reputation_paused FROM apps WHERE slug = $1`, slug).
+		Scan(&a.ID, &a.Slug, &a.Name, &a.MaxPriority, &a.DefaultPriority, &a.Weight, &a.HourlyLimit, &a.DailyLimit, &a.ActsFor,
+			&a.DefaultFrom, &a.DefaultFromName, &a.ReplyToMode, &a.ReplyToDomains, &a.ReputationPaused)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
 	}
@@ -91,7 +135,7 @@ func (s *Store) AppBySlug(ctx context.Context, slug string) (App, error) {
 
 // Weights returns every application's scheduling weight by slug.
 func (s *Store) Weights(ctx context.Context) (map[string]int, error) {
-	rows, err := s.pool.Query(ctx, `SELECT slug, weight FROM apps`)
+	rows, err := s.db.Query(ctx, `SELECT slug, weight FROM apps`)
 	if err != nil {
 		return nil, err
 	}
@@ -112,24 +156,43 @@ func (s *Store) AddSenderRule(ctx context.Context, appID uuid.UUID, rule string)
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, `INSERT INTO sender_rules (app_id, rule) VALUES ($1, $2) ON CONFLICT DO NOTHING`, appID, r.String())
+	_, err = s.db.Exec(ctx, `INSERT INTO sender_rules (app_id, rule) VALUES ($1, $2) ON CONFLICT DO NOTHING`, appID, r.String())
 	return err
 }
 
+// SetRulePriorities sets the priorities one of the application's sender rules allows (policy.NormalizePriorities).
+func (s *Store) SetRulePriorities(ctx context.Context, appID uuid.UUID, rule string, priorities []int) error {
+	ps, err := policy.NormalizePriorities(priorities)
+	if err != nil {
+		return err
+	}
+	tag, err := s.db.Exec(ctx, `UPDATE sender_rules SET priorities = $3 WHERE app_id = $1 AND rule = $2`, appID,
+		strings.ToLower(strings.TrimSpace(rule)), ps)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
+// ReserveSender reserves address for appID, taking it from another application that holds it: the admin CLI's
+// reserve command, which moves a reservation on purpose. The admin API uses ClaimSender, which refuses that.
 func (s *Store) ReserveSender(ctx context.Context, appID uuid.UUID, address string) error {
 	a, err := policy.NormalizeAddress(address)
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, `INSERT INTO reserved_senders (address, app_id) VALUES ($1, $2)
+	_, err = s.db.Exec(ctx, `INSERT INTO reserved_senders (address, app_id) VALUES ($1, $2)
 		ON CONFLICT (address) DO UPDATE SET app_id = EXCLUDED.app_id`, a, appID)
 	return err
 }
 
 // SetDomainStatus records a domain's verification state (package domains automates this; admin domain-set sets it by hand).
+// A domain set ready by hand becomes check-only: the leader never creates or changes its SES identity or writes a
+// record for it.
 func (s *Store) SetDomainStatus(ctx context.Context, domain, status, detail string) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO domains (domain, status, detail, checked_at) VALUES ($1,$2,$3,now())
-		ON CONFLICT (domain) DO UPDATE SET status = EXCLUDED.status, detail = EXCLUDED.detail, checked_at = now()`,
+	_, err := s.db.Exec(ctx, `INSERT INTO domains (domain, status, detail, checked_at, check_only) VALUES ($1,$2,$3,now(),$2 = 'ready')
+		ON CONFLICT (domain) DO UPDATE SET status = EXCLUDED.status, detail = EXCLUDED.detail, checked_at = now(),
+		check_only = domains.check_only OR EXCLUDED.check_only`,
 		strings.ToLower(domain), status, detail)
 	return err
 }
@@ -143,7 +206,7 @@ func (s *Store) CreateToken(ctx context.Context, appID uuid.UUID, mode token.Mod
 	if len(scopes) == 0 {
 		scopes = []string{"send", "read"}
 	}
-	_, err = s.pool.Exec(ctx, `INSERT INTO tokens (id, app_id, mode, secret_hash, scopes, label, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+	_, err = s.db.Exec(ctx, `INSERT INTO tokens (id, app_id, mode, secret_hash, scopes, label, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 		id, appID, string(mode), token.Hash(s.pepper, secret), scopes, label, expires)
 	if err != nil {
 		return "", "", err
@@ -152,7 +215,7 @@ func (s *Store) CreateToken(ctx context.Context, appID uuid.UUID, mode token.Mod
 }
 
 func (s *Store) RevokeToken(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, id)
+	tag, err := s.db.Exec(ctx, `UPDATE tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL`, id)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}
@@ -191,7 +254,7 @@ func (s *Store) Authenticate(ctx context.Context, secret, wantID string) (Princi
 	var p Principal
 	var m string
 	var expires, revoked *time.Time
-	err = s.pool.QueryRow(ctx, `SELECT t.id, t.mode, t.scopes, t.expires_at, t.revoked_at,
+	err = s.db.QueryRow(ctx, `SELECT t.id, t.mode, t.scopes, t.expires_at, t.revoked_at,
 			a.id, a.slug, a.max_priority, a.default_priority, a.acts_for
 		FROM tokens t JOIN apps a ON a.id = t.app_id WHERE t.secret_hash = $1`, token.Hash(s.pepper, secret)).
 		Scan(&p.TokenID, &m, &p.Scopes, &expires, &revoked, &p.AppID, &p.AppSlug, &p.MaxPriority, &p.DefaultPriority, &p.ActsFor)
@@ -210,32 +273,40 @@ func (s *Store) Authenticate(ctx context.Context, secret, wantID string) (Princi
 		return Principal{}, ErrUnauthenticated
 	}
 	// last_used_at at most once a minute per token.
-	_, _ = s.pool.Exec(ctx, `UPDATE tokens SET last_used_at = now() WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`, p.TokenID)
+	_, _ = s.db.Exec(ctx, `UPDATE tokens SET last_used_at = now() WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`, p.TokenID)
 	return p, nil
 }
 
-// SenderPolicy returns the sending policy of an application (by slug).
+// SenderPolicy returns the sending policy of an application (by slug): its rules, the reserved addresses, the ready
+// domains, its default sender and its Reply-To policy. An unknown application gets no rules and no Reply-To.
 func (s *Store) SenderPolicy(ctx context.Context, appSlug string) (policy.Sender, error) {
-	pol := policy.Sender{App: appSlug, Reserved: map[string]string{}}
-	rows, err := s.pool.Query(ctx, `SELECT r.rule FROM sender_rules r JOIN apps a ON a.id = r.app_id WHERE a.slug = $1`, appSlug)
+	pol := policy.Sender{App: appSlug, Reserved: map[string]string{}, ReplyToMode: policy.ReplyToNone}
+	err := s.db.QueryRow(ctx, `SELECT default_from, default_from_name, reply_to_mode, reply_to_domains FROM apps WHERE slug = $1`,
+		appSlug).Scan(&pol.DefaultFrom, &pol.DefaultFromName, &pol.ReplyToMode, &pol.ReplyToDomains)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return pol, err
+	}
+	rows, err := s.db.Query(ctx, `SELECT r.rule, r.priorities FROM sender_rules r JOIN apps a ON a.id = r.app_id WHERE a.slug = $1`, appSlug)
 	if err != nil {
 		return pol, err
 	}
 	for rows.Next() {
 		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		var prios []int
+		if err := rows.Scan(&raw, &prios); err != nil {
 			return pol, err
 		}
 		r, err := policy.ParseRule(raw)
 		if err != nil {
 			return pol, fmt.Errorf("store: bad stored rule %q: %w", raw, err)
 		}
+		r.Priorities = prios
 		pol.Rules = append(pol.Rules, r)
 	}
 	if err := rows.Err(); err != nil {
 		return pol, err
 	}
-	rows, err = s.pool.Query(ctx, `SELECT r.address, a.slug FROM reserved_senders r JOIN apps a ON a.id = r.app_id`)
+	rows, err = s.db.Query(ctx, `SELECT r.address, a.slug FROM reserved_senders r JOIN apps a ON a.id = r.app_id`)
 	if err != nil {
 		return pol, err
 	}
@@ -250,7 +321,7 @@ func (s *Store) SenderPolicy(ctx context.Context, appSlug string) (policy.Sender
 		return pol, err
 	}
 	ready := map[string]bool{}
-	rows, err = s.pool.Query(ctx, `SELECT domain FROM domains WHERE status = 'ready'`)
+	rows, err = s.db.Query(ctx, `SELECT domain FROM domains WHERE status = 'ready'`)
 	if err != nil {
 		return pol, err
 	}
@@ -284,7 +355,7 @@ func Mask(addr string) string {
 
 // Suppress adds an address for one sender domain. expires nil = permanent.
 func (s *Store) Suppress(ctx context.Context, addr, senderDomain, reason string, expires *time.Time) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO suppressions (address_hash, sender_domain, masked, reason, expires_at) VALUES ($1,$2,$3,$4,$5)
+	_, err := s.db.Exec(ctx, `INSERT INTO suppressions (address_hash, sender_domain, masked, reason, expires_at) VALUES ($1,$2,$3,$4,$5)
 		ON CONFLICT (address_hash, sender_domain) DO UPDATE SET reason = EXCLUDED.reason, expires_at = EXCLUDED.expires_at,
 			last_at = now()`,
 		s.addressHash(addr), strings.ToLower(senderDomain), Mask(addr), reason, expires)
@@ -324,7 +395,7 @@ type querier interface {
 // AccountKey returns the sealed ACME account key, or ErrNotFound.
 func (s *Store) AccountKey(ctx context.Context) ([]byte, error) {
 	var k []byte
-	err := s.pool.QueryRow(ctx, `SELECT key_sealed FROM acme_account WHERE id = 1`).Scan(&k)
+	err := s.db.QueryRow(ctx, `SELECT key_sealed FROM acme_account WHERE id = 1`).Scan(&k)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -333,7 +404,7 @@ func (s *Store) AccountKey(ctx context.Context) ([]byte, error) {
 
 // SaveAccountKey stores the sealed account key unless one exists (two replicas racing keep the first).
 func (s *Store) SaveAccountKey(ctx context.Context, sealed []byte) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO acme_account (id, key_sealed) VALUES (1, $1) ON CONFLICT (id) DO NOTHING`, sealed)
+	_, err := s.db.Exec(ctx, `INSERT INTO acme_account (id, key_sealed) VALUES (1, $1) ON CONFLICT (id) DO NOTHING`, sealed)
 	return err
 }
 
@@ -341,7 +412,7 @@ func (s *Store) SaveAccountKey(ctx context.Context, sealed []byte) error {
 func (s *Store) Cert(ctx context.Context, domain string) ([]byte, []byte, time.Time, error) {
 	var certPEM, key []byte
 	var notAfter time.Time
-	err := s.pool.QueryRow(ctx, `SELECT cert_pem, key_sealed, not_after FROM acme_certs WHERE domain = $1`, domain).
+	err := s.db.QueryRow(ctx, `SELECT cert_pem, key_sealed, not_after FROM acme_certs WHERE domain = $1`, domain).
 		Scan(&certPEM, &key, &notAfter)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, time.Time{}, ErrNotFound
@@ -350,7 +421,7 @@ func (s *Store) Cert(ctx context.Context, domain string) ([]byte, []byte, time.T
 }
 
 func (s *Store) SaveCert(ctx context.Context, domain string, certPEM, sealedKey []byte, notAfter time.Time) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO acme_certs (domain, cert_pem, key_sealed, not_after) VALUES ($1,$2,$3,$4)
+	_, err := s.db.Exec(ctx, `INSERT INTO acme_certs (domain, cert_pem, key_sealed, not_after) VALUES ($1,$2,$3,$4)
 		ON CONFLICT (domain) DO UPDATE SET cert_pem = EXCLUDED.cert_pem, key_sealed = EXCLUDED.key_sealed,
 		not_after = EXCLUDED.not_after, updated_at = now()`, domain, certPEM, sealedKey, notAfter)
 	return err
@@ -361,7 +432,7 @@ func (s *Store) SaveCert(ctx context.Context, domain string, certPEM, sealedKey 
 // (the recipient marked the mail as spam) is lifted only by an operator (admin unsuppress). It returns how many entries
 // were removed.
 func (s *Store) Unsuppress(ctx context.Context, appSlug, addr string) (int, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM suppressions WHERE address_hash = $1 AND reason IN ('bounce', 'transient')
+	tag, err := s.db.Exec(ctx, `DELETE FROM suppressions WHERE address_hash = $1 AND reason IN ('bounce', 'transient')
 		AND sender_domain IN (
 			SELECT split_part(r.rule, '@', 2) FROM sender_rules r JOIN apps a ON a.id = r.app_id WHERE a.slug = $2
 			EXCEPT
@@ -376,7 +447,7 @@ func (s *Store) Unsuppress(ctx context.Context, appSlug, addr string) (int, erro
 // UnsuppressAny is the operator's path (openoutbox admin unsuppress): every entry of addr for senderDomain, complaints
 // included.
 func (s *Store) UnsuppressAny(ctx context.Context, addr, senderDomain string) (int, error) {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM suppressions WHERE address_hash = $1 AND sender_domain = $2`,
+	tag, err := s.db.Exec(ctx, `DELETE FROM suppressions WHERE address_hash = $1 AND sender_domain = $2`,
 		s.addressHash(addr), strings.ToLower(senderDomain))
 	if err != nil {
 		return 0, err
@@ -388,7 +459,7 @@ func (s *Store) UnsuppressAny(ctx context.Context, addr, senderDomain string) (i
 // end) for senderDomain. The relay refuses such a recipient at RCPT TO; transient entries do not stop human mail.
 func (s *Store) PermanentlySuppressed(ctx context.Context, addr, senderDomain string) (bool, error) {
 	var ok bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM suppressions WHERE sender_domain = $1 AND address_hash = $2
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM suppressions WHERE sender_domain = $1 AND address_hash = $2
 		AND expires_at IS NULL)`, senderDomain, s.addressHash(addr)).Scan(&ok)
 	return ok, err
 }
@@ -397,7 +468,7 @@ func (s *Store) PermanentlySuppressed(ctx context.Context, addr, senderDomain st
 // worth). Like the sender's limiter, a take of more than the burst only needs a full bucket and leaves a debt, so a
 // large message is not starved and the next ones wait. It never blocks: false means "not now".
 func (s *Store) TakeTokens(ctx context.Context, name string, n int, rate float64) (bool, error) {
-	tag, err := s.pool.Exec(ctx, `WITH b AS (
+	tag, err := s.db.Exec(ctx, `WITH b AS (
 			SELECT least($3::float8, tokens + extract(epoch FROM clock_timestamp() - updated_at) * $3::float8) AS avail
 			FROM rate_buckets WHERE name = $1 FOR UPDATE)
 		UPDATE rate_buckets SET tokens = b.avail - $2::float8, updated_at = clock_timestamp()

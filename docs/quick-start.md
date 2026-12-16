@@ -58,9 +58,13 @@ The answer is `204 No Content`.
 docker exec openoutbox /openoutbox user create --email you@example.com --admin --password-link
 ```
 
-Open the printed link, choose a password, and sign in at <http://localhost:8081>.
+It prints a one-time link (valid 7 days) of the form `/admin/setup#...`. Open it on port 8081
+(`http://127.0.0.1:8081/admin/setup#...`), choose a password, and sign in at <http://127.0.0.1:8081/admin/>.
 
-<!-- ASSUMES: (d) `openoutbox user create --email … --admin --password-link` exists and prints a one-time setup link to the panel. -->
+::: warning
+Over plain `http` the password crosses the network unencrypted. Open the panel by address only on a network you trust
+(a VPN or an SSH tunnel), or put a reverse proxy with TLS in front of it.
+:::
 
 ## 4. Set up an application
 

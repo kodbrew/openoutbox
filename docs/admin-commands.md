@@ -5,7 +5,7 @@ description: The openoutbox command line, including the admin commands.
 # Admin commands
 
 ```
-openoutbox serve | migrate | healthcheck | user create | admin <command> [flags]
+openoutbox serve | migrate | healthcheck | user <command> [flags] | admin <command> [flags]
 ```
 
 | Command | What it does |
@@ -13,10 +13,8 @@ openoutbox serve | migrate | healthcheck | user create | admin <command> [flags]
 | `serve` | Runs the service: API, SMTP (if enabled), the sender, feedback and retention. |
 | `migrate` | Applies pending database migrations. |
 | `healthcheck` | Calls `/healthz` on `OPENOUTBOX_LISTEN` and exits non-zero on failure. Meant for container health checks. |
-| `user create` | `--email <address> --admin --password-link` creates a panel user and prints a one-time link to set the password. |
+| `user ...` | Admin UI users, below. |
 | `admin ...` | Operator commands, below. They need `OPENOUTBOX_DATABASE_URL` and `OPENOUTBOX_TOKEN_PEPPER`. |
-
-<!-- ASSUMES: `openoutbox user create` and the admin panel (product decision d). -->
 
 ## Admin commands
 
@@ -27,6 +25,7 @@ openoutbox serve | migrate | healthcheck | user create | admin <command> [flags]
 | `admin rule-add` | `-app` `-value` | Allows the application to send from `local@domain` or `*@domain`. |
 | `admin reserve` | `-app` `-value` | Reserves an address for one application. |
 | `admin domain-set` | `-domain` `-status` | Sets a sender domain's status by hand: `pending`, `verifying`, `ready`, `broken` or `external`. |
+| `admin domain-dns` | `-domain` | Prints the DNS records the domain needs, with what public DNS has for each (`ok`, `missing`, `differs`). See [AWS setup](/aws-setup/). |
 | `admin token-create` | `-app` `-mode` (`test`) `-scopes` (`send,read`) `-label` | Creates a token. See below. |
 | `admin token-revoke` | `-id` | Revokes a token by its id. |
 | `admin zone-allow` | `-app` `-zone` | Lets a platform application register senders in a zone. |
@@ -34,6 +33,27 @@ openoutbox serve | migrate | healthcheck | user create | admin <command> [flags]
 | `admin reputation-reset` | `-app` | Lifts a reputation stop. |
 | `admin pause` | `-by` `-reason` | Stops all sending, queue and relay, on every replica. |
 | `admin resume` | `-by` `-reason` | Resumes sending with a warm-up. |
+
+## Admin UI users
+
+The admin UI (see [Configuration](/configuration/#admin-ui)) has two roles: `admin` changes things,
+`viewer` only reads (and never sees message content). Create the first admin on the command line; further users are
+invited in the admin UI.
+
+| Command | Flags | What it does |
+|---|---|---|
+| `user create` | `-email` `-name` `-admin` `-password-link` | Creates a user (a viewer without `-admin`). Asks for the password, or with `-password-link` prints a one-time link (valid 7 days) to set it. |
+| `user password-link` | `-email` | Prints a new one-time link (valid 7 days) to set or reset a user's password. The previous link stops working. |
+
+```sh
+docker compose run --rm openoutbox user create -email you@example.com -admin -password-link
+```
+
+The link is the path `/admin/setup#<token>`: open it on the panel's address, for example
+`http://<server>:8081/admin/setup#<token>`. With `OPENOUTBOX_ADMIN_PUBLIC_URL` set, the full URL is printed too. The
+link goes to standard output: run the command interactively,
+not as a job whose output is logged. With single sign-on, a user created here signs in through the identity provider
+(matched by verified email) and needs no password. Both commands are recorded in the admin audit log (actor `cli`).
 
 ## Creating tokens
 

@@ -48,14 +48,14 @@ Field names are `camelCase` in JSON. Enums are written by name (`PRIORITY_CRITIC
 | Field | Notes |
 |---|---|
 | `idempotency_key` | Required. 1 to 128 printable ASCII characters. See [Retries and idempotency](/concepts/retries/). |
-| `from` | `{email, name}`. The address must be allowed by the application's sender rules. Name up to 100 characters. |
+| `from` | `{email, name}`. The address must be allowed by the application's sender rules. Name up to 100 characters. Optional when the application has a default From: without `email` the default address is used, without `name` the default display name. |
 | `to` | 1 to 50 recipients. |
-| `reply_to` | Optional address. |
+| `reply_to` | Optional address. It must pass the application's [Reply-To policy](/concepts/applications/#reply-to-policy), otherwise `reply_to_not_allowed`. |
 | `subject` | Required. Up to 400 characters, one line. |
 | `html`, `text` | At least one is required. Together up to 1 MiB. |
 | `attachments` | Up to 10, 5 MB in total. Each has `filename`, `content_type`, `content` (base64 in JSON). |
-| `priority` | `PRIORITY_CRITICAL`, `PRIORITY_TRANSACTIONAL`, `PRIORITY_BULK`. Unset uses the application's default. Lowered to the application's ceiling when above it. |
-| `tags` | Up to 10. Keys `[a-z0-9_]`, up to 32 characters. Values up to 128 characters. Shown in events, never sent to the recipient. |
+| `priority` | `PRIORITY_CRITICAL`, `PRIORITY_TRANSACTIONAL`, `PRIORITY_BULK`. Unset uses the token's default. Lowered to the token's ceiling when above it. The [sender rule](/concepts/priorities/#priorities-per-sender-rule) for the From address may allow only some priorities (`priority_not_allowed_for_sender`). |
+| `tags` | Up to 10. Keys `[a-z0-9_]`, up to 32 characters. Values up to 128 characters. Shown in events and to every admin UI user (viewers too), never sent to the recipient. Do not put personal data in tags (addresses, names, numbers that identify a person): tags are kept with the message record until it is deleted, longer than the addresses and the subject. |
 | `on_behalf_of` | Platform applications only. The application the message belongs to. |
 | `headers` | Only `List-Unsubscribe`, `List-Unsubscribe-Post` (must be `List-Unsubscribe=One-Click`) and `List-Id`. Others are refused. |
 | `bypass_suppression` | Send even to a suppressed recipient. Only with `PRIORITY_CRITICAL`. |
@@ -94,7 +94,7 @@ code to read.
 | Code | Reasons |
 |---|---|
 | `unauthenticated` | `missing_token`, `invalid_token` |
-| `permission_denied` | `missing_scope_<scope>`, `sender_not_allowed`, `sender_reserved`, `on_behalf_of_not_allowed`, `live_token_required`, `zone_not_allowed` |
+| `permission_denied` | `missing_scope_<scope>`, `sender_not_allowed`, `sender_reserved`, `default_from_not_allowed` (the request had no From and the application's default is no longer allowed), `reply_to_not_allowed`, `priority_not_allowed_for_sender` (the sender rule that decides for the From address does not allow the message's priority), `on_behalf_of_not_allowed`, `live_token_required`, `zone_not_allowed` |
 | `failed_precondition` | `domain_not_ready` |
 | `invalid_argument` | `invalid_idempotency_key`, `invalid_from`, `invalid_from_name`, `invalid_recipient_count`, `invalid_to`, `invalid_reply_to`, `invalid_subject`, `missing_body`, `invalid_body`, `too_many_attachments`, `invalid_attachment`, `attachments_too_large`, `too_many_tags`, `invalid_tag`, `header_not_allowed`, `invalid_header_value`, `bypass_requires_critical`, `invalid_message_id`, `invalid_cursor`, `invalid_limit`, `invalid_address` |
 | `already_exists` | `idempotency_key_reused` |

@@ -25,21 +25,22 @@ type SQS interface {
 	DeleteMessage(ctx context.Context, in *sqs.DeleteMessageInput, opts ...func(*sqs.Options)) (*sqs.DeleteMessageOutput, error)
 }
 
-// Thresholds. SES reviews an account at 5 % bounces or 0.1 % complaints; the service warns earlier, stops
-// the offending application (everything but CRITICAL) before the account is at risk, and opens it again by itself once
-// two hourly windows are clean.
+// Thresholds. SES reviews an account at 5 % bounces or 0.1 % complaints; the service stops the offending application
+// (everything but CRITICAL) before the account is at risk, and opens it again by itself once two hourly windows are
+// under the resume lines. There is no separate warning.
 type Thresholds struct {
 	MinSent        int           // smallest 24-hour sample for a stop (default 100)
 	BounceStop     float64       // default 0.04
 	ComplaintStop  float64       // default 0.0008
-	BounceClean    float64       // default 0.02 (the warning threshold)
+	BounceClean    float64       // default 0.02 (the resume line: an hour below it is clean)
 	ComplaintClean float64       // default 0.0005
 	MinPaused      time.Duration // default 2h: two clean hourly windows
 	// AutoResumeEvery: one automatic resume per application in this period (default 7 days); then an operator.
 	AutoResumeEvery time.Duration
 }
 
-func (t Thresholds) policy() store.ReputationPolicy {
+// Policy is the store's reputation policy with the defaults filled in (the admin API shows these values).
+func (t Thresholds) Policy() store.ReputationPolicy {
 	p := store.ReputationPolicy{MinSent: t.MinSent, BounceStop: t.BounceStop, ComplaintStop: t.ComplaintStop,
 		BounceClean: t.BounceClean, ComplaintClean: t.ComplaintClean, MinPaused: t.MinPaused, AutoResumeEvery: t.AutoResumeEvery}
 	if p.MinSent == 0 {
@@ -59,6 +60,9 @@ func (t Thresholds) policy() store.ReputationPolicy {
 	}
 	if p.MinPaused == 0 {
 		p.MinPaused = 2 * time.Hour
+	}
+	if p.AutoResumeEvery == 0 {
+		p.AutoResumeEvery = 7 * 24 * time.Hour
 	}
 	return p
 }
@@ -162,7 +166,7 @@ func (c *Consumer) delete(ctx context.Context, receipt *string) {
 // CheckReputation computes the 24-hour rates, records them as metrics, stops applications over the thresholds and
 // reopens those whose last two hours were clean. Both changes are logged as audit lines (alerts read them).
 func (c *Consumer) CheckReputation(ctx context.Context) error {
-	rates, stopped, resumed, err := c.Store.Reputation(ctx, c.Thresholds.policy())
+	rates, stopped, resumed, err := c.Store.Reputation(ctx, c.Thresholds.Policy())
 	if err != nil {
 		return err
 	}

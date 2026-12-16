@@ -25,6 +25,12 @@ secret. See [SMTP submission](/sending/smtp-submission/) for how to turn the end
 - The envelope sender and the `From` header must both be addresses the application's sender rules allow. For a null
   reverse-path (a bounce or an auto-reply), the `From` header is used.
 - There must be exactly one `From` header and at most one `Sender` header.
+- Every address in the `Reply-To`, `Mail-Reply-To` and `Mail-Followup-To` headers must pass the application's
+  [Reply-To policy](/concepts/applications/#reply-to-policy), or the message gets
+  `550 5.7.1` (`reply_to_not_allowed`). A mail server that carries people's own mail, with replies to any address or
+  mailing-list follow-ups, needs the mode `any`. Under `any` these headers are not read at all; under a stricter mode
+  an address the policy cannot read (an IDN domain, a quoted local part) gets `550 5.7.1`, and a header that is not an
+  address list `554 5.6.0`.
 - Up to 10 recipients per transaction; further ones get `452` and the client sends them in a later transaction. The
   announced size limit is 35 MB.
 - A recipient with a **permanent** suppression (hard bounce, complaint) for the sender's domain is refused at
@@ -39,12 +45,13 @@ secret. See [SMTP submission](/sending/smtp-submission/) for how to turn the end
 | `250` | SES took the message (or an earlier attempt did). |
 | `451` | Nothing was sent. Try later. SES throttling, an exhausted relay share, a pause, an unready domain or a store error all end here. |
 | `554` | SES refused this message. The client should return it to the sender. |
-| `550` | A rule refused it: sender not allowed, `Relay is not enabled`, or a suppressed recipient. |
+| `550` | A rule refused it: sender not allowed, a sender rule that does not allow the relay priority, `Relay is not enabled`, or a suppressed recipient. |
 
 ## Idempotency
 
 The key is derived from the token, the `Message-ID` and the recipients, so an SMTP retry after a lost reply is sent once.
-A message without a `Message-ID` cannot be recognised and gets a random key.
+Like every idempotency key it is remembered for 24 hours. A message without a `Message-ID` cannot be recognised and gets
+a random key.
 
 ## Bounces after SES accepted the mail
 

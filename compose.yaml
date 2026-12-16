@@ -117,6 +117,16 @@ services:
     environment:
       <<: *openoutbox-env
       OPENOUTBOX_LISTEN: ":8080"
+      # The admin UI is always on, on its own listener (default :8081). Create the first user with
+      #   docker compose run --rm openoutbox user create -email you@example.com -admin -password-link
+      # and open the printed /admin/setup#... path on http://127.0.0.1:8081. To open it by the server's address,
+      # publish "8081:8081" below instead (plain http sends the password unencrypted: only on a trusted network), or
+      # put a reverse proxy with TLS in front and list it in OPENOUTBOX_ADMIN_TRUSTED_PROXIES. List the proxy's exact
+      # address (give it a fixed address on its network), not a private range: any other host or container in a
+      # listed range could claim a client address or an origin.
+      # OPENOUTBOX_ADMIN_TRUSTED_PROXIES: <the proxy's address>
+      # Required only with single sign-on (OPENOUTBOX_OIDC_*): the panel's origin as the browser sees it.
+      # OPENOUTBOX_ADMIN_PUBLIC_URL: https://outbox.example.com
       # SMTP submission and relay (STARTTLS required). Needs a certificate: OPENOUTBOX_SMTP_ACME=1 with a Cloudflare
       # token, or OPENOUTBOX_SMTP_CERT_PATH / OPENOUTBOX_SMTP_KEY_PATH. Also publish port 587 below.
       # OPENOUTBOX_SMTP_LISTEN: ":587"
@@ -125,6 +135,7 @@ services:
       # OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     ports:
       - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"     # admin UI; "8081:8081" to open it by the server's address
       # - "587:587"
     depends_on:
       migrate:

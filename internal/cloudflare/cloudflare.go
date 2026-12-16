@@ -1,12 +1,13 @@
 // Package cloudflare is the narrow Cloudflare DNS client the service uses: it can only write the records listed below.
 // The token can edit every record of its zones; this package is the limit:
 //
-//	<selector>._domainkey.<domain>  CNAME  (SES Easy DKIM)
-//	send.<domain>                   MX, TXT (custom MAIL FROM)
+//	<selector>._domainkey.<domain>  CNAME  (SES Easy DKIM: <selector>.<SES DKIM zone>)
+//	send.<domain>                   MX, TXT (custom MAIL FROM: SES's feedback host, its SPF record)
 //	_dmarc.<domain>                 TXT    (only when none exists)
 //	_acme-challenge.<host>          TXT    (SMTP certificate, removed after validation)
 //
-// Every other name or type is refused before any request is made.
+// Every record must be strictly inside the zone it is written to (never its apex). Every other name, type or content
+// is refused before any request is made.
 package cloudflare
 
 import (
@@ -19,6 +20,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/kodbrew/openoutbox/internal/obs"
@@ -26,7 +28,11 @@ import (
 
 var ErrNotAllowed = errors.New("cloudflare: record not allowed for this service")
 
-// Allowed reports whether the service may write a record of type typ named name.
+// Allowed reports whether the service may write a record of type typ named name: a DKIM CNAME, the MX and TXT records of
+// a MAIL FROM domain (one LDH label under a domain with at least two labels: send.<domain> by default, another label
+// when the domain's MAIL FROM setting says so; never a domain's apex), _dmarc and _acme-challenge TXT records. Create
+// also checks the content (AllowedRecord); Delete allows only the names the service wrote before MAIL FROM labels
+// (deletable).
 func Allowed(typ, name string) bool {
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
 	labels := strings.Split(name, ".")
@@ -37,11 +43,68 @@ func Allowed(typ, name string) bool {
 	case "CNAME":
 		return len(labels) >= 4 && labels[1] == "_domainkey" && labels[0] != "" && !strings.HasPrefix(labels[0], "_")
 	case "MX":
-		return labels[0] == "send"
+		return ldhLabel(labels[0])
 	case "TXT":
-		return labels[0] == "send" || labels[0] == "_dmarc" || labels[0] == "_acme-challenge"
+		return ldhLabel(labels[0]) || labels[0] == "_dmarc" || labels[0] == "_acme-challenge"
 	}
 	return false
+}
+
+// ldhLabel: letters, digits and inner hyphens, 1 to 63 characters (a MAIL FROM label; no underscore names).
+func ldhLabel(l string) bool {
+	if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+		return false
+	}
+	for _, c := range l {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// SPFValue is the one SPF record the service writes at a MAIL FROM name.
+const SPFValue = "v=spf1 include:amazonses.com ~all"
+
+var (
+	feedbackHostRe = regexp.MustCompile(`^feedback-smtp\.[a-z0-9-]+\.amazonses\.com$`)
+	dkimTargetRe   = regexp.MustCompile(`^[a-z0-9-]+(\.[a-z0-9-]+)*\.amazonses\.com$`)
+)
+
+// AllowedRecord is Allowed plus the zone and the content. The name must be strictly inside zone (the zone the record is
+// written to; never its apex, so a MAIL FROM label can never land on a registrable domain such as example.co.uk). An
+// MX record may only be SES's feedback host of a region, a TXT record on a MAIL FROM name only exactly SPFValue, and a
+// DKIM CNAME only <selector>.<a zone under amazonses.com>. So whatever the label, the service can write nothing but
+// SES's records there.
+func AllowedRecord(zone string, r Record) bool {
+	if !Allowed(r.Type, r.Name) {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSuffix(r.Name, "."))
+	zone = strings.ToLower(strings.TrimSuffix(zone, "."))
+	if zone == "" || !strings.HasSuffix(name, "."+zone) {
+		return false
+	}
+	first, _, _ := strings.Cut(name, ".")
+	content := strings.ToLower(strings.Trim(strings.TrimSpace(r.Content), `"`))
+	content = strings.TrimSuffix(content, ".")
+	switch {
+	case r.Type == "MX":
+		return feedbackHostRe.MatchString(content)
+	case r.Type == "TXT" && ldhLabel(first):
+		return content == SPFValue
+	case r.Type == "TXT" && first == "_dmarc":
+		return strings.HasPrefix(content, "v=dmarc1;")
+	case r.Type == "CNAME":
+		return strings.HasPrefix(content, first+".") && dkimTargetRe.MatchString(content)
+	}
+	return true // _acme-challenge TXT: the challenge value
+}
+
+// deletable: the names Delete may remove (the ACME challenge cleanup), as narrow as before MAIL FROM labels.
+func deletable(typ, name string) bool {
+	first, _, _ := strings.Cut(strings.ToLower(name), ".")
+	return Allowed(typ, name) && (typ == "CNAME" || first == "send" || strings.HasPrefix(first, "_"))
 }
 
 type Record struct {
@@ -159,9 +222,9 @@ func (c *Client) Find(ctx context.Context, zoneID, typ, name string) ([]Record, 
 	return out, err
 }
 
-// Create writes an allowed record (DNS only, never proxied) and returns its id.
-func (c *Client) Create(ctx context.Context, zoneID string, r Record) (string, error) {
-	if !Allowed(r.Type, r.Name) {
+// Create writes an allowed record (DNS only, never proxied) into the zone zoneID named zone and returns its id.
+func (c *Client) Create(ctx context.Context, zoneID, zone string, r Record) (string, error) {
+	if !AllowedRecord(zone, r) {
 		c.audit(ctx, slog.LevelWarn, "dns.record_refused", zoneID, r, nil)
 		return "", fmt.Errorf("%w: %s %s", ErrNotAllowed, r.Type, r.Name)
 	}
@@ -184,7 +247,7 @@ func (c *Client) Create(ctx context.Context, zoneID string, r Record) (string, e
 
 // Delete removes a record by id after checking that it is one the service may write.
 func (c *Client) Delete(ctx context.Context, zoneID string, r Record) error {
-	if !Allowed(r.Type, r.Name) || r.ID == "" {
+	if !deletable(r.Type, r.Name) || r.ID == "" {
 		c.audit(ctx, slog.LevelWarn, "dns.record_refused", zoneID, r, nil)
 		return fmt.Errorf("%w: %s %s", ErrNotAllowed, r.Type, r.Name)
 	}
@@ -198,12 +261,12 @@ type ACMEDNS struct{ Client *Client }
 
 // Present creates the TXT record fqdn = value (TTL 60) and returns its cleanup.
 func (a ACMEDNS) Present(ctx context.Context, fqdn, value string) (func(context.Context) error, error) {
-	zoneID, _, err := a.Client.ZoneID(ctx, fqdn)
+	zoneID, zone, err := a.Client.ZoneID(ctx, fqdn)
 	if err != nil {
 		return nil, err
 	}
 	rec := Record{Type: "TXT", Name: fqdn, Content: value, TTL: 60}
-	id, err := a.Client.Create(ctx, zoneID, rec)
+	id, err := a.Client.Create(ctx, zoneID, zone, rec)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,18 @@
+name: CLA request
+
+# Tells the CLA workflow (cla.yml) that a pull request was opened or changed, and does nothing else. It runs with no
+# permissions. The check itself runs from the default branch when this run completes, so a pull request cannot change
+# how it is judged. (GitHub blocks pull_request_target on public repositories by default.)
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  request:
+    name: CLA request
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "The CLA check runs from the default branch once this run completes."

@@ -57,7 +57,7 @@ const (
 // MailServiceClient is a client for the openoutbox.v1.MailService service.
 type MailServiceClient interface {
 	// Send validates the message against the token's sender rules and queues it. The same idempotency_key within 24
-	// hours returns the original message instead of queueing a second one.
+	// hours returns the original message instead of queueing a second one; after 24 hours the key starts a new message.
 	Send(context.Context, *connect.Request[v1.SendRequest]) (*connect.Response[v1.SendResponse], error)
 	// GetMessage returns the current status and the event history of one message sent with the same application.
 	GetMessage(context.Context, *connect.Request[v1.GetMessageRequest]) (*connect.Response[v1.GetMessageResponse], error)
@@ -137,7 +137,7 @@ func (c *mailServiceClient) RemoveSuppression(ctx context.Context, req *connect.
 // MailServiceHandler is an implementation of the openoutbox.v1.MailService service.
 type MailServiceHandler interface {
 	// Send validates the message against the token's sender rules and queues it. The same idempotency_key within 24
-	// hours returns the original message instead of queueing a second one.
+	// hours returns the original message instead of queueing a second one; after 24 hours the key starts a new message.
 	Send(context.Context, *connect.Request[v1.SendRequest]) (*connect.Response[v1.SendResponse], error)
 	// GetMessage returns the current status and the event history of one message sent with the same application.
 	GetMessage(context.Context, *connect.Request[v1.GetMessageRequest]) (*connect.Response[v1.GetMessageResponse], error)

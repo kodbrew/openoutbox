@@ -44,12 +44,15 @@ func relayReason(err error) *connect.Error {
 		return reason(connect.CodePermissionDenied, "sender_reserved")
 	case errors.Is(err, policy.ErrDomainNotReady):
 		return reason(connect.CodeFailedPrecondition, "domain_not_ready")
+	case errors.Is(err, policy.ErrPriorityNotAllowed):
+		return reason(connect.CodePermissionDenied, "priority_not_allowed_for_sender")
 	}
 	return reason(connect.CodePermissionDenied, "sender_not_allowed")
 }
 
 // RelaySender checks that a relay token may send from addr (the envelope sender or the From header). The relay uses
-// the same sender rules as the API: the mail server's application holds one domain rule per mail domain.
+// the same sender rules as the API: the mail server's application holds one domain rule per mail domain. Relay mail
+// has the relay priority, which the rule deciding for addr must allow.
 func (s *Server) RelaySender(ctx context.Context, p store.Principal, addr string) error {
 	if !p.Has("relay") {
 		return reason(connect.CodePermissionDenied, "missing_scope_relay")
@@ -61,7 +64,32 @@ func (s *Server) RelaySender(ctx context.Context, p store.Principal, addr string
 	if err := pol.Check(addr); err != nil {
 		return relayReason(err)
 	}
+	if err := pol.CheckPriority(addr, relayPriority(p)); err != nil {
+		return relayReason(err)
+	}
 	return nil
+}
+
+// relayPriority is the priority of every relay message of a token's application: its default, lowered to its ceiling.
+func relayPriority(p store.Principal) int { return max(p.DefaultPriority, p.MaxPriority) }
+
+// RelayReplyTo returns the check of the application's Reply-To policy for the addresses of a relay message's reply
+// fields, as the API applies it (reply_to_not_allowed). It returns a nil check for an application on mode any: the
+// relay then does not parse those fields at all, as before the policy, since a relayed message goes out as it is.
+func (s *Server) RelayReplyTo(ctx context.Context, p store.Principal) (func(addr string) error, error) {
+	pol, err := s.Store.SenderPolicy(ctx, p.AppSlug)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
+	}
+	if pol.AnyReplyTo() {
+		return nil, nil
+	}
+	return func(addr string) error {
+		if err := pol.CheckReplyTo(addr); err != nil {
+			return reason(connect.CodePermissionDenied, "reply_to_not_allowed")
+		}
+		return nil
+	}, nil
 }
 
 // RelayRecipientBlocked reports whether rcpt has a permanent suppression (hard bounce, complaint) for the sender's
@@ -113,7 +141,7 @@ func (s *Server) Relay(ctx context.Context, p store.Principal, m RelayMessage) (
 		}
 	}
 	key := relayKey(p.TokenID, m.MessageID, m.Rcpts)
-	prio := max(p.DefaultPriority, p.MaxPriority)
+	prio := relayPriority(p)
 	res, err := s.Store.Enqueue(ctx, store.NewMessage{
 		AppID: p.AppID, ForAppID: owner.ID, TokenID: p.TokenID, Mode: string(p.Mode), IdempotencyKey: key,
 		RequestHash: store.HashRequest([]byte(key)), Priority: prio, RecordOnly: recordOnly, Relay: true,

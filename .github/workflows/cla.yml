@@ -1,0 +1,133 @@
+name: CLA
+
+# Checks that everyone who wrote a commit in a pull request has agreed to the Contributor License Agreement (CLA.md).
+# Agreeing is a comment with the sentence below on a pull request in any Kodbrew repository; the comment stays on
+# GitHub as the record. The maintainer and bots are exempt.
+#
+# It runs from the default branch, never from the pull request: after the "CLA request" workflow (cla-request.yml)
+# completes for a pull request, and when someone comments the sentence. It sets the commit status "Kodbrew CLA" on the
+# pull request's head commit and keeps one comment up to date. It never checks out or runs code from the pull request,
+# only reads commit metadata and comments through the API, and never puts pull request text into a shell command.
+# (GitHub blocks pull_request_target on public repositories by default.)
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] default-branch code only; no checkout, no artifacts; API reads
+    workflows: [CLA request]
+    types: [completed]
+  issue_comment: # zizmor: ignore[dangerous-triggers] default-branch code only; no checkout; API reads
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: cla-${{ github.event.workflow_run.head_sha || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  cla:
+    name: CLA
+    # A comment only matters when it is on a pull request and holds the sentence; it then checks again.
+    if: >-
+      github.event_name == 'workflow_run' ||
+      (github.event.issue.pull_request && contains(github.event.comment.body, 'I have read the Kodbrew CLA and I agree to it.'))
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write # post or update the one comment that explains how to agree
+      statuses: write # set the "Kodbrew CLA" status on the pull request's head commit
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SENTENCE: I have read the Kodbrew CLA and I agree to it.
+          ALLOWLIST: ensarkurrt,dependabot[bot],github-actions[bot]
+        with:
+          script: |
+            const sentence = process.env.SENTENCE;
+            const allow = new Set(process.env.ALLOWLIST.split(',').map((s) => s.trim().toLowerCase()));
+            const { owner, repo } = context.repo;
+            const marker = '<!-- kodbrew-cla -->';
+            const base = `https://github.com/${owner}/${repo}/blob/${context.payload.repository.default_branch}`;
+            const agrees = (c, login) => c.user && c.user.login.toLowerCase() === login && (c.body || '').includes(sentence);
+
+            // The check is about one head commit, fixed here: every read below is checked against it, and the status
+            // goes on it. If the pull request moves on meanwhile, its newer commit gets its own run.
+            let pr, sha;
+            if (context.eventName === 'workflow_run') {
+              const run = context.payload.workflow_run;
+              if (run.event !== 'pull_request') return;
+              // pull_requests is empty for pull requests from forks, so look the pull request up by its head commit.
+              let number = (run.pull_requests || []).map((p) => p.number)[0];
+              if (!number) {
+                const open = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 });
+                number = (open.find((p) => p.head.sha === run.head_sha) || {}).number;
+              }
+              if (!number) { core.info(`no open pull request has head ${run.head_sha}`); return; }
+              pr = (await github.rest.pulls.get({ owner, repo, pull_number: number })).data;
+              sha = run.head_sha;
+            } else {
+              pr = (await github.rest.pulls.get({ owner, repo, pull_number: context.issue.number })).data;
+              if (pr.state !== 'open') return;
+              sha = pr.head.sha;
+            }
+            const moved = async () => (await github.rest.pulls.get({ owner, repo, pull_number: pr.number })).data.head.sha !== sha;
+            if (pr.head.sha !== sha) { core.info('the pull request moved on; its newer run decides'); return; }
+            const status = (state, description) => github.rest.repos.createCommitStatus({
+              owner, repo, sha, state, context: 'Kodbrew CLA', description: description.slice(0, 140),
+              target_url: pr.html_url,
+            });
+
+            const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number: pr.number, per_page: 100 });
+            if (!commits.length || commits[commits.length - 1].sha !== sha) {
+              core.info('the commit list does not end at the checked head; its newer run decides');
+              return;
+            }
+            const people = new Set([pr.user.login.toLowerCase()]);
+            const unlinked = [];
+            for (const c of commits) {
+              if (c.author && c.author.login) people.add(c.author.login.toLowerCase());
+              else unlinked.push(c.sha.slice(0, 7)); // the author email is not on a GitHub account; never print the email
+            }
+
+            const here = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number, per_page: 100 });
+            async function agreed(login) {
+              if (here.some((c) => agrees(c, login))) return true;
+              // An agreement on an earlier pull request anywhere in the organization counts too.
+              const q = `org:${owner} is:pr commenter:${login} "${sentence}"`;
+              const found = await github.rest.search.issuesAndPullRequests({ q, per_page: 20 });
+              for (const it of found.data.items) {
+                const [o, r] = it.repository_url.split('/').slice(-2);
+                const cs = await github.paginate(github.rest.issues.listComments, { owner: o, repo: r, issue_number: it.number, per_page: 100 });
+                if (cs.some((c) => agrees(c, login))) return true;
+              }
+              return false;
+            }
+
+            const missing = [];
+            for (const login of people) {
+              if (!allow.has(login) && !(await agreed(login))) missing.push(login);
+            }
+            const mine = here.find((c) => c.user && c.user.type === 'Bot' && (c.body || '').includes(marker));
+
+            if (missing.length === 0 && unlinked.length === 0) {
+              if (mine) {
+                await github.rest.issues.updateComment({
+                  owner, repo, comment_id: mine.id,
+                  body: `${marker}\nEveryone who wrote a commit here has agreed to the [CLA](${base}/CLA.md). Thank you.`,
+                });
+              }
+              if (await moved()) { core.info('the pull request moved on; its newer run decides'); return; }
+              await status('success', 'Everyone who wrote a commit here agreed to the CLA');
+              core.info(`CLA agreed by: ${[...people].join(', ')}`);
+              return;
+            }
+
+            let body = `${marker}\nThank you for the pull request. Before it can be merged, everyone who wrote a commit in it must agree to the [Contributor License Agreement](${base}/CLA.md). You keep your copyright; the CLA gives Kodbrew a license to use and distribute your contribution.\n`;
+            if (missing.length) {
+              body += `\nTo agree, comment on this pull request with exactly:\n\n> ${sentence}\n\nStill needed from: ${missing.map((l) => '@' + l).join(', ')}\n`;
+            }
+            if (unlinked.length) {
+              body += `\nThe author email of these commits is not linked to a GitHub account, so the check cannot tell who wrote them: ${unlinked.join(', ')}. Add that email to your GitHub account, or amend the commits with an email that is.\n`;
+            }
+            body += `\nIf you contribute as part of your job, your employer may also need to sign the [Corporate CLA](${base}/CLA-corporate.md).`;
+            if (mine) await github.rest.issues.updateComment({ owner, repo, comment_id: mine.id, body });
+            else await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+            await status('failure', `CLA not agreed yet: ${[...missing, ...unlinked].join(', ')}`);
+            core.info(`CLA not agreed yet: ${[...missing, ...unlinked].join(', ')}`);

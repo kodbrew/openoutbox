@@ -165,6 +165,32 @@ func TestReputationRecoversByItself(t *testing.T) {
 	if _, stopped, _, _ := f.s.Reputation(ctx, pol); len(stopped) != 1 {
 		t.Fatalf("not stopped: %v", stopped)
 	}
+	// The stop keeps the rates it saw, and they stay as they were while the live rates move on.
+	snap := func() *store.ReputationSnapshot {
+		t.Helper()
+		a, err := f.s.AppInfoBySlug(ctx, "acme")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.ReputationSnapshot
+	}
+	want := store.ReputationSnapshot{Sent: 4, Bounced: 1, BounceRate: 0.25, WindowHours: 24, MinSent: 4, BounceStop: 0.04,
+		ComplaintStop: 0.0008}
+	if got := snap(); got == nil || *got != want {
+		t.Fatalf("snapshot at the stop = %+v, want %+v", got, want)
+	}
+	setStatus := func(status string) {
+		t.Helper()
+		if _, err := f.s.Pool().Exec(ctx, `UPDATE messages SET status = $2 WHERE id = $1`, ids[0], status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setStatus(store.StatusDelivered) // the live counts change, the snapshot does not
+	if rates, err := f.s.ReputationRates(ctx); err != nil || len(rates) == 0 || rates[0].App != "acme" || rates[0].Bounced != 0 ||
+		rates[0].Snapshot == nil || rates[0].Snapshot.Bounced != 1 {
+		t.Fatalf("ReputationRates = %+v, %v", rates, err)
+	}
+	setStatus(store.StatusBounced)
 	// Still bad, or not stopped long enough: stays stopped.
 	if _, _, resumed, _ := f.s.Reputation(ctx, pol); len(resumed) != 0 {
 		t.Fatalf("resumed too early: %v", resumed)
@@ -188,6 +214,9 @@ func TestReputationRecoversByItself(t *testing.T) {
 	if paused {
 		t.Fatal("still paused")
 	}
+	if got := snap(); got != nil {
+		t.Fatalf("snapshot after the resume = %+v", got)
+	}
 
 	// Bad again within 7 days of the automatic resume: stopped with a repeat reason and NOT reopened by itself.
 	exec(`UPDATE messages SET sent_at = now() - interval '30 minutes'`)
@@ -209,8 +238,14 @@ func TestReputationRecoversByItself(t *testing.T) {
 	if _, _, resumed, _ := f.s.Reputation(ctx, pol); len(resumed) != 0 {
 		t.Fatalf("a repeat stop resumed by itself after 7 days: %v", resumed)
 	}
+	if got := snap(); got == nil || got.Sent != 4 {
+		t.Fatalf("snapshot of the repeat stop = %+v", got)
+	}
 	if err := f.s.ResetReputation(ctx, "acme"); err != nil { // the operator's fallback
 		t.Fatal(err)
+	}
+	if got := snap(); got != nil {
+		t.Fatalf("snapshot after the reset = %+v", got)
 	}
 }
 
@@ -241,5 +276,36 @@ func TestNewFeedbackRestartsTheSuppressionWindow(t *testing.T) {
 	}
 	if c, err := f.s.Retention(ctx, time.Now().Add(2*24*time.Hour), false); err != nil || c.SuppressionsAged != 0 {
 		t.Fatalf("retention two days later = %+v, %v (the restarted suppression must stay)", c, err)
+	}
+}
+
+// A domain's rates are the gate's sample (live mail sent in 24 hours) narrowed to the From address's domain: for an
+// application sending from one domain they equal its own rates.
+func TestDomainRates(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	ids := []string{sent(t, f, "d1", "a@example.com"), sent(t, f, "d2", "b@example.com"), sent(t, f, "d3", "c@example.com")}
+	if _, err := f.s.ApplySESEvent(ctx, sesevents.Event{ID: "db", Type: sesevents.Bounce, BounceType: "Permanent", TaggedID: ids[0],
+		Recipients: []string{"a@example.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Outside the sample: a message sent 25 hours ago, and one in test mode.
+	if _, err := f.s.Pool().Exec(ctx, `UPDATE messages SET sent_at = now() - interval '25 hours' WHERE id = $1`, ids[2]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Pool().Exec(ctx, `UPDATE messages SET mode = 'test' WHERE id = $1`, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	sent(t, f, "d4", "d@example.com")
+	got, err := f.s.DomainRates(ctx, "Acme.Example")
+	if err != nil || got.Sent != 2 || got.Bounced != 1 || got.Complained != 0 || got.BounceRate() != 0.5 {
+		t.Fatalf("DomainRates = %+v, %v", got, err)
+	}
+	rates, err := f.s.ReputationRates(ctx)
+	if err != nil || rates[0].App != "acme" || rates[0].Sent != got.Sent || rates[0].Bounced != got.Bounced {
+		t.Fatalf("the application's rates %+v differ from its only domain's %+v (%v)", rates, got, err)
+	}
+	if other, err := f.s.DomainRates(ctx, "else.example"); err != nil || other.Sent != 0 {
+		t.Fatalf("another domain = %+v, %v", other, err)
 	}
 }

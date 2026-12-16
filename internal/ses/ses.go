@@ -97,7 +97,7 @@ type Sender interface {
 const (
 	TagApp             = "kbmail_app"              // the owner application's slug
 	TagMessage         = "kbmail_message"          // the service's message id
-	TagVia             = "kbmail_via"              // smtp or relay, for mail that did not come through the API
+	TagVia             = "kbmail_via"              // smtp, relay or admin_test, for mail that did not come through the API
 	TagPriorityLowered = "kbmail_priority_lowered" // the requested priority, when the application's ceiling lowered it
 )
 

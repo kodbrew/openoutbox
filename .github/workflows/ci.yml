@@ -49,7 +49,7 @@ jobs:
           fi
           docker run -d --name "$name" "${net[@]}" --memory 512m --label kodbrew.ci=true --tmpfs /var/lib/postgresql \
             -e POSTGRES_USER=openoutbox -e POSTGRES_PASSWORD=openoutbox-ci-test -e POSTGRES_DB=openoutbox_test \
-            postgres:18-alpine -c shared_buffers=128MB -c fsync=off -c max_connections=200 >/dev/null
+            mirror.gcr.io/library/postgres:18-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d -c shared_buffers=128MB -c fsync=off -c max_connections=200 >/dev/null
           for i in $(seq 1 60); do
             if docker exec "$name" pg_isready -h localhost -U openoutbox -d openoutbox_test >/dev/null 2>&1; then break; fi
             sleep 1
@@ -66,6 +66,9 @@ jobs:
       - name: Lint
         run: make lint
       - name: Test
+        env:
+          # testcontainers pulls Postgres and its reaper from Docker Hub; use Google's public mirror instead.
+          TESTCONTAINERS_HUB_IMAGE_NAME_PREFIX: mirror.gcr.io
         run: make test
       - name: Build
         run: make build
@@ -109,6 +112,29 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm test
       - run: npm run build
+      - name: Declarations compile on TypeScript 5 and 6
+        run: ../../scripts/check-sdk-types.sh 5.9.3 6.0.3
+
+  web:
+    name: Admin UI (typecheck, test, build)
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ${{ (vars.CI_RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","kodbrew"]') || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment == 'github-hosted' }}
+      - name: Typecheck, test, build
+        run: make web
+      - name: Binary with the UI embedded
+        run: make build-ui
 
   secrets:
     name: Secret scan (gitleaks)
@@ -143,7 +169,7 @@ jobs:
           trap 'docker rm -f "$ctr" >/dev/null 2>&1 || true' EXIT
           docker create --name "$ctr" -w /repo \
             -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
-            zricethezav/gitleaks:v8.21.2@sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46 git --redact --verbose --no-banner ${opts[@]+"${opts[@]}"} /repo >/dev/null
+            mirror.gcr.io/zricethezav/gitleaks:v8.21.2@sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46 git --redact --verbose --no-banner ${opts[@]+"${opts[@]}"} /repo >/dev/null
           docker cp "$GITHUB_WORKSPACE/." "$ctr:/repo"
           docker start -a "$ctr" 2>&1 | tee gitleaks.log
           scanned=$(sed -n 's/.* \([0-9][0-9]*\) commits scanned.*/\1/p' gitleaks.log | tail -1)
@@ -151,7 +177,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [go, vulncheck, sdk-ts, secrets]
+    needs: [go, vulncheck, sdk-ts, web, secrets]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     # The same runner choice as the other jobs.
     runs-on: ${{ (vars.CI_RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","kodbrew"]') || 'ubuntu-latest' }}
@@ -160,7 +186,7 @@ jobs:
       # Evaluated by GitHub, so the step needs no tool on the runner (such as jq).
       - env:
           FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-          RESULTS: go=${{ needs.go.result }} vulncheck=${{ needs.vulncheck.result }} sdk-ts=${{ needs.sdk-ts.result }} secrets=${{ needs.secrets.result }}
+          RESULTS: go=${{ needs.go.result }} vulncheck=${{ needs.vulncheck.result }} sdk-ts=${{ needs.sdk-ts.result }} web=${{ needs.web.result }} secrets=${{ needs.secrets.result }}
         run: |
           set -eu
           if [ "$FAILED" = "true" ]; then echo "::error::a job failed or was cancelled: $RESULTS"; exit 1; fi

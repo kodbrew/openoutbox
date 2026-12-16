@@ -34,7 +34,7 @@ file is an error, not a fall-through to the next name.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPENOUTBOX_LISTEN` | `:8080` | Address of the API and `/healthz`. Also used by `openoutbox healthcheck`. |
+| `OPENOUTBOX_LISTEN` | `:8080` | Address of the API and `/healthz`. Also used by `openoutbox healthcheck`. The admin UI has its own listener (`:8081`, see [Admin UI](#admin-ui)). |
 | `OPENOUTBOX_ENV` | `production` | `development` lets `admin token-create` print the secret in plain text. `KB_ENV=development` is accepted too. |
 | `OPENOUTBOX_DB_POOLER` | unset | `1` when PostgreSQL is behind PgBouncer in transaction pooling mode. |
 | `OPENOUTBOX_AUTO_MIGRATE` | unset | `true`: `serve` applies pending migrations before it starts. |
@@ -77,14 +77,75 @@ file is an error, not a fall-through to the next name.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPENOUTBOX_CLOUDFLARE_TOKEN` | none | Enables sender domain automation (SES identity and DNS records) and the ACME DNS challenge. With `OPENOUTBOX_SENDER=ses`, the leader sets up registered domains: it checks a domain again every minute while it is being set up, every 6 hours once it is ready, and every hour when it is not on Cloudflare. |
+| `OPENOUTBOX_CLOUDFLARE_TOKEN` | none | Lets the leader write the DNS records of domains in the token's Cloudflare account (auto DNS mode), and enables the ACME DNS challenge. Other domains, and every domain without a token, are in the manual DNS mode: you publish the records. |
+
+With `OPENOUTBOX_SENDER=ses` the leader checks registered domains (every 30 seconds for due ones) in both modes, with no
+further setting. It creates a missing SES identity; in the manual mode an identity that already exists is only read,
+never changed by the checks, and the records it asks for follow that identity's settings. See
+[AWS setup](/aws-setup/#domains-on-another-dns-provider-mixed-mode).
+
+## Settings in the database
+
+Some settings belong to one application or one domain. They are not environment variables: they are kept in
+PostgreSQL, changed in the admin UI or with the admin API, and every change is audited.
+
+| Setting | Of | Default | Meaning |
+|---|---|---|---|
+| MAIL FROM label | domain | `send` | The custom MAIL FROM domain is `<label>.<domain>`, or off. See [MAIL FROM domain](/aws-setup/#mail-from-domain). |
+| Default From, display name | application | none | Used when a request has no From address or no display name. See [Default From](/concepts/applications/#default-from). |
+| Reply-To mode | application | `sender_domains` (`any` for applications that existed before) | Which Reply-To addresses requests may set. See [Reply-To policy](/concepts/applications/#reply-to-policy). |
 
 ## Data and secrets
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `OPENOUTBOX_RETENTION` | `dry-run` | `off`, `dry-run` (runs the same SQL, then rolls back) or `on`. See [Retention](/concepts/retention/). |
+| `OPENOUTBOX_RETENTION_CONTENT_DAYS` | `7` | Days a message's body, extra headers and attachments are kept (1 to 30). |
+| `OPENOUTBOX_RETENTION_HASH_DAYS` | `30` | Days until recipients and reply-to are replaced by their HMACs and the subject is cleared (1 to 90). |
+| `OPENOUTBOX_RETENTION_ROWS_DAYS` | `396` | Days a message row and its events are kept (13 months; 30 to 730). |
+| `OPENOUTBOX_RETENTION_SUPPRESSION_DAYS` | `1096` | Days a suppression is kept after the address's last bounce or complaint (3 years; 365 to 3650). |
 | `OPENOUTBOX_VAULT_AGE_RECIPIENTS` | none | `admin token-create` seals the new secret to these age recipients instead of printing it. |
+
+A value out of its range stops the start. The admin UI can override the retention mode and the four periods at runtime
+(they are kept in the database); the retention job reads the effective values at every run, and the admin API shows
+each value with its source (`db` or `env`). Removing the override in the admin UI brings the environment value back.
+
+## Admin UI
+
+The admin UI and its API (`/admin/`, `/admin/api/`) are always on, on their own listener, `:8081` by default, apart
+from the API on `:8080`. Open it by the server's address (`http://<server>:8081/admin/`) or put it behind your reverse
+proxy. No origin has to be configured: the panel serves the host and scheme the browser used, refuses requests whose
+`Origin` is another one, and ties each session to the origin it was signed in on. Create the first user with
+[`openoutbox user create`](/admin-commands/#admin-ui-users).
+
+::: warning
+Over plain `http` the password and the session cookie cross the network unencrypted. Open the panel by address only
+on a network you trust (a VPN, an SSH tunnel), or put a reverse proxy with TLS in front of it. Over `https` the session
+cookie is `Secure` with the `__Host-` prefix; over `http` it is a host-only `oob_admin` cookie (`HttpOnly`,
+`SameSite=Strict`).
+
+Browsers do not keep cookies apart by port. Opened by `http://<address>:8081`, the panel's cookie is also sent to
+every other service on that address, on any port: any of them can read the session cookie and act as the signed-in
+user. Use `https` with a name of its own, or keep the panel on a private network that runs nothing else you do not
+trust.
+:::
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OPENOUTBOX_ADMIN_LISTEN` | `:8081` | The admin UI's listener. |
+| `OPENOUTBOX_ADMIN_PUBLIC_URL` | none | The admin UI's origin as the browser sees it, for example `https://outbox.example.com` (no path). Optional; required with single sign-on, for the redirect URL. When set, password links are printed as full URLs instead of a path. |
+| `OPENOUTBOX_ADMIN_SESSION_TTL` | `12h` | Idle timeout of a session (`5m` to `720h`); the panel's own background refreshes do not count as activity. A password session ends 30 days after sign-in at the latest, a single sign-on session 12 hours after it (the panel then goes back through the identity provider). |
+| `OPENOUTBOX_ADMIN_AUTH_LOCAL` | `true` | Password sign-in. Turn it off to allow single sign-on only. |
+| `OPENOUTBOX_ADMIN_TRUSTED_PROXIES` | none | Comma separated addresses or CIDRs of reverse proxies whose `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` are trusted (the client address for the sign-in rate limit; the host and scheme the browser used). From any other peer these headers are ignored, and from a listed one only the right-most value counts (the one the proxy set). Set it when a proxy terminates TLS or changes the host. List the proxy's exact address, not a private range: any other host or container in a listed range could claim a client address or an origin. |
+| `OPENOUTBOX_OIDC_ISSUER` | none | OpenID Connect issuer URL (Authentik, Keycloak, any provider with discovery). Turns single sign-on on. Needs `OPENOUTBOX_ADMIN_PUBLIC_URL`; the redirect URL to register is `<OPENOUTBOX_ADMIN_PUBLIC_URL>/admin/auth/oidc/callback`. |
+| `OPENOUTBOX_OIDC_CLIENT_ID` | none | Required with the issuer. |
+| `OPENOUTBOX_OIDC_CLIENT_SECRET` | none | Required with the issuer. Use the `_FILE` form. |
+| `OPENOUTBOX_OIDC_SCOPES` | `openid email profile` | Space or comma separated. |
+| `OPENOUTBOX_OIDC_GROUPS_CLAIM` | `groups` | The claim (ID token or userinfo) that lists the user's groups. |
+| `OPENOUTBOX_OIDC_ADMIN_GROUP` | none | Members of this group are admins, everyone else a viewer; checked at every sign-in. Without it, roles are set in the admin UI. |
+| `OPENOUTBOX_OIDC_AUTO_CREATE` | `false` | Create an unknown user (as a viewer) at the first sign-in. Otherwise only invited users and admin group members get in. |
+| `OPENOUTBOX_OIDC_LINK_EXISTING` | `false` | Let a provider-verified email take over an account that already signed in with a password. |
+| `OPENOUTBOX_OIDC_BUTTON_LABEL` | `Single sign-on` | Text of the sign-in button. |
 
 ## Observability
 
