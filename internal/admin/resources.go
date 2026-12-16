@@ -567,7 +567,7 @@ func (s *Server) setMailFrom(w http.ResponseWriter, r *http.Request) error {
 		}
 		if inUse != "" {
 			return newErr(http.StatusConflict, "mail_from_name_in_use",
-				"%s already has %s. A MAIL FROM domain needs exactly one MX record, SES's, and one SPF record, and must not "+
+				"the name %s already has %s. A MAIL FROM domain needs exactly one MX record, SES's, and one SPF record, and must not "+
 					"receive mail. Pick another label, or remove those records first", mf, inUse)
 		}
 	}
