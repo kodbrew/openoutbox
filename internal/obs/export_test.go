@@ -106,14 +106,8 @@ func TestExportSurvivesClosedKeepAliveConnection(t *testing.T) {
 	if served != 2 || strings.Contains(logs, "telemetry.export_failed") {
 		t.Fatalf("served %d exports, logs: %s", served, logs)
 	}
-
-	// Control: the same race without the retry loses the second export (the exporter's own retry covers only
-	// HTTP 429/502/503/504 and temporary network errors, and net/http does not replay a POST).
-	plain := &http.Client{Transport: &http.Transport{IdleConnTimeout: exportIdleTimeout}, Timeout: exportTimeout}
-	logs, served = exportTwice(t, plain)
-	if served != 1 || !strings.Contains(logs, "telemetry.export_failed") {
-		t.Fatalf("control: served %d, logs: %s", served, logs)
-	}
+	// No control run without the retry: from otel v1.48 the exporter's own retry also recovers this race, so a
+	// plain client would pass too. The retry wrapper stays for older exporters and other stale-connection cases.
 }
 
 func noEnv(string) (string, bool) { return "", false }
