@@ -183,6 +183,45 @@ func (s *Store) ReservedOwner(ctx context.Context, address string) (string, erro
 	return owner, err
 }
 
+// LockSenderAddress takes a transaction-scoped lock on a sender address (call it inside InTx, before reading the
+// address's reservation). The admin API's reserve and exact-rule paths both take it, so a rule check never passes on a
+// reservation another transaction is about to commit.
+func (s *Store) LockSenderAddress(ctx context.Context, address string) error {
+	a, err := policy.NormalizeAddress(address)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('openoutbox:sender_address:' || $1, 0))`, a)
+	return err
+}
+
+// ClaimSender reserves address for appID unless another application holds it, and returns that application's slug
+// then ("" when the address is now, or already was, appID's). Unlike ReserveSender it never moves a reservation: two
+// concurrent claims cannot both win, as the insert does nothing on a conflict and the owner is read after it. Call it
+// inside InTx; it takes LockSenderAddress.
+func (s *Store) ClaimSender(ctx context.Context, appID uuid.UUID, address string) (string, error) {
+	a, err := policy.NormalizeAddress(address)
+	if err != nil {
+		return "", err
+	}
+	if err := s.LockSenderAddress(ctx, a); err != nil {
+		return "", err
+	}
+	tag, err := s.db.Exec(ctx, `INSERT INTO reserved_senders (address, app_id) VALUES ($1, $2) ON CONFLICT (address) DO NOTHING`,
+		a, appID)
+	if err != nil || tag.RowsAffected() == 1 {
+		return "", err
+	}
+	var owner string
+	var mine bool
+	err = s.db.QueryRow(ctx, `SELECT a.slug, v.app_id = $2 FROM reserved_senders v JOIN apps a ON a.id = v.app_id
+		WHERE v.address = $1`, a, appID).Scan(&owner, &mine)
+	if err != nil || mine {
+		return "", err
+	}
+	return owner, nil
+}
+
 // UpdateApp changes an application's name, priorities, weight, limits, acts-for list, default sender and Reply-To
 // policy (by slug). An empty ReplyToMode keeps the current one.
 func (s *Store) UpdateApp(ctx context.Context, a App) error {

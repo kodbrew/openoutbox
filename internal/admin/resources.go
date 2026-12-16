@@ -319,8 +319,12 @@ func (s *Server) addRule(w http.ResponseWriter, r *http.Request) error {
 	return s.appChange(w, r, "app.rule_add", rule.String(), func(tx *store.Store, a store.App) error {
 		// An exact address reserved for another application could never be used by this one: refused, as the API's
 		// RegisterSender does. A domain or prefix rule that matches such an address is fine; the address stays
-		// reserved and the application view lists the overlap.
+		// reserved and the application view lists the overlap. The address lock, which reserve takes too, keeps a
+		// concurrent reservation from landing between the check and the insert.
 		if rule.Address != "" {
+			if err := tx.LockSenderAddress(r.Context(), rule.Address); err != nil {
+				return err
+			}
 			if owner, err := tx.ReservedOwner(r.Context(), rule.Address); err != nil {
 				return err
 			} else if owner != "" && owner != a.Slug {
@@ -385,13 +389,14 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return s.appChange(w, r, "app.reserve", b.Address, func(tx *store.Store, a store.App) error {
-		// An address reserved for another application is not taken over silently: release it there first.
-		if owner, err := tx.ReservedOwner(r.Context(), b.Address); err != nil {
+		// An address reserved for another application is not taken over silently, also by a concurrent request:
+		// release it there first.
+		if owner, err := tx.ClaimSender(r.Context(), a.ID, b.Address); err != nil {
 			return err
-		} else if owner != "" && owner != a.Slug {
+		} else if owner != "" {
 			return newErr(http.StatusConflict, "reserved_by_other", "the address is reserved for the application %s; release it there first", owner)
 		}
-		return tx.ReserveSender(r.Context(), a.ID, b.Address)
+		return nil
 	})
 }
 

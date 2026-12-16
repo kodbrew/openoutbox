@@ -174,6 +174,8 @@ func (s *Store) SetRulePriorities(ctx context.Context, appID uuid.UUID, rule str
 	return err
 }
 
+// ReserveSender reserves address for appID, taking it from another application that holds it: the admin CLI's
+// reserve command, which moves a reservation on purpose. The admin API uses ClaimSender, which refuses that.
 func (s *Store) ReserveSender(ctx context.Context, appID uuid.UUID, address string) error {
 	a, err := policy.NormalizeAddress(address)
 	if err != nil {

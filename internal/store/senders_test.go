@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/kodbrew/openoutbox/internal/policy"
 	"github.com/kodbrew/openoutbox/internal/store"
 )
@@ -182,5 +184,47 @@ func TestReplyToPolicyStored(t *testing.T) {
 	// An unknown application allows no Reply-To.
 	if pol, err := f.s.SenderPolicy(ctx, "nobody"); err != nil || pol.CheckReplyTo("x@acme.example") == nil {
 		t.Fatalf("unknown application = %+v, %v", pol, err)
+	}
+}
+
+// ClaimSender reserves a free address, is idempotent for its owner and never moves a reservation (it names the owner);
+// ReserveSender, the CLI's path, still does. It runs with the production role's privileges (the advisory lock).
+func TestClaimSender(t *testing.T) {
+	f := setupApp(t)
+	ctx := context.Background()
+	claim := func(appID uuid.UUID, addr string) string {
+		t.Helper()
+		var owner string
+		if err := f.s.InTx(ctx, func(tx *store.Store) (err error) {
+			owner, err = tx.ClaimSender(ctx, appID, addr)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return owner
+	}
+	if got := claim(f.app.ID, "NoReply@Acme.example"); got != "" {
+		t.Fatalf("free address: %q", got)
+	}
+	if got := claim(f.app.ID, "noreply@acme.example"); got != "" {
+		t.Fatalf("again for its owner: %q", got)
+	}
+	if got := claim(f.authApp.ID, "noreply@acme.example"); got != "acme" {
+		t.Fatalf("another application's: %q", got)
+	}
+	if owner, err := f.s.ReservedOwner(ctx, "noreply@acme.example"); err != nil || owner != "acme" {
+		t.Fatalf("owner after a refused claim: %q %v", owner, err)
+	}
+	if err := f.s.InTx(ctx, func(tx *store.Store) error {
+		_, err := tx.ClaimSender(ctx, f.app.ID, "not an address")
+		return err
+	}); !errors.Is(err, policy.ErrInvalidAddress) {
+		t.Fatalf("invalid address: %v", err)
+	}
+	if err := f.s.ReserveSender(ctx, f.authApp.ID, "noreply@acme.example"); err != nil {
+		t.Fatal(err)
+	}
+	if owner, err := f.s.ReservedOwner(ctx, "noreply@acme.example"); err != nil || owner != "sso" {
+		t.Fatalf("owner after ReserveSender: %q %v", owner, err)
 	}
 }
