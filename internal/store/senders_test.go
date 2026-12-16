@@ -1,0 +1,72 @@
+package store_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/kodbrew/openoutbox/internal/policy"
+)
+
+// Prefix rules are stored and read back like the other rules, allow what they should through SenderPolicy, are not
+// listed as exact senders, and their overlaps with other applications' reserved addresses are reported.
+func TestPrefixRulesAndOverlaps(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	for _, step := range []error{
+		f.s.AddSenderRule(ctx, f.app.ID, "NoReply-*@Acme.example"),
+		f.s.AddSenderRule(ctx, f.app.ID, "billing@acme.example"),
+		f.s.AddSenderRule(ctx, f.authApp.ID, "noreply-login@acme.example"),
+		f.s.ReserveSender(ctx, f.authApp.ID, "noreply-login@acme.example"),
+		f.s.SetDomainStatus(ctx, "acme.example", "ready", ""),
+	} {
+		if step != nil {
+			t.Fatal(step)
+		}
+	}
+	if err := f.s.AddSenderRule(ctx, f.app.ID, "no*reply@acme.example"); !errors.Is(err, policy.ErrInvalidAddress) {
+		t.Fatalf("a star inside the local part: %v", err)
+	}
+	pol, err := f.s.SenderPolicy(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for addr, want := range map[string]error{
+		"noreply-orders@acme.example": nil,
+		"billing@acme.example":        nil,
+		"noreply@acme.example":        policy.ErrSenderNotAllowed,
+		"noreply-login@acme.example":  policy.ErrSenderReserved,
+	} {
+		if err := pol.Check(addr); !errors.Is(err, want) && !(err == nil && want == nil) {
+			t.Errorf("Check(%s) = %v, want %v", addr, err, want)
+		}
+	}
+	senders, err := f.s.ListSenders(ctx, "acme")
+	if err != nil || len(senders) != 1 || senders[0].Address != "billing@acme.example" {
+		t.Fatalf("exact senders = %+v, %v", senders, err)
+	}
+	a, err := f.s.AppInfoBySlug(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := policy.Overlap{App: "acme", Rule: "noreply-*@acme.example", Address: "noreply-login@acme.example", Owner: "sso"}
+	if len(a.Overlaps) != 1 || a.Overlaps[0] != want {
+		t.Fatalf("acme overlaps = %+v", a.Overlaps)
+	}
+	// The owner sees the same overlap from its side; ListApps fills it too.
+	apps, err := f.s.ListApps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range apps {
+		if len(x.Overlaps) != 1 || x.Overlaps[0] != want {
+			t.Errorf("%s overlaps = %+v", x.Slug, x.Overlaps)
+		}
+	}
+	if owner, err := f.s.ReservedOwner(ctx, "NoReply-Login@acme.example"); err != nil || owner != "sso" {
+		t.Fatalf("reserved owner = %q, %v", owner, err)
+	}
+	if owner, err := f.s.ReservedOwner(ctx, "free@acme.example"); err != nil || owner != "" {
+		t.Fatalf("not reserved = %q, %v", owner, err)
+	}
+}

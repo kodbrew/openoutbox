@@ -1192,3 +1192,50 @@ func TestDomainMailFromSetting(t *testing.T) {
 		t.Fatalf("audit rows = %v", got)
 	}
 }
+
+// Sender rules in the panel: prefix rules, the rule forms refused, and the conflicts with reserved addresses of other
+// applications (an exact rule or a reservation is refused, a domain or prefix rule is listed as an overlap).
+func TestSenderRulesAndReservedConflicts(t *testing.T) {
+	e := newEnv(t)
+	adminS := e.login("root@example.org")
+	if w := e.do(adminS, "POST", "/admin/api/apps", map[string]any{"slug": "beta", "name": "Beta"}); w.Code != 201 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(adminS, "POST", "/admin/api/apps/acme/reserved", map[string]any{"address": "noreply-login@acme.example"}); w.Code != 200 {
+		t.Fatalf("reserve: %d %s", w.Code, w.Body)
+	}
+	var res struct {
+		App appView `json:"app"`
+	}
+	w := e.do(adminS, "POST", "/admin/api/apps/beta/rules", map[string]any{"rule": " NoReply-*@Acme.example "})
+	decodeBody(t, w, &res)
+	if w.Code != 200 || len(res.App.SenderRules) != 1 || res.App.SenderRules[0] != "noreply-*@acme.example" {
+		t.Fatalf("prefix rule: %d %s", w.Code, w.Body)
+	}
+	if len(res.App.Overlaps) != 1 || res.App.Overlaps[0].Address != "noreply-login@acme.example" || res.App.Overlaps[0].Owner != "acme" {
+		t.Fatalf("overlaps = %+v", res.App.Overlaps)
+	}
+	for _, bad := range []string{"no*reply@acme.example", "*x@acme.example", "-*@acme.example", "x*@acme", "acme.example"} {
+		if w := e.do(adminS, "POST", "/admin/api/apps/beta/rules", map[string]any{"rule": bad}); w.Code != 400 || errCode(t, w) != "invalid_rule" {
+			t.Errorf("rule %q: %d %s", bad, w.Code, w.Body)
+		}
+	}
+	if w := e.do(adminS, "POST", "/admin/api/apps/beta/rules", map[string]any{"rule": "noreply-login@acme.example"}); w.Code != 409 ||
+		errCode(t, w) != "sender_reserved" {
+		t.Fatalf("exact rule on another application's reserved address: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(adminS, "POST", "/admin/api/apps/beta/reserved", map[string]any{"address": "noreply-login@acme.example"}); w.Code != 409 ||
+		errCode(t, w) != "reserved_by_other" {
+		t.Fatalf("reserving another application's address: %d %s", w.Code, w.Body)
+	}
+	// Reserving it again for its owner is fine; the owner's view lists the other application's overlapping rule.
+	w = e.do(adminS, "POST", "/admin/api/apps/acme/reserved", map[string]any{"address": "noreply-login@acme.example"})
+	decodeBody(t, w, &res)
+	if w.Code != 200 || len(res.App.Overlaps) != 1 || res.App.Overlaps[0].App != "beta" {
+		t.Fatalf("owner view: %d %s", w.Code, w.Body)
+	}
+	// The prefix rule can be removed by its own text.
+	if w := e.do(adminS, "DELETE", "/admin/api/apps/beta/rules/noreply-*@acme.example", nil); w.Code != 200 {
+		t.Fatalf("remove: %d %s", w.Code, w.Body)
+	}
+}

@@ -185,11 +185,11 @@ func (s *Store) GetSender(ctx context.Context, appSlug, address string) (SenderV
 	return v, err
 }
 
-// ListSenders returns the application's exact-address senders.
+// ListSenders returns the application's exact-address senders (not its domain or prefix rules).
 func (s *Store) ListSenders(ctx context.Context, appSlug string) ([]SenderView, error) {
 	rows, err := s.db.Query(ctx, `SELECT r.rule, `+domainCols+`
 		FROM sender_rules r JOIN apps a ON a.id = r.app_id JOIN domains d ON d.domain = split_part(r.rule, '@', 2)
-		WHERE a.slug = $1 AND r.rule NOT LIKE '*@%' ORDER BY r.rule`, appSlug)
+		WHERE a.slug = $1 AND strpos(r.rule, '*') = 0 ORDER BY r.rule`, appSlug)
 	if err != nil {
 		return nil, err
 	}

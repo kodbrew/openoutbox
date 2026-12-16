@@ -34,13 +34,20 @@ type appView struct {
 	ReputationReason   string     `json:"reputation_reason"`
 	ReputationPausedAt *time.Time `json:"reputation_paused_at"`
 	CreatedAt          time.Time  `json:"created_at"`
+	// Overlaps: this application's rules that match an address reserved for another one, and other applications'
+	// rules that match an address reserved for this one. The reservation wins in both.
+	Overlaps []policy.Overlap `json:"overlaps"`
 }
 
 func viewApp(a store.AppInfo) appView {
+	ov := a.Overlaps
+	if ov == nil {
+		ov = []policy.Overlap{}
+	}
 	return appView{Slug: a.Slug, Name: a.Name, MaxPriority: a.MaxPriority, DefaultPriority: a.DefaultPriority, Weight: a.Weight,
 		HourlyLimit: a.HourlyLimit, DailyLimit: a.DailyLimit, ActsFor: a.ActsFor, SenderZones: a.SenderZones,
 		SenderRules: a.Rules, Reserved: a.Reserved, ReputationPaused: a.ReputationPaused, ReputationReason: a.ReputationReason,
-		ReputationPausedAt: a.ReputationPausedAt, CreatedAt: a.CreatedAt}
+		ReputationPausedAt: a.ReputationPausedAt, CreatedAt: a.CreatedAt, Overlaps: ov}
 }
 
 func (s *Server) listApps(w http.ResponseWriter, r *http.Request) error {
@@ -199,8 +206,23 @@ func (s *Server) addRule(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &b); err != nil {
 		return err
 	}
-	return s.appChange(w, r, "app.rule_add", b.Rule, func(tx *store.Store, a store.App) error {
-		return tx.AddSenderRule(r.Context(), a.ID, b.Rule)
+	rule, err := policy.ParseRule(b.Rule)
+	if err != nil {
+		return newErr(http.StatusBadRequest, "invalid_rule",
+			"a rule is local@domain, *@domain for the whole domain, or prefix*@domain (e.g. noreply-*@example.com)")
+	}
+	return s.appChange(w, r, "app.rule_add", rule.String(), func(tx *store.Store, a store.App) error {
+		// An exact address reserved for another application could never be used by this one: refused, as the API's
+		// RegisterSender does. A domain or prefix rule that matches such an address is fine; the address stays
+		// reserved and the application view lists the overlap.
+		if rule.Address != "" {
+			if owner, err := tx.ReservedOwner(r.Context(), rule.Address); err != nil {
+				return err
+			} else if owner != "" && owner != a.Slug {
+				return newErr(http.StatusConflict, "sender_reserved", "%s is reserved for the application %s", rule.Address, owner)
+			}
+		}
+		return tx.AddSenderRule(r.Context(), a.ID, rule.String())
 	})
 }
 
@@ -219,6 +241,12 @@ func (s *Server) reserve(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return s.appChange(w, r, "app.reserve", b.Address, func(tx *store.Store, a store.App) error {
+		// An address reserved for another application is not taken over silently: release it there first.
+		if owner, err := tx.ReservedOwner(r.Context(), b.Address); err != nil {
+			return err
+		} else if owner != "" && owner != a.Slug {
+			return newErr(http.StatusConflict, "reserved_by_other", "the address is reserved for the application %s; release it there first", owner)
+		}
 		return tx.ReserveSender(r.Context(), a.ID, b.Address)
 	})
 }

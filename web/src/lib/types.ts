@@ -1,5 +1,7 @@
 // JSON shapes of the admin API (internal/admin). Times are RFC 3339 strings.
 
+import type { Overlap } from './senders'
+
 export type Role = 'admin' | 'viewer'
 
 export interface User {
@@ -45,6 +47,8 @@ export interface App {
   reputation_reason: string
   reputation_paused_at: string | null
   created_at: string
+  /** Rules that match an address reserved for another application (the reservation wins). */
+  overlaps: Overlap[] | null
 }
 
 export type DomainStatus = 'pending' | 'verifying' | 'ready' | 'broken' | 'external'

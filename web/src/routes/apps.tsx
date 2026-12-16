@@ -14,6 +14,8 @@ import { Confirm } from '@/components/confirm'
 import { DomainStatusBadge } from '@/components/status'
 import { RateMeter } from '@/components/meter'
 import { resumeRule, stopReason } from '@/lib/reputation'
+import { describeRule, reservedOverlaps, ruleError, shadowedRules } from '@/lib/senders'
+import { OverlapNote } from '@/components/sender-overlaps'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
@@ -262,8 +264,20 @@ function AppDialog({ open, onOpenChange, app, apps }: { open: boolean; onOpenCha
   )
 }
 
-/** Adds one value (a rule, an address) with a small inline form. */
-function AddInline({ label, placeholder, onAdd, hint }: { label: string; placeholder: string; onAdd: (v: string) => Promise<void>; hint?: string }) {
+/** Adds one value (a rule, an address) with a small inline form. validate returns why a value is refused, or ''. */
+function AddInline({
+  label,
+  placeholder,
+  onAdd,
+  hint,
+  validate,
+}: {
+  label: string
+  placeholder: string
+  onAdd: (v: string) => Promise<void>
+  hint?: string
+  validate?: (v: string) => string
+}) {
   const [v, setV] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<unknown>(null)
@@ -272,6 +286,11 @@ function AddInline({ label, placeholder, onAdd, hint }: { label: string; placeho
       className="space-y-1.5 border-t border-rule px-4 py-3"
       onSubmit={async (e) => {
         e.preventDefault()
+        const invalid = validate?.(v.trim())
+        if (invalid) {
+          setErr(invalid)
+          return
+        }
         setBusy(true)
         setErr(null)
         try {
@@ -304,12 +323,14 @@ function ValueList({
   onRemove,
   removeLabel,
   icon,
+  describe,
 }: {
   values: string[]
   empty: string
   onRemove?: (v: string) => void
   removeLabel: string
   icon: React.ReactNode
+  describe?: (v: string) => string
 }) {
   if (values.length === 0) return <p className="px-4 py-3 text-[13px] text-muted">{empty}</p>
   return (
@@ -317,7 +338,10 @@ function ValueList({
       {values.map((v) => (
         <li key={v} className="flex items-center gap-2 px-4 py-2">
           <span className="text-muted [&_svg]:size-3.5">{icon}</span>
-          <Mono className="min-w-0 flex-1 break-all text-ink">{v}</Mono>
+          <span className="min-w-0 flex-1">
+            <Mono className="break-all text-ink">{v}</Mono>
+            {describe && <span className="block text-[12px] text-muted">{describe(v)}</span>}
+          </span>
           {onRemove && (
             <Button size="icon" variant="ghost" aria-label={`${removeLabel} ${v}`} onClick={() => onRemove(v)}>
               <Trash2 />
@@ -483,18 +507,24 @@ export function AppPage() {
         </Panel>
 
         <Panel>
-          <PanelHeader title="Sender rules" description="Addresses this application may send from: local@domain, or *@domain for the whole domain." />
+          <PanelHeader
+            title="Sender rules"
+            description="Addresses this application may send from: local@domain, *@domain for the whole domain, or prefix*@domain for the addresses that start with a prefix."
+          />
           <ValueList
             values={a?.sender_rules ?? []}
             empty="No rules: this application cannot send yet."
             icon={<AtSign />}
             removeLabel="Remove rule"
+            describe={describeRule}
             onRemove={isAdmin ? (v) => setRemoving({ kind: 'rule', value: v }) : undefined}
           />
+          {a && <OverlapNote overlaps={shadowedRules(a.slug, a.overlaps)} side="rules" />}
           <AdminOnly>
             <AddInline
               label="New sender rule"
-              placeholder="*@example.com or no-reply@example.com"
+              placeholder="*@example.com, noreply-*@example.com or no-reply@example.com"
+              validate={ruleError}
               onAdd={async (rule) => {
                 await post(`/apps/${seg(slug)}/rules`, { rule })
                 await refresh()
@@ -513,6 +543,7 @@ export function AppPage() {
             removeLabel="Release address"
             onRemove={isAdmin ? (v) => setRemoving({ kind: 'reserved', value: v }) : undefined}
           />
+          {a && <OverlapNote overlaps={reservedOverlaps(a.slug, a.overlaps)} side="reserved" />}
           <AdminOnly>
             <AddInline
               label="Address to reserve"

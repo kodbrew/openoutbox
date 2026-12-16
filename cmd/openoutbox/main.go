@@ -510,7 +510,7 @@ func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintf(out, "app %s created (%s)\n", a.Slug, a.ID)
 		return nil
 	case "rule-add", "reserve":
-		val := fs.String("value", "", "rule (local@domain or *@domain) or address to reserve")
+		val := fs.String("value", "", "rule (local@domain, *@domain or prefix*@domain) or address to reserve")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}

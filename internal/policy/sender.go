@@ -2,8 +2,10 @@
 package policy
 
 import (
+	"cmp"
 	"errors"
 	"net/mail"
+	"slices"
 	"strings"
 )
 
@@ -14,18 +16,57 @@ var (
 	ErrDomainNotReady   = errors.New("policy: sender domain not ready")
 )
 
-// Rule allows one exact address or every address of one domain (not its subdomains). Exactly one field is set.
+// Rule allows one exact address (Address), every address of one domain (Domain; not its subdomains), or the addresses
+// of one domain whose local part starts with Prefix (Domain and Prefix). Address is set alone, or Domain is.
 type Rule struct {
 	Address string
 	Domain  string
+	Prefix  string
 }
 
 // String returns the rule in the form ParseRule reads.
 func (r Rule) String() string {
 	if r.Domain != "" {
-		return "*@" + r.Domain
+		return r.Prefix + "*@" + r.Domain
 	}
 	return r.Address
+}
+
+// RuleDomain is the domain the rule allows addresses of.
+func (r Rule) RuleDomain() string {
+	if r.Domain != "" {
+		return r.Domain
+	}
+	return DomainOf(r.Address)
+}
+
+// Matches reports whether the rule allows addr, a normalized address (NormalizeAddress).
+func (r Rule) Matches(addr string) bool {
+	if r.Domain == "" {
+		return r.Address == addr
+	}
+	local, domain, ok := strings.Cut(addr, "@")
+	return ok && domain == r.Domain && strings.HasPrefix(local, r.Prefix)
+}
+
+// maxPrefix bounds a prefix rule's prefix (a local part has at most 64 characters).
+const maxPrefix = 63
+
+// validPrefix: a prefix rule's prefix is non-empty and uses a safe part of the local-part characters: lower-case
+// letters, digits and . _ + -, starting with a letter or a digit, without "..".
+func validPrefix(p string) bool {
+	if p == "" || len(p) > maxPrefix || strings.Contains(p, "..") {
+		return false
+	}
+	for i, c := range p {
+		switch {
+		case c >= 'a' && c <= 'z' || c >= '0' && c <= '9':
+		case i > 0 && (c == '.' || c == '_' || c == '+' || c == '-'):
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // NormalizeAddress returns the bare address in lower case, or ErrInvalidAddress. A display name, angle brackets,
@@ -63,14 +104,16 @@ func validDomain(d string) bool {
 	return true
 }
 
-// ParseRule reads "local@domain" or "*@domain".
+// ParseRule reads "local@domain", "*@domain" or "prefix*@domain" (e.g. "noreply-*@acme.example": every address of
+// acme.example whose local part starts with "noreply-"). A "*" anywhere else is refused.
 func ParseRule(s string) (Rule, error) {
 	s = strings.ToLower(strings.TrimSpace(s))
-	if d, ok := strings.CutPrefix(s, "*@"); ok {
-		if !validDomain(d) {
+	if local, d, ok := strings.Cut(s, "@"); ok && strings.Contains(local, "*") {
+		prefix, star := strings.CutSuffix(local, "*")
+		if !star || strings.Contains(d, "@") || !validDomain(d) || (prefix != "" && !validPrefix(prefix)) {
 			return Rule{}, ErrInvalidAddress
 		}
-		return Rule{Domain: d}, nil
+		return Rule{Domain: d, Prefix: prefix}, nil
 	}
 	a, err := NormalizeAddress(s)
 	if err != nil {
@@ -96,8 +139,10 @@ type Sender struct {
 	Ready    func(domain string) bool
 }
 
-// Check returns nil when App may send from addr.
-func (p Sender) Check(addr string) error {
+// Allows returns nil when App's rules allow addr and no other application reserved it; the domain's readiness is not
+// looked at (Check does). A reserved address belongs to its owner whatever rule of another application matches it:
+// exact, domain or prefix.
+func (p Sender) Allows(addr string) error {
 	a, err := NormalizeAddress(addr)
 	if err != nil {
 		return err
@@ -105,19 +150,48 @@ func (p Sender) Check(addr string) error {
 	if owner, ok := p.Reserved[a]; ok && owner != p.App {
 		return ErrSenderReserved
 	}
-	domain := DomainOf(a)
-	allowed := false
 	for _, r := range p.Rules {
-		if r.Address == a || (r.Domain != "" && r.Domain == domain) {
-			allowed = true
-			break
+		if r.Matches(a) {
+			return nil
 		}
 	}
-	if !allowed {
-		return ErrSenderNotAllowed
+	return ErrSenderNotAllowed
+}
+
+// Check returns nil when App may send from addr now: Allows, and the address's domain is ready.
+func (p Sender) Check(addr string) error {
+	if err := p.Allows(addr); err != nil {
+		return err
 	}
-	if p.Ready == nil || !p.Ready(domain) {
+	if p.Ready == nil || !p.Ready(DomainOf(addr)) {
 		return ErrDomainNotReady
 	}
 	return nil
+}
+
+// Overlap is a sender rule of one application that matches an address reserved for another: the rule does not allow
+// that address (the reservation wins).
+type Overlap struct {
+	App     string `json:"app"`     // the application with the rule
+	Rule    string `json:"rule"`    // the rule
+	Address string `json:"address"` // the reserved address it matches
+	Owner   string `json:"owner"`   // the application the address is reserved for
+}
+
+// Overlaps lists every rule (by application) that matches an address reserved for another application.
+func Overlaps(rules map[string][]Rule, reserved map[string]string) []Overlap {
+	var out []Overlap
+	for app, rs := range rules {
+		for _, r := range rs {
+			for addr, owner := range reserved {
+				if owner != app && r.Matches(addr) {
+					out = append(out, Overlap{App: app, Rule: r.String(), Address: addr, Owner: owner})
+				}
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b Overlap) int {
+		return cmp.Or(cmp.Compare(a.App, b.App), cmp.Compare(a.Rule, b.Rule), cmp.Compare(a.Address, b.Address))
+	})
+	return out
 }
