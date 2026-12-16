@@ -1,0 +1,137 @@
+/* Shared look of the diagrams. Colours come from the VitePress theme
+   variables, so the drawings follow the light and dark switch. */
+
+.oo-dg {
+  margin: 24px 0;
+  container-type: inline-size;
+}
+
+.oo-dg svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 auto;
+  overflow: visible;
+  font-family: var(--vp-font-family-base);
+}
+
+.oo-dg-narrow {
+  display: none;
+}
+
+@container (max-width: 560px) {
+  .oo-dg-wide {
+    display: none;
+  }
+  .oo-dg-narrow {
+    display: block;
+  }
+}
+
+.oo-dg-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Text */
+.oo-dg text {
+  fill: var(--vp-c-text-1);
+}
+.oo-dg .t-muted {
+  fill: var(--vp-c-text-2);
+}
+.oo-dg .t-strong {
+  font-weight: 600;
+}
+.oo-dg .t-code {
+  font-family: var(--vp-font-family-mono);
+}
+/* Code inside a line of normal text is set slightly smaller to match it. */
+.oo-dg tspan.t-code {
+  font-size: 0.93em;
+}
+
+/* Boxes */
+.oo-dg rect,
+.oo-dg .shape {
+  stroke-width: 1.5;
+}
+.oo-dg .b-node,
+.oo-dg .shape {
+  fill: var(--vp-c-bg);
+  stroke: var(--vp-c-border);
+}
+.oo-dg .b-accent {
+  /* Solid, so lines behind the box do not show through. */
+  fill: color-mix(in srgb, var(--vp-c-brand-1) 12%, var(--vp-c-bg));
+  stroke: var(--vp-c-brand-1);
+}
+.oo-dg .b-note {
+  fill: var(--vp-c-bg-soft);
+  stroke: none;
+}
+.oo-dg .b-group {
+  fill: none;
+  stroke: var(--vp-c-border);
+  stroke-dasharray: 6 4;
+}
+
+/* Lines and arrows */
+.oo-dg .a-line,
+.oo-dg .link {
+  fill: none;
+  stroke: var(--vp-c-text-2);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.oo-dg .a-head,
+.oo-dg .dot {
+  fill: var(--vp-c-text-2);
+}
+.oo-dg .a-dashed .a-line {
+  stroke-dasharray: 6 5;
+}
+.oo-dg .a-accent .a-line {
+  stroke: var(--vp-c-brand-1);
+}
+.oo-dg .a-accent .a-head {
+  fill: var(--vp-c-brand-1);
+}
+.oo-dg .lifeline {
+  stroke: var(--vp-c-border);
+  stroke-width: 1.5;
+  stroke-dasharray: 1 5;
+  stroke-linecap: round;
+}
+.oo-dg .activation {
+  fill: color-mix(in srgb, var(--vp-c-brand-1) 12%, var(--vp-c-bg));
+  stroke: var(--vp-c-brand-1);
+  stroke-width: 1.5;
+}
+.oo-dg .sep {
+  stroke: var(--vp-c-divider);
+  stroke-width: 1;
+}
+.oo-dg .ring {
+  fill: none;
+  stroke: var(--vp-c-text-2);
+  stroke-width: 1.5;
+}
+/* Background behind a label that sits on a line. */
+.oo-dg .knock {
+  fill: var(--vp-c-bg);
+  stroke: none;
+}
+/* Subscript digits (h1, canonical1). Real subscript characters are tiny
+   in most code fonts, so these are smaller digits set lower. */
+.oo-dg .sub {
+  font-size: 0.72em;
+}

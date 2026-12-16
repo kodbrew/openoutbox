@@ -32,6 +32,10 @@ Further checks: `make vulncheck` (govulncheck) and `make security` (govulncheck 
 
 The TypeScript SDK is in `sdk/ts`: `npm ci && npm test && npm run build`.
 
+The documentation site is in `docs/` (VitePress): `cd docs && npm ci && npm run dev`, and `npm run build` checks it for
+dead links. The diagrams are Vue components in `docs/.vitepress/theme/diagrams`; after changing one that the README
+shows, run `npm run build && npm run readme-diagrams` to update the README's SVG files.
+
 To run the whole service locally, see `compose.yaml` (it starts PostgreSQL and OpenOutbox with the `log` sender, which
 sends nothing).
 
