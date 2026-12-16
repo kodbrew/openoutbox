@@ -245,7 +245,13 @@ export function DnsCardView({
                 )}
               </Note>
             )}
-            {d && !d.ses_identity && (
+            {d && !d.ses_identity && automationOff && !unchecked && (
+              <Note tone="amber" icon={<Info />} title="No DKIM records yet">
+                This server runs no domain checks, so it creates no SES identity. The three DKIM records (CNAME) appear
+                here once a server that sends through SES has checked the domain.
+              </Note>
+            )}
+            {d && !d.ses_identity && !automationOff && (
               <Note tone="amber" icon={<Info />} title="DKIM records come after the first check">
                 OpenOutbox creates the SES identity at the domain's first check, usually within a minute. Its three DKIM
                 records (CNAME) appear here then.

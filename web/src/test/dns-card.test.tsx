@@ -120,6 +120,10 @@ describe('DNS setup card', () => {
 
   it('says the DKIM records come after the first check when there is no identity yet', () => {
     expect(render({ data: dns({ ses_identity: false }, []) })).toContain('DKIM records come after the first check')
+    // Without domain checks no identity is ever created here: do not promise one.
+    const off = render({ data: dns({ ses_identity: false }, []), automationOff: true })
+    expect(off).not.toContain('DKIM records come after the first check')
+    expect(off).toContain('No DKIM records yet')
   })
 
   it('shows a loading state before the lookup answers', () => {
@@ -160,6 +164,7 @@ describe('DNS setup card', () => {
     const noIdentity = render({ data: dns({ status: 'ready', detail: 'set by admin', ses_identity: false }, []), automationOff: true })
     expect(noIdentity).toContain('There is no SES identity for it yet')
     expect(noIdentity).toContain('runs no domain checks')
+    expect(noIdentity).not.toContain('DKIM records come after the first check')
     // Every check passed: the plain ready note, whoever set it.
     const ok = [rec({ type: 'CNAME', name: 'a._domainkey.mail.example', value: 'a.dkim.amazonses.com', status: 'ok' })]
     expect(render({ data: dns({ status: 'ready', detail: 'set by admin' }, ok) })).toContain('This domain is ready')
