@@ -4,7 +4,7 @@
 //	openoutbox migrate               apply database migrations
 //	openoutbox healthcheck           exit 0 when the local API answers (container health check)
 //	openoutbox admin <command> ...   applications, sender rules, tokens and operator actions
-//	openoutbox user <command> ...    admin UI users (create, password-link)
+//	openoutbox user password-link    a one-time password link for a locked-out admin (recovery)
 //
 // Configuration is read from the environment (OPENOUTBOX_*, see package env); every variable also has a _FILE form
 // (Docker secret path).
@@ -96,7 +96,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | user <create|password-link> [flags] | admin <noop|app-create|rule-add|reserve|domain-set|domain-dns|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | user password-link [flags] | admin <noop|app-create|rule-add|reserve|domain-set|domain-dns|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
 }
 
 // devMode: OPENOUTBOX_ENV=development (KB_ENV=development is accepted for compatibility).
