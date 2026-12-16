@@ -6,13 +6,13 @@ text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 
 .t-muted { fill: #67676c; } .t-strong { font-weight: 600; } .t-code { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace; } tspan.t-code { font-size: 0.93em; }
 rect, .shape { stroke-width: 1.5; }
 .b-node, .shape { fill: #ffffff; stroke: #c2c2c4; }
-.b-accent { fill: #f9ece6; stroke: #c2410c; }
+.b-accent { fill: #f9e7ef; stroke: #be185d; }
 .b-note { fill: #f6f6f7; stroke: none; }
 .b-group { fill: none; stroke: #c2c2c4; stroke-dasharray: 6 4; }
 .a-line, .link { fill: none; stroke: #67676c; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .a-head, .dot { fill: #67676c; }
 .a-dashed .a-line { stroke-dasharray: 6 5; }
-.a-accent .a-line { stroke: #c2410c; } .a-accent .a-head { fill: #c2410c; }
+.a-accent .a-line { stroke: #be185d; } .a-accent .a-head { fill: #be185d; }
 .sep { stroke: #e2e2e3; stroke-width: 1; }
 .ring { fill: none; stroke: #67676c; stroke-width: 1.5; }
 .knock { fill: #ffffff; stroke: none; }

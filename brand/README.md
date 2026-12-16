@@ -1,8 +1,8 @@
 # OpenOutbox brand kit
 
-The OpenOutbox mark is a ring in Ink, opened at its upper right, with an arrow in **Flare** leaving through the
-opening: mail going out of the box. The ring is the queue that holds every message; the arrow is the message on its
-way. Arrow and ring never touch, so the mark keeps its reading in one colour too. Slogan (draft): *Your mail, safely
+The OpenOutbox mark is OpenConsentry's O ring in Ink with three speed lines in **Rose** behind it: the O on the
+road. The ring ties the two products together; the lines are the message on its way. Lines and ring never touch, so
+the mark keeps its reading in one colour too. Slogan (draft): *Your mail, safely
 on its way.* / *Postanız güvenle yolda.*
 
 OpenOutbox is a sibling of OpenConsentry: the same typefaces, wordmark construction, neutrals and stroke weight, with
@@ -87,29 +87,29 @@ footer names Kodbrew in text ("An open-source project by Kodbrew") next to the O
 
 ### Colour variants
 
-| Variant | Ring and text | Arrow | Ground |
+| Variant | Ring and text | Speed lines | Ground |
 | --- | --- | --- | --- |
-| `color` | Ink | Flare | transparent (light grounds, the default) |
-| `color-on-dark` | Mist | Flare Light | transparent (dark grounds, dark theme) |
+| `color` | Ink | Rose | transparent (light grounds, the default) |
+| `color-on-dark` | Mist | Rose Light | transparent (dark grounds, dark theme) |
 | `black` | Ink | Ink | transparent |
 | `white` | White | White | transparent |
 | `black-on-white` | Ink | Ink | White, padded |
 | `white-on-black` | White | White | Ink, padded |
-| `color-on-white` | Ink | Flare | White, padded |
-| `color-on-ink` | Mist | Flare Light | Ink, padded |
+| `color-on-white` | Ink | Rose | White, padded |
+| `color-on-ink` | Mist | Rose Light | Ink, padded |
 
-- The one-colour variants paint the ring and the arrow in one colour. The space between them is a real gap, so the
-  arrow still reads as leaving the ring.
-- Flare belongs to the arrow (and to "sent" states in the interface). The wordmark is always one colour.
-- On dark grounds the mark switches to the dark-theme tones, Mist and Flare Light; Flare itself is too dark on Ink
-  (3.10:1).
+- The one-colour variants paint the ring and the lines in one colour. The space between them is a real gap, so the
+  lines still read as trailing the ring.
+- Rose belongs to the speed lines (and to "sent" states in the interface). The wordmark is always one colour.
+- On dark grounds the mark switches to the dark-theme tones, Mist and Rose Light; Rose itself is too dark on Ink
+  (2.66:1).
 
 ### Small mark
 
-At small sizes the space between the arrow and the ring closes up under anti-aliasing. `mark-small` is a separate
-drawing, not a scaled copy: a larger ring (radius 10 instead of 8, on the 32 grid) that fills more of the grid,
-strokes 5 instead of 3.8, the ring open ±44° instead of ±42°, and at least 1.95 units between arrow and ring instead
-of 1.44. It is stored on a 16 px grid.
+At small sizes the three lines and the ring run together under anti-aliasing. `mark-small` is a separate drawing,
+not a scaled copy: strokes 4.4 instead of 3.8 (on the 32 grid), the lines 7 units apart instead of 5.7, and 1.7
+units between the lines and the ring instead of 1.3. It is stored on a 16 px grid, where the lines stay 1.3 px
+apart and 0.85 px clear of the ring.
 
 **Below 32 px, use the small mark** (`markSmall.below`). The 16 px mark PNGs, the 16 px layer of `favicon.ico` and
 `favicon.svg` already use it. Grounded small marks keep only 0.25 X of padding: at 16 px
@@ -117,11 +117,9 @@ legibility wins over clear space.
 
 ### Logo construction
 
-- Mark: a circle of radius 8 on a 32 grid, stroke 3.8 (one OpenConsentry link), open ±42° around the arrow's
-  direction, round ends. The arrow points up and to the right at 45°: a shaft from 1.5 units behind the ring's centre
-  to 14 units beyond it, and a head of two strokes 4.6 long at ±45°, all 3.8 wide with round ends. The arrow stays
-  at least 1.44 units clear of the ring (1.55 at the shaft); the build fails below 1.2. The ink is centred on the
-  grid.
+- Mark: a circle of radius 8 on a 32 grid, stroke 3.8 (as OpenConsentry's O). Behind it, three horizontal speed
+  lines 3.8 wide with round ends, 5.7 units apart: the middle one 5.3 long, the outer two 3.4. Each line ends 1.3
+  units before the ring; the build fails below 1.2. The ink is centred on the grid.
 - Wordmark: IBM Plex Sans, "Open" in Regular (400) and "Outbox" in SemiBold (600), tracking −0.015 em, converted to
   outlines.
 - Height: the capitals' ink is 68% of the mark height (1 ÷ 1.47).
@@ -132,7 +130,7 @@ legibility wins over clear space.
 
 ## Clear space
 
-**X = 8 units** of the 32 grid: the ring's radius. That is 25% of the grid and about 37% of the mark height.
+**X = 8 units** of the 32 grid: the ring's radius. That is 25% of the grid and about 40% of the mark height.
 Rule of thumb: leave the ring's radius free around the mark.
 
 - Around the mark: at least **X** on every side.
@@ -160,20 +158,20 @@ If the logo does not fit in 96 px, use the mark alone.
 | --- | --- | --- | --- | --- |
 | **Ink** | `#18203A` | 24 32 58 | C59 M45 Y0 K77 | the ring, text, wordmark, dark ground of icons and social images (`--ink`) |
 | **Paper** | `#F5F6F8` | 245 246 248 | C1 M1 Y0 K3 | light page ground (`--paper`) |
-| **Flare** | `#C2410C` | 194 65 12 | C0 M66 Y94 K24 | the arrow; "sent" states in the interface (`--flare`) |
+| **Rose** | `#BE185D` | 190 24 93 | C0 M87 Y51 K25 | the speed lines; "sent" states in the interface (`--rose`) |
 | **Slate** | `#6B7389` | 107 115 137 | C22 M16 Y0 K46 | secondary text, rules (`--muted`) |
-| **Flare (text)** | `#C2410C` | 194 65 12 | C0 M66 Y94 K24 | accent-toned text on light grounds: Flare itself |
+| **Rose (text)** | `#BE185D` | 190 24 93 | C0 M87 Y51 K25 | accent-toned text on light grounds: Rose itself |
 | **White** | `#FFFFFF` | 255 255 255 | C0 M0 Y0 K0 | document and e-mail surface, one-colour white (`--sheet`) |
 | **Mist** | `#E8EBF3` | 232 235 243 | C5 M3 Y0 K5 | the ring and text on dark grounds (dark-theme `--ink`) |
-| **Flare Light** | `#FB923C` | 251 146 60 | C0 M42 Y76 K2 | the arrow and accents on dark grounds (dark-theme `--flare`) |
+| **Rose Light** | `#F472B6` | 244 114 182 | C0 M53 Y25 K4 | the speed lines and accents on dark grounds (dark-theme `--rose`) |
 | **Night** | `#0E1222` | 14 18 34 | C59 M47 Y0 K87 | dark-theme page ground |
 
-- Ink, Paper, Slate, White, Mist and Night are shared with OpenConsentry; Flare and Flare Light are OpenOutbox's own.
+- Ink, Paper, Slate, White, Mist and Night are shared with OpenConsentry; Rose and Rose Light are OpenOutbox's own.
 - CMYK values are approximate conversions. For large dark areas ask the printer for a rich black built on Ink; small
-  text in Ink can print in 100% K. Get a printed proof, or a spot (Pantone) match, for Flare.
-- Contrast: Ink on Paper 14.86:1; Flare on Paper 4.79:1 and on White 5.18:1, so Flare is safe as text and no darker
+  text in Ink can print in 100% K. Get a printed proof, or a spot (Pantone) match, for Rose.
+- Contrast: Ink on Paper 14.86:1; Rose on Paper 5.58:1 and on White 6.04:1, so Rose is safe as text and no darker
   accent tone is needed. Slate on Paper is 4.38:1: fine for large text and labels, but put small secondary text on
-  White (4.73:1). On dark grounds use Mist (13.48:1 on Ink) and Flare Light (7.10:1 on Ink), never Flare (3.10:1).
+  White (4.73:1). On dark grounds use Mist (13.48:1 on Ink) and Rose Light (6.07:1 on Ink), never Rose (2.66:1).
 
 ---
 
@@ -186,11 +184,11 @@ If the logo does not fit in 96 px, use the mark alone.
 - Use SVG for print.
 
 **Don't**
-- Stretch, skew or rotate the logo (the arrow always points up and to the right).
-- Recolour the ring or the arrow, or swap their colours.
-- Use Flare anywhere else in the logo (the wordmark stays one colour).
+- Stretch, skew or rotate the logo (the lines always trail the ring on its left).
+- Recolour the ring or the lines, or swap their colours.
+- Use Rose anywhere else in the logo (the wordmark stays one colour).
 - Put the light version on a light ground, or the dark version on a dark ground.
-- Add shadows, outlines, gradients or other effects; do not close the ring or join the arrow to it.
+- Add shadows, outlines, gradients or other effects; do not join the lines to the ring or add more lines.
 - Rearrange the mark and the wordmark, or change the gap between them.
 - Retype "OpenOutbox" in another typeface or weight next to the mark.
 
@@ -201,7 +199,7 @@ If the logo does not fit in 96 px, use the mark alone.
 | File | Use |
 | --- | --- |
 | `favicon.ico` | 16 / 32 / 48 px, Ink tile; older browsers and Windows |
-| `favicon.svg` | modern browsers; the small mark switches to Mist and Flare Light under `prefers-color-scheme: dark` |
+| `favicon.svg` | modern browsers; the small mark switches to Mist and Rose Light under `prefers-color-scheme: dark` |
 | `apple-touch-icon.png` | iOS home screen, 180 × 180 |
 | `icon-192.png`, `icon-512.png` | PWA and Android icons (rounded Ink tile) |
 | `icon-maskable-512.png` | Android adaptive icon; the mark stays inside the 80% safe circle |
@@ -229,7 +227,7 @@ In this repository they are also copied to `docs/public/`, the root of the docum
 | `x-header-en.png`, `x-header-tr.png` | 1500 × 500 | logo and slogan centred; the bottom-left (avatar) stays empty |
 | `linkedin-cover-en.png`, `linkedin-cover-tr.png` | 1128 × 191 | logo left, slogan right; the left part (page logo) stays empty |
 
-All on an Ink ground, the accent word in Flare Light, text outlined; the SVG sources sit next to the PNGs.
+All on an Ink ground, the accent word in Rose Light, text outlined; the SVG sources sit next to the PNGs.
 `og:image` needs an absolute URL, for example `https://kodbrew.github.io/openoutbox/og.png` once `og-en.png` is
 published with the documentation site as `docs/public/og.png`, or the raw file in the repository.
 
@@ -264,7 +262,7 @@ data (the same pair as OpenConsentry). Use no other family. E-mail falls back to
 | Code | IBM Plex Mono Medium | 14/20 | 0 |
 
 - Headings in SemiBold with tight tracking; body in Regular at 1.5 line height.
-- Emphasise with weight or with Flare; no italics, no underlines in running text.
+- Emphasise with weight or with Rose; no italics, no underlines in running text.
 - On the web, load the weights above from Google Fonts or use the files in `fonts/`.
 - Both families carry every Turkish letter (ç ğ ı İ ö ş ü and capitals); the build checks the font cmaps.
 
@@ -302,9 +300,10 @@ npm run build   # rebuilds svg/, png/, icons/, social/, email/, preview.html, th
 ```
 
 - Every brand value lives in `scripts/brand.config.mjs` (name, slogans, colours, fonts, guide copy). The mark is drawn
-  in `scripts/openoutbox-mark.mjs`: `OUTBOX` and `OUTBOX_SMALL` hold the ring's radius, stroke and gap and the
-  arrow's width, length, head and angle of the two drawings; every stroke is written as a filled outline, and
-  `clearances()` measures the space between arrow and ring (the build fails if it drops below `minClear`). Derived
+  in `scripts/openoutbox-mark.mjs`: `ROAD` and `ROAD_SMALL` hold the ring's radius and stroke and the speed
+  lines' width, spacing, length and gap of the two drawings; every stroke is written as a filled outline, and
+  `clearances()` measures the space between the lines and the ring and between the lines (the build fails if it drops
+  below `minClear`). Derived
   constants:
   - `scripts/lib/mark.mjs`: `MARK`, `MARK_SMALL`, `X`, `SMALL_GROUND_PAD` (mark geometry)
   - `scripts/lib/lockups.mjs`: `LOGO` (logo ratios)

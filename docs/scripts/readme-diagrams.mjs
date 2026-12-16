@@ -20,8 +20,8 @@ const diagrams = [
 ]
 
 const themes = {
-  light: { text: '#3c3c43', muted: '#67676c', bg: '#ffffff', border: '#c2c2c4', divider: '#e2e2e3', soft: '#f6f6f7', brand: '#c2410c', accentFill: '#f9ece6' },
-  dark: { text: '#dfdfd6', muted: '#a0a0a8', bg: '#16171c', border: '#4a4e55', divider: '#2e2e32', soft: '#22232a', brand: '#fb923c', accentFill: '#33241c' },
+  light: { text: '#3c3c43', muted: '#67676c', bg: '#ffffff', border: '#c2c2c4', divider: '#e2e2e3', soft: '#f6f6f7', brand: '#be185d', accentFill: '#f9e7ef' },
+  dark: { text: '#dfdfd6', muted: '#a0a0a8', bg: '#16171c', border: '#4a4e55', divider: '#2e2e32', soft: '#22232a', brand: '#f472b6', accentFill: '#3a1d2b' },
 }
 
 const sans = `-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif`

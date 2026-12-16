@@ -7,8 +7,8 @@
 // - preview.html copy is Turkish (house structure); the kit README is English because the repository is public and
 //   English-first. Slogans and social images come in TR and EN.
 // - OpenOutbox is a sibling of OpenConsentry: same typefaces, wordmark construction, neutrals and stroke language;
-//   its own colour is a signal orange (Flare) instead of Seal teal.
-import { outbox, OUTBOX, OUTBOX_SMALL } from './openoutbox-mark.mjs';
+//   its own colour is a rose (Rose) instead of Seal teal, and its mark is OpenConsentry's O on the road.
+import { road, ROAD, ROAD_SMALL } from './openoutbox-mark.mjs';
 
 const tr = (v) => String(v).replace('.', ',');
 
@@ -31,22 +31,22 @@ export const BRAND = {
   },
 
   // ── Palette ─────────────────────────────────────────────────────────────────────────────────────────────
-  // Neutrals shared with OpenConsentry. Flare passes 4.5:1 on Paper as text, so the accent-ink role is Flare itself.
+  // Neutrals shared with OpenConsentry. Rose passes 4.5:1 on Paper as text, so the accent-ink role is Rose itself.
   palette: {
     ink: { name: 'Ink', hex: '#18203A', token: '--ink', use: 'ana renk, metin, koyu zemin', role: 'Metin, simgedeki halka ve logo yazısı; ikonların ve sosyal görsellerin koyu zemini.' },
     paper: { name: 'Paper', hex: '#F5F6F8', token: '--paper', use: 'açık zemin', role: 'Belgelerin ve panelin açık sayfa zemini.' },
-    accent: { name: 'Flare', hex: '#C2410C', token: '--flare', use: 'ok, “gönderildi” durumu', role: 'Simgede halkadan çıkan ok; arayüzde “gönderildi” ve yoldaki iş. Açık zeminde metin olarak da geçer (4,79:1).' },
+    accent: { name: 'Rose', hex: '#BE185D', token: '--rose', use: 'hız çizgileri, “gönderildi” durumu', role: 'Simgede halkanın arkasındaki hız çizgileri; arayüzde “gönderildi” ve yoldaki iş. Açık zeminde metin olarak da geçer (5,58:1).' },
     muted: { name: 'Slate', hex: '#6B7389', token: '--muted', use: 'ikincil metin, çizgi', role: 'İkincil metin, açıklama, pasif durum. Küçük metinde Paper üzerinde sınırda (4,38:1): beyaz zeminde kullanın.' },
-    accentInk: { name: 'Flare (metin)', hex: '#C2410C', token: '--flare', use: 'açık zeminde vurgu tonlu metin', role: 'Flare’in kendisi: Paper üzerinde 4,79:1, beyazda 5,18:1. Ayrı bir koyu ton gerekmez.' },
+    accentInk: { name: 'Rose (metin)', hex: '#BE185D', token: '--rose', use: 'açık zeminde vurgu tonlu metin', role: 'Rose’un kendisi: Paper üzerinde 5,58:1, beyazda 6,04:1. Ayrı bir koyu ton gerekmez.' },
     white: { name: 'White', hex: '#FFFFFF', token: '--sheet', use: 'belge yüzeyi, tek renk beyaz', role: 'Belgelerin ve e-postaların yüzeyi; tek renk beyaz sürüm.' },
     mist: { name: 'Mist', hex: '#E8EBF3', token: '--ink (koyu tema)', use: 'koyu zeminde halka ve yazı', role: 'Koyu zeminde Ink’in yerini alır: halka, logo yazısı, metin.' },
-    flareLight: { name: 'Flare Light', hex: '#FB923C', token: '--flare (koyu tema)', use: 'koyu zeminde ok', role: 'Koyu zeminde Flare’in yerini alır: simgedeki ok, vurgulanan kelime.' },
+    roseLight: { name: 'Rose Light', hex: '#F472B6', token: '--rose (koyu tema)', use: 'koyu zeminde hız çizgileri', role: 'Koyu zeminde Rose’un yerini alır: simgedeki hız çizgileri, vurgulanan kelime.' },
     night: { name: 'Night', hex: '#0E1222', token: '--paper (koyu tema)', use: 'koyu tema zemini', role: 'Belgelerin ve panelin koyu tema sayfa zemini.' },
   },
   // Dark grounds (color-on-dark, color-on-ink, icons, social images) use these tones instead of paper / accent.
-  onDark: { body: 'mist', accent: 'flareLight' },
+  onDark: { body: 'mist', accent: 'roseLight' },
   usage: [['paper', 45], ['ink', 35], ['muted', 10], ['white', 5], ['accent', 5]],
-  contrastPairs: [['ink', 'paper'], ['accentInk', 'paper'], ['muted', 'paper'], ['muted', 'white'], ['mist', 'ink'], ['flareLight', 'ink'], ['mist', 'night'], ['accent', 'ink']],
+  contrastPairs: [['ink', 'paper'], ['accentInk', 'paper'], ['muted', 'paper'], ['muted', 'white'], ['mist', 'ink'], ['roseLight', 'ink'], ['mist', 'night'], ['accent', 'ink']],
 
   // ── Typefaces (Google Fonts, SIL OFL) ───────────────────────────────────────────────────────────────────
   fonts: {
@@ -83,23 +83,23 @@ export const BRAND = {
   // ── The mark (hooks) ────────────────────────────────────────────────────────────────────────────────────
   mark: {
     grid: 32,
-    clear: OUTBOX.r, //                   X = the ring's radius
+    clear: ROAD.r, //                     X = the ring's radius
     clearNote: 'halkanın yarıçapı',
-    mono: 'body', //                      the arrow is a shape of its own: one-colour variants paint it in the body colour
-    draw: () => outbox(OUTBOX, 1),
+    mono: 'body', //                      the lines are shapes of their own: one-colour variants paint them in the body colour
+    draw: () => road(ROAD, 1),
     legend: [
-      `Halka · yarıçap ${OUTBOX.r}, çizgi ${tr(OUTBOX.w)}, sağ üstte ±${OUTBOX.gap}° açık, uçları yuvarlak`,
-      `Ok · ${-OUTBOX.dir}° yukarı sağa, çizgi ${tr(OUTBOX.aw)}, uç çizgileri ${tr(OUTBOX.head)} birim, ±${OUTBOX.spread}°`,
-      `Ok ile halka arası · en az ${tr(outbox(OUTBOX, 1).clear.min.toFixed(2))} birim boşluk`,
+      `Halka · yarıçap ${ROAD.r}, çizgi ${tr(ROAD.w)} (OpenConsentry’nin O’su)`,
+      `Hız çizgileri · üç tane, çizgi ${tr(ROAD.lw)}, ${tr(ROAD.lines[2].dy)} birim arayla; ortadaki ${tr(ROAD.lines[1].len)}, dıştakiler ${tr(ROAD.lines[0].len)} birim, uçları yuvarlak`,
+      `Çizgi ile halka arası · ${tr(road(ROAD, 1).clear.ring.toFixed(2))} birim boşluk`,
     ],
   },
-  // The small drawing (heavier strokes, wider opening and clearances) at half scale on the 16 grid.
+  // The small drawing (heavier strokes, lines further apart, wider gaps) at half scale on the 16 grid.
   markSmall: {
     grid: 16,
     below: 32,
     mono: 'body',
-    draw: () => outbox(OUTBOX_SMALL, 0.5),
-    legend: `çizgi ${tr(OUTBOX_SMALL.w / 2)} px, halka ±${OUTBOX_SMALL.gap}° açık, ok ile arası en az ${tr(outbox(OUTBOX_SMALL, 0.5).clear.min.toFixed(2))} px`,
+    draw: () => road(ROAD_SMALL, 0.5),
+    legend: `çizgi ${tr(ROAD_SMALL.w / 2)} px, çizgiler arası ${tr(road(ROAD_SMALL, 0.5).clear.lines.toFixed(2))} px, halkaya en az ${tr(road(ROAD_SMALL, 0.5).clear.ring.toFixed(2))} px`,
   },
 
   minSizes: { markPx: 16, markMm: 6, logoPx: 96, logoMm: 28, wordmarkPx: 72, wordmarkMm: 22 },
@@ -124,7 +124,7 @@ export const BRAND = {
   guide: {
     title: 'OpenOutbox marka kiti',
     lead: 'OpenOutbox marka kılavuzu: marka özü, renk, tipografi, logo ve kullanım kuralları, uygulama örnekleri ve tüm dosyalar.',
-    elementNote: { mark: 'renkli sürümde ok Flare, tek renkte halka ve ok aynı renk' },
+    elementNote: { mark: 'renkli sürümde hız çizgileri Rose, tek renkte halka ve çizgiler aynı renk' },
     // Neutral tones of the guide page itself (shared with OpenConsentry).
     tones: { line: '#E2E5EC', caption: '#565E75', checker: ['#CFD4DE', '#EEF0F4'], text: '#3C4560', wash: '#E2E5EC', wash2: '#F8F9FB' },
     essence: {
