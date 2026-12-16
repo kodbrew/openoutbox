@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,9 +26,15 @@ type MessageFilter struct {
 	BeforeAt time.Time
 	BeforeID uuid.UUID
 	Limit    int
+	// WithSubject adds the first SubjectPreviewLen characters of the subject (admin only; the caller audits it).
+	WithSubject bool
 }
 
-// MessageMeta is what any admin UI user may see of a message: no subject, body, recipients or error text.
+// SubjectPreviewLen is how much of the subject the admin message list shows.
+const SubjectPreviewLen = 40
+
+// MessageMeta is what any admin UI user may see of a message: no subject, body, recipients or error text. The one
+// exception is SubjectPreview, filled only when the filter asks for it (the admin list).
 type MessageMeta struct {
 	ID                uuid.UUID
 	App               string // owner (for_app_id)
@@ -49,6 +56,7 @@ type MessageMeta struct {
 	ContentPurged     bool
 	AddressesReduced  bool
 	BypassSuppression bool
+	SubjectPreview    string  // only with MessageFilter.WithSubject; empty once retention cleared the subject
 	Events            []Event // only in MessageByID
 }
 
@@ -95,7 +103,11 @@ func (s *Store) ListMessages(ctx context.Context, f MessageFilter) ([]MessageMet
 	if f.BeforeID != uuid.Nil {
 		beforeID = &f.BeforeID
 	}
-	rows, err := s.db.Query(ctx, `SELECT `+messageMetaCols+messageJoins+`
+	preview := `''`
+	if f.WithSubject {
+		preview = fmt.Sprintf(`left(m.subject, %d)`, SubjectPreviewLen)
+	}
+	rows, err := s.db.Query(ctx, `SELECT `+messageMetaCols+`, `+preview+messageJoins+`
 		WHERE ($1 = '' OR a.slug = $1) AND ($2 = '' OR m.status = $2) AND ($3 = 0 OR m.priority = $3)
 			AND ($4 = '' OR m.kind = $4)
 			AND ($5::timestamptz IS NULL OR m.created_at >= $5) AND ($6::timestamptz IS NULL OR m.created_at < $6)
@@ -106,7 +118,17 @@ func (s *Store) ListMessages(ctx context.Context, f MessageFilter) ([]MessageMet
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (MessageMeta, error) { return scanMessageMeta(r) })
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (MessageMeta, error) {
+		var m MessageMeta
+		var tags []byte
+		if err := r.Scan(&m.ID, &m.App, &m.CallerApp, &m.TokenID, &m.Mode, &m.Kind, &m.Priority, &m.Status, &m.FromAddr,
+			&m.RecipientDomain, &m.RecipientCount, &tags, &m.Attempts, &m.SESMessageID, &m.CreatedAt, &m.SentAt,
+			&m.UpdatedAt, &m.ContentPurged, &m.AddressesReduced, &m.BypassSuppression, &m.SubjectPreview); err != nil {
+			return m, err
+		}
+		m.Tags = map[string]string{}
+		return m, json.Unmarshal(tags, &m.Tags)
+	})
 }
 
 // MessageByID returns a message's metadata and its events (any application's: the admin view).

@@ -45,6 +45,7 @@ type messageView struct {
 	ContentPurged     bool              `json:"content_purged"`
 	AddressesReduced  bool              `json:"addresses_reduced"`
 	BypassSuppression bool              `json:"bypass_suppression"`
+	SubjectPreview    string            `json:"subject_preview,omitempty"` // admin list only
 	Events            []eventView       `json:"events,omitempty"`
 }
 
@@ -53,7 +54,7 @@ func viewMessage(m store.MessageMeta) messageView {
 		Priority: m.Priority, Status: m.Status, FromAddr: m.FromAddr, RecipientDomain: m.RecipientDomain,
 		RecipientCount: m.RecipientCount, Tags: m.Tags, Attempts: m.Attempts, SESMessageID: m.SESMessageID,
 		CreatedAt: m.CreatedAt, SentAt: m.SentAt, UpdatedAt: m.UpdatedAt, ContentPurged: m.ContentPurged,
-		AddressesReduced: m.AddressesReduced, BypassSuppression: m.BypassSuppression}
+		AddressesReduced: m.AddressesReduced, BypassSuppression: m.BypassSuppression, SubjectPreview: m.SubjectPreview}
 }
 
 // A message list cursor is the last row's created_at and id.
@@ -77,6 +78,10 @@ func decodeCursor(c string) (time.Time, uuid.UUID, error) {
 
 // searchMessages lists messages, newest first. The filters come in the body: a recipient address searched for stays
 // out of URLs and access logs. It matches the plain address and, after the address window, its HMAC.
+//
+// An admin also gets the first 40 characters of each subject. That list is read in the same transaction as one audit
+// row per query (who, which filters, how many rows), so no subject leaves without its audit row. The role is the one
+// locked in the transaction, not the session's copy.
 func (s *Server) searchMessages(w http.ResponseWriter, r *http.Request) error {
 	var b struct {
 		App       string    `json:"app"`
@@ -108,7 +113,23 @@ func (s *Server) searchMessages(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	ms, err := s.Store.ListMessages(r.Context(), f)
+	var ms []store.MessageMeta
+	a := actorOf(r)
+	err := s.Store.InTx(r.Context(), func(tx *store.Store) error {
+		role, err := tx.LockActor(r.Context(), a.user.ID, a.user.AuthEpoch)
+		if err != nil {
+			return err
+		}
+		f.WithSubject = role == store.RoleAdmin
+		if ms, err = tx.ListMessages(r.Context(), f); err != nil || !f.WithSubject {
+			return err
+		}
+		id := a.user.ID
+		return tx.Audit(r.Context(), store.AuditEntry{UserID: &id, Actor: a.user.Email, Action: "message.list_subjects",
+			After: map[string]any{"filters": map[string]any{"app": b.App, "status": b.Status, "priority": b.Priority,
+				"kind": b.Kind, "from": b.From, "to": b.To, "recipient": b.Recipient != "", "cursor": b.Cursor != ""},
+				"count": len(ms)}})
+	})
 	if err != nil {
 		return err
 	}

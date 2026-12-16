@@ -538,6 +538,23 @@ func TestMessagesContentAdminOnlyAndAudited(t *testing.T) {
 		t.Fatalf("content view audit: %q %v", target, err)
 	}
 
+	// The list shows a viewer no subject and writes no audit row; an admin gets 40 characters and one row per query.
+	before = e.auditCount()
+	w = e.do(viewS, "POST", "/admin/api/messages/search", map[string]any{})
+	if w.Code != 200 || strings.Contains(w.Body.String(), "receipt") || e.auditCount() != before {
+		t.Fatalf("viewer list: %d %s", w.Code, w.Body)
+	}
+	var list struct{ Messages []messageView }
+	decodeBody(t, e.do(adminS, "POST", "/admin/api/messages/search", map[string]any{"recipient": "ayse@example.net"}), &list)
+	if len(list.Messages) != 1 || list.Messages[0].SubjectPreview != "Your receipt" || e.auditCount() != before+1 {
+		t.Fatalf("admin list: %+v", list.Messages)
+	}
+	var after string
+	if err := e.st.Pool().QueryRow(ctx, `SELECT after::text FROM audit_log WHERE action = 'message.list_subjects'`).Scan(&after); err != nil ||
+		!strings.Contains(after, `"count": 1`) || !strings.Contains(after, `"recipient": true`) || strings.Contains(after, "ayse") {
+		t.Fatalf("list audit: %s %v", after, err)
+	}
+
 	// Search by exact recipient: plain before the address window, the HMAC after it.
 	search := func() int {
 		var res struct{ Messages []messageView }

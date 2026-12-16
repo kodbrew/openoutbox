@@ -256,7 +256,7 @@ func (s *Server) routes() []route {
 }
 
 // readOnly are the POST routes that change nothing (searches take their filters in the body, so an address searched
-// for stays out of URLs and access logs).
+// for stays out of URLs and access logs). An admin's message search writes one audit row, nothing else.
 var readOnly = map[string]bool{apiPrefix + "/messages/search": true, apiPrefix + "/suppressions/search": true}
 
 // Routes registers the admin UI on mux (the panel's own listener): the API, the OIDC endpoints and the single-page
