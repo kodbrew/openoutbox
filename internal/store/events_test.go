@@ -296,7 +296,7 @@ func TestDomainRates(t *testing.T) {
 	if _, err := f.s.Pool().Exec(ctx, `UPDATE messages SET mode = 'test' WHERE id = $1`, ids[1]); err != nil {
 		t.Fatal(err)
 	}
-	ids = append(ids, sent(t, f, "d4", "d@example.com"))
+	sent(t, f, "d4", "d@example.com")
 	got, err := f.s.DomainRates(ctx, "Acme.Example")
 	if err != nil || got.Sent != 2 || got.Bounced != 1 || got.Complained != 0 || got.BounceRate() != 0.5 {
 		t.Fatalf("DomainRates = %+v, %v", got, err)
