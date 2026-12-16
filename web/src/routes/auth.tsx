@@ -11,6 +11,7 @@ import { Field, Input } from '@/components/ui/field'
 import { ErrorNote } from '@/components/ui/misc'
 import { Logo } from '@/components/logo'
 import { useFirstRun } from './first-run'
+import { isHostNotAllowed } from '@/lib/firstrun'
 
 // Codes the OpenID Connect flow sends back as /admin/login?error=<code>.
 export const ssoErrors: Record<string, string> = {
@@ -81,9 +82,9 @@ export function LoginPage() {
   const ret = safeReturn(search.return)
   // A server without any user shows the first-run screen instead (or its timed-out note).
   const firstRun = useFirstRun()
-  const fr = firstRun.data?.state
+  const fr = isHostNotAllowed(firstRun.error) ? 'host' : firstRun.data?.state
   useEffect(() => {
-    if (fr === 'open' || fr === 'timed_out') navigate({ to: '/first-run', replace: true })
+    if (fr === 'open' || fr === 'timed_out' || fr === 'host') navigate({ to: '/first-run', replace: true })
   }, [fr, navigate])
 
   const submit = async (e: FormEvent) => {

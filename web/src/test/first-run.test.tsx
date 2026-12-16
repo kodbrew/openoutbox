@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ApiError } from '@/lib/api'
-import { closesAtLabel, firstRunOutcome, TIMED_OUT_MESSAGE, validateFirstAdmin, type FirstAdminForm } from '@/lib/firstrun'
+import { closesAtLabel, firstRunOutcome, isHostNotAllowed, TIMED_OUT_MESSAGE, validateFirstAdmin, type FirstAdminForm } from '@/lib/firstrun'
 import { FirstRunView, type FirstRunViewProps } from '@/routes/first-run'
 
 const good: FirstAdminForm = {
@@ -45,6 +45,14 @@ describe('first-run screen', () => {
     expect(html).not.toContain('<form')
   })
 
+  it('tells to open the panel by IP address or over https on a host name over http', () => {
+    const html = view({ screen: 'host' })
+    expect(html).toContain('data-first-run="host"')
+    expect(html).toContain('open the panel by its IP address')
+    expect(html).toContain('http://&lt;ip&gt;:8081/admin/')
+    expect(html).not.toContain('<form')
+  })
+
   it('shows "already set up" with the way to the sign-in', () => {
     const html = view({ screen: 'done' })
     expect(html).toContain('data-first-run="done"')
@@ -85,6 +93,9 @@ describe('first-run outcomes', () => {
   it('sends an "already set up" answer to the sign-in and a timeout to its note', () => {
     expect(firstRunOutcome(new ApiError(409, 'already_set_up', 'x'))).toBe('done')
     expect(firstRunOutcome(new ApiError(410, 'setup_timed_out', TIMED_OUT_MESSAGE))).toBe('timed_out')
+    expect(firstRunOutcome(new ApiError(403, 'first_run_host_not_allowed', 'x'))).toBe('host')
+    expect(isHostNotAllowed(new ApiError(403, 'first_run_host_not_allowed', 'x'))).toBe(true)
+    expect(isHostNotAllowed(new ApiError(403, 'forbidden', 'x'))).toBe(false)
     expect(firstRunOutcome(new ApiError(400, 'password_mismatch', 'the two passwords differ'))).toBe('error')
     expect(firstRunOutcome(new Error('network'))).toBe('error')
   })

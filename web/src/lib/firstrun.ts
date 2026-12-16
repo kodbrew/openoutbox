@@ -25,6 +25,14 @@ export const MIN_PASSWORD = 12
 
 export const TIMED_OUT_MESSAGE = 'Setup timed out. Restart the container to open it again.'
 
+/** The server's answer to a first-run request by a host name over plain http (its guard against DNS rebinding). */
+export const HOST_NOT_ALLOWED = 'first_run_host_not_allowed'
+
+/** Whether err is the server refusing the first-run screen on this address (a name over plain http). */
+export function isHostNotAllowed(err: unknown): boolean {
+  return err instanceof ApiError && err.code === HOST_NOT_ALLOWED
+}
+
 /** Checks the form before it is sent; the server checks the same again. Empty: nothing to fix. */
 export function validateFirstAdmin(f: FirstAdminForm): FirstAdminErrors {
   const e: FirstAdminErrors = {}
@@ -40,12 +48,14 @@ export function validateFirstAdmin(f: FirstAdminForm): FirstAdminErrors {
 
 /**
  * What a refused submission means for the screen: the first admin exists already (go to the sign-in), the window is
- * over (show the timed-out note), or an error to show above the form.
+ * over (show the timed-out note), the address is a name over plain http (show how to open it instead), or an error to
+ * show above the form.
  */
-export function firstRunOutcome(err: unknown): 'done' | 'timed_out' | 'error' {
+export function firstRunOutcome(err: unknown): 'done' | 'timed_out' | 'host' | 'error' {
   if (err instanceof ApiError) {
     if (err.code === 'already_set_up') return 'done'
     if (err.code === 'setup_timed_out') return 'timed_out'
+    if (err.code === HOST_NOT_ALLOWED) return 'host'
   }
   return 'error'
 }

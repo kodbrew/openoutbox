@@ -1,11 +1,12 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Clock, RotateCcw } from 'lucide-react'
+import { Clock, Globe, RotateCcw } from 'lucide-react'
 import { get, post } from '@/lib/api'
 import {
   closesAtLabel,
   firstRunOutcome,
+  isHostNotAllowed,
   MIN_PASSWORD,
   TIMED_OUT_MESSAGE,
   validateFirstAdmin,
@@ -31,8 +32,11 @@ export function useFirstRun() {
   })
 }
 
-/** Which screen: the form, the timed-out note, "already set up" (on the way to the sign-in), or nothing yet. */
-export type FirstRunScreen = 'loading' | 'form' | 'timed_out' | 'done'
+/**
+ * Which screen: the form, the timed-out note, "already set up" (on the way to the sign-in), the note to open the panel
+ * by IP address or over https (a name over plain http), or nothing yet.
+ */
+export type FirstRunScreen = 'loading' | 'form' | 'timed_out' | 'done' | 'host'
 
 export interface FirstRunViewProps {
   screen: FirstRunScreen
@@ -60,6 +64,18 @@ export function FirstRunView({ screen, closesAt, form, errors, error, busy, onCh
             <Note tone="amber" icon={<RotateCcw />}>
               The first admin can be created only in the 15 minutes after the server starts. Restart the container (in
               Portainer, or with <code className="font-mono text-[12.5px]">docker restart</code>) and open this page again.
+            </Note>
+          </div>
+        ) : screen === 'host' ? (
+          <div className="mt-10 space-y-4">
+            <h1 className="text-xl font-semibold">Open the panel by its address</h1>
+            <p className="text-[14px] text-ink-2">
+              For the first setup, open the panel by its IP address (
+              <code className="font-mono text-[12.5px]">http://&lt;ip&gt;:8081/admin/</code>) or over https.
+            </p>
+            <Note tone="accent" icon={<Globe />}>
+              Until the first admin exists, this screen does not answer to a host name over plain http, so that another
+              website cannot reach it through your browser. After setup the panel works by name as well.
             </Note>
           </div>
         ) : screen === 'done' ? (
@@ -158,7 +174,7 @@ export function FirstRunPage() {
   const [errors, setErrors] = useState<FirstAdminErrors>({})
   const [error, setError] = useState<unknown>(null)
   const [busy, setBusy] = useState(false)
-  const [outcome, setOutcome] = useState<'timed_out' | 'done' | null>(null)
+  const [outcome, setOutcome] = useState<'timed_out' | 'done' | 'host' | null>(null)
 
   const state = status.data?.state
   // A server with users (or with single sign-on only) has nothing to set up: the sign-in page.
@@ -187,14 +203,23 @@ export function FirstRunPage() {
   }
 
   const screen: FirstRunScreen =
-    outcome ?? (state === 'timed_out' ? 'timed_out' : state === 'done' || state === 'sso' ? 'done' : state === 'open' ? 'form' : 'loading')
+    outcome ??
+    (isHostNotAllowed(status.error)
+      ? 'host'
+      : state === 'timed_out'
+        ? 'timed_out'
+        : state === 'done' || state === 'sso'
+          ? 'done'
+          : state === 'open'
+            ? 'form'
+            : 'loading')
   return (
     <FirstRunView
       screen={screen}
       closesAt={status.data?.closes_at}
       form={form}
       errors={errors}
-      error={error ?? (status.isError ? status.error : null)}
+      error={error ?? (status.isError && !isHostNotAllowed(status.error) ? status.error : null)}
       busy={busy}
       onChange={(f) => {
         setForm(f)
