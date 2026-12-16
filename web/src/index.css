@@ -1,0 +1,131 @@
+@import '@fontsource-variable/ibm-plex-sans';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+@import 'tailwindcss';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * OpenOutbox admin tokens (same structure as the OpenConsentry panel).
+ * Ink: text and quiet controls. Paper: the page; Sheet: panels.
+ * Accent: the OpenOutbox blue (site and favicon, #0a6bb5), for primary actions and links.
+ * Ok: delivered, ready. Amber: waiting, warn thresholds, test mode. Rose: bounces, stops, destructive actions.
+ */
+:root {
+  --paper: #f5f6f8;
+  --sheet: #ffffff;
+  --ink: #152030;
+  --ink-2: #39475a;
+  --muted: #66727f;
+  --rule: #e1e5eb;
+  --rule-strong: #cbd2dc;
+  --wash: #eef1f5;
+  --accent: #0a6bb5;
+  --accent-wash: #e4f0fa;
+  --on-accent: #ffffff;
+  --ok: #13774a;
+  --ok-wash: #e2f3ea;
+  --amber: #9c5905;
+  --amber-wash: #fcf0dd;
+  --rose: #b4233c;
+  --rose-wash: #fbe9ec;
+  --focus: #0a6bb5;
+  --sidebar: #eef1f5;
+}
+
+.dark {
+  --paper: #0c121b;
+  --sheet: #131b26;
+  --ink: #e6ebf2;
+  --ink-2: #c1cad6;
+  --muted: #8b97a8;
+  --rule: #233041;
+  --rule-strong: #324257;
+  --wash: #1a2432;
+  --accent: #5aa9e6;
+  --accent-wash: #0f2a40;
+  --on-accent: #061420;
+  --ok: #4cc38a;
+  --ok-wash: #0f2e20;
+  --amber: #e5a54b;
+  --amber-wash: #33260f;
+  --rose: #f0758a;
+  --rose-wash: #3a1720;
+  --focus: #7cbcf0;
+  --sidebar: #0a1018;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-sheet: var(--sheet);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-muted: var(--muted);
+  --color-rule: var(--rule);
+  --color-rule-strong: var(--rule-strong);
+  --color-wash: var(--wash);
+  --color-accent: var(--accent);
+  --color-accent-wash: var(--accent-wash);
+  --color-on-accent: var(--on-accent);
+  --color-ok: var(--ok);
+  --color-ok-wash: var(--ok-wash);
+  --color-amber: var(--amber);
+  --color-amber-wash: var(--amber-wash);
+  --color-rose: var(--rose);
+  --color-rose-wash: var(--rose-wash);
+  --color-focus: var(--focus);
+  --color-sidebar: var(--sidebar);
+  --font-sans: 'IBM Plex Sans Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-paper text-ink font-sans antialiased;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* Loading placeholders: invisible for the first 150 ms, so fast answers never flash. */
+@keyframes oo-skeleton-wait {
+  from,
+  to {
+    opacity: 0;
+  }
+}
+@keyframes oo-skeleton-pulse {
+  50% {
+    opacity: 0.5;
+  }
+}
+.skeleton {
+  background: var(--wash);
+  animation:
+    oo-skeleton-wait 150ms linear,
+    oo-skeleton-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) 150ms infinite;
+}

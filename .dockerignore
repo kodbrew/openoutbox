@@ -1,4 +1,5 @@
-# Keep the build context small; the build needs only Go sources, go.mod/go.sum, gen/ and deploy/ (embedded migrations).
+# Keep the build context small; the build needs only Go sources, go.mod/go.sum, gen/, deploy/ (embedded migrations)
+# and web/ (the admin UI).
 .git/
 .github/
 .githooks/
@@ -9,6 +10,8 @@ coverage.out
 *.local
 sdk/ts/node_modules/
 sdk/ts/dist/
+web/node_modules/
+internal/admin/ui/dist/
 Dockerfile
 .dockerignore
 compose.yaml

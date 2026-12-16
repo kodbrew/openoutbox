@@ -1,0 +1,246 @@
+import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { CircleCheck, Info, RefreshCw } from 'lucide-react'
+import { ApiError, get, post, seg } from '@/lib/api'
+import type { DnsRecord, Domain, DomainDns } from '@/lib/types'
+import { relative } from '@/lib/format'
+import { useIsAdmin } from '@/lib/session'
+import { cn } from '@/lib/utils'
+import { CopyButton } from './copy'
+import { DomainStatusBadge, RecordStateBadge } from './status'
+import { Button } from './ui/button'
+import { Badge, ErrorNote, Note, Panel, PanelHeader, Skeleton } from './ui/misc'
+
+export const dnsKey = (domain: string) => ['domain-dns', domain] as const
+
+/**
+ * The DNS setup card of one domain: every record it needs, with copy buttons and what public DNS has now.
+ * The lookup is live DNS on the server, so it runs when the card opens and on "Check now" only (no polling).
+ */
+export function DnsCard({ domain, highlight }: { domain: string; highlight?: boolean }) {
+  const isAdmin = useIsAdmin()
+  const qc = useQueryClient()
+  const q = useQuery({
+    queryKey: dnsKey(domain),
+    queryFn: () => get<DomainDns>(`/domains/${seg(domain)}/dns`),
+    staleTime: Infinity,
+    gcTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+  const [checking, setChecking] = useState(false)
+  const [checkError, setCheckError] = useState<unknown>(null)
+  const [automationOff, setAutomationOff] = useState(false)
+
+  const check = async () => {
+    setChecking(true)
+    setCheckError(null)
+    try {
+      const r = await post<{ domain: Domain }>(`/domains/${seg(domain)}/dns/check`)
+      void qc.invalidateQueries({ queryKey: ['domains'] })
+      await q.refetch()
+      toast.success(r.domain.status === 'ready' ? `${domain} is ready` : `Checked ${domain}: ${r.domain.status}`)
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 409) setAutomationOff(true)
+      else setCheckError(e)
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  return (
+    <DnsCardView
+      domain={domain}
+      data={q.data}
+      error={q.error}
+      loading={q.isFetching}
+      highlight={highlight}
+      canCheck={isAdmin}
+      checking={checking}
+      checkError={checkError}
+      automationOff={automationOff || q.data?.automation === false}
+      onCheck={check}
+      onLookup={() => void q.refetch()}
+    />
+  )
+}
+
+function hostPart(name: string, domain: string) {
+  if (name === domain) return '@'
+  return name.endsWith('.' + domain) ? name.slice(0, -domain.length - 1) : name
+}
+
+function Value({ label, value, copyLabel }: { label: string; value: string; copyLabel: string }) {
+  return (
+    <div className="flex min-w-0 items-start gap-1">
+      <div className="min-w-0 flex-1">
+        <span className="sr-only">{label}: </span>
+        <code className="font-mono text-[12.5px] break-all text-ink">{value}</code>
+      </div>
+      <CopyButton value={value} label={copyLabel} />
+    </div>
+  )
+}
+
+export function RecordRow({ r, domain }: { r: DnsRecord; domain: string }) {
+  const host = hostPart(r.name, domain)
+  return (
+    <li className="grid gap-x-4 gap-y-2 px-4 py-3 sm:grid-cols-[4.5rem_minmax(0,1.1fr)_minmax(0,1.4fr)_6.5rem]" data-record={r.type + ' ' + r.name} data-state={r.status}>
+      <div className="flex items-center gap-2 sm:block">
+        <Badge tone="ink" className="font-mono">
+          {r.type}
+        </Badge>
+        {!r.required && <span className="text-xs text-muted sm:mt-1 sm:block">recommended</span>}
+      </div>
+      <div className="min-w-0">
+        <p className="mb-0.5 text-xs text-muted">Name</p>
+        <Value label="Name" value={r.name} copyLabel={`Copy name of the ${r.type} record ${r.name}`} />
+        {host !== r.name && <p className="mt-0.5 text-xs text-muted">Host only: <code className="font-mono">{host}</code></p>}
+      </div>
+      <div className="min-w-0">
+        <p className="mb-0.5 text-xs text-muted">{r.type === 'MX' ? `Value · priority ${r.priority ?? 10}` : 'Value'}</p>
+        <Value label="Value" value={r.value} copyLabel={`Copy value of the ${r.type} record ${r.name}`} />
+        {r.status === 'differs' && r.current && r.current.length > 0 && (
+          <p className="mt-1 text-xs text-rose" data-found>
+            Found instead: <code className="font-mono break-all">{r.current.join(', ')}</code>
+          </p>
+        )}
+      </div>
+      <div className="sm:text-right">
+        <RecordStateBadge state={r.status} />
+      </div>
+    </li>
+  )
+}
+
+export function DnsCardView({
+  domain,
+  data,
+  error,
+  loading,
+  highlight,
+  canCheck,
+  checking,
+  checkError,
+  automationOff,
+  onCheck,
+  onLookup,
+}: {
+  domain: string
+  data?: DomainDns
+  error?: unknown
+  loading?: boolean
+  highlight?: boolean
+  canCheck: boolean
+  checking?: boolean
+  checkError?: unknown
+  automationOff?: boolean
+  onCheck?: () => void
+  onLookup?: () => void
+}) {
+  const recs = data?.records ?? []
+  const required = recs.filter((r) => r.required)
+  const okCount = required.filter((r) => r.status === 'ok').length
+  const d = data?.domain
+  const ready = d?.status === 'ready'
+  return (
+    <Panel className={cn(highlight && 'border-accent/50 shadow-[0_0_0_3px_var(--accent-wash)]')}>
+      <PanelHeader
+        title={<span id={`dns-${domain}`}>DNS setup</span>}
+        description={
+          d ? (
+            <>
+              {required.length > 0 ? `${okCount} of ${required.length} required records found` : 'No records yet'}
+              {data && <> · looked up {relative(data.checked_now)}</>}
+            </>
+          ) : (
+            'Records to publish at your DNS provider'
+          )
+        }
+        actions={
+          <>
+            {d && <DomainStatusBadge status={d.status} />}
+            {canCheck && !automationOff ? (
+              <Button size="sm" variant="primary" onClick={onCheck} loading={checking} disabled={!data}>
+                <RefreshCw />
+                Check now
+              </Button>
+            ) : (
+              <Button size="sm" onClick={onLookup} loading={loading} disabled={!data && !error}>
+                <RefreshCw />
+                Look up again
+              </Button>
+            )}
+          </>
+        }
+      />
+      <div className="space-y-3 p-4" aria-labelledby={`dns-${domain}`}>
+        <ErrorNote error={checkError} />
+        {error ? (
+          <ErrorNote error={error} />
+        ) : !data ? (
+          <div className="space-y-2" aria-busy="true">
+            <Skeleton className="h-14" />
+            <Skeleton className="h-14" />
+            <Skeleton className="h-14" />
+          </div>
+        ) : (
+          <>
+            {ready && (
+              <Note tone="ok" icon={<CircleCheck />} title="This domain is ready">
+                Every required record is in place and SES has verified the domain. Applications can send from it.
+              </Note>
+            )}
+            {d?.identity_existing && (
+              <Note icon={<Info />} title="This identity already existed in SES">
+                OpenOutbox uses its current settings and does not change them
+                {d.mail_from ? (
+                  <>
+                    : the MX and SPF records are for its MAIL FROM domain <code className="font-mono">{d.mail_from}</code>.
+                  </>
+                ) : (
+                  <>. It has no custom MAIL FROM domain, so no MX or SPF record is needed.</>
+                )}
+              </Note>
+            )}
+            {d && !d.ses_identity && (
+              <Note tone="amber" icon={<Info />} title="DKIM records come after the first check">
+                OpenOutbox creates the SES identity at the domain's first check, usually within a minute. Its three DKIM
+                records (CNAME) appear here then.
+              </Note>
+            )}
+            <ul className="divide-y divide-rule rounded-md border border-rule" aria-label={`DNS records for ${domain}`}>
+              {recs.map((r) => (
+                <RecordRow key={r.type + r.name + r.value} r={r} domain={domain} />
+              ))}
+            </ul>
+            {!ready && (
+              <div className="rounded-md bg-wash px-4 py-3 text-[13px] text-ink-2">
+                <p className="font-medium text-ink">What happens next</p>
+                <ol className="mt-1 list-decimal space-y-0.5 pl-5">
+                  <li>
+                    Add each record at your DNS provider. Some providers want the host only (for example{' '}
+                    <code className="font-mono">send</code>) instead of the full name.
+                  </li>
+                  <li>
+                    {automationOff
+                      ? 'This server does not run domain checks (it does not send through SES), so an admin sets the status by hand.'
+                      : 'OpenOutbox looks the records up and asks SES about the domain about once a minute while it is pending.'}
+                  </li>
+                  <li>
+                    When every required record shows <strong className="font-medium">ok</strong> and SES has verified the
+                    domain, the status turns from <strong className="font-medium">pending</strong> to{' '}
+                    <strong className="font-medium">ready</strong> by itself. DNS changes can take minutes to a few hours
+                    to show.
+                  </li>
+                </ol>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Panel>
+  )
+}

@@ -1,0 +1,645 @@
+import { useState, type FormEvent } from 'react'
+import { Link, useNavigate, useParams } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { AppWindow, AtSign, Globe, KeyRound, Lock, Pencil, Plus, RotateCcw, ShieldAlert, Trash2 } from 'lucide-react'
+import { ApiError, errorMessage, patch, post, del, put, seg } from '@/lib/api'
+import { AdminOnly, useIsAdmin } from '@/lib/session'
+import { domainOf, useApp, useApps, useDomains, useReputation, useTokens } from '@/lib/queries'
+import type { App, Domain } from '@/lib/types'
+import { dateTime, number, percent, priorityLabel } from '@/lib/format'
+import { BackLink, PageHeader } from '@/components/shell'
+import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
+import { Confirm } from '@/components/confirm'
+import { DomainStatusBadge } from '@/components/status'
+import { RateMeter } from '@/components/meter'
+import { Button } from '@/components/ui/button'
+import { Dialog } from '@/components/ui/dialog'
+import { Field, Input } from '@/components/ui/field'
+import { Select } from '@/components/ui/select'
+import { Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
+
+export function AppsPage() {
+  const q = useApps()
+  const rep = useReputation()
+  const navigate = useNavigate()
+  const [creating, setCreating] = useState(false)
+  const repOf = (slug: string) => rep.data?.apps.find((a) => a.app === slug)
+  return (
+    <>
+      <PageHeader
+        title="Applications"
+        description="Each application sends with its own tokens, sender rules, limits and reputation."
+        actions={
+          <AdminOnly>
+            <Button variant="primary" onClick={() => setCreating(true)}>
+              <Plus /> New application
+            </Button>
+          </AdminOnly>
+        }
+      />
+      <Panel>
+        {q.isError ? (
+          <div className="p-4">
+            <ErrorNote error={q.error} />
+          </div>
+        ) : !q.data ? (
+          <TableSkeleton
+            columns={[
+              { label: 'Application', bar: 'w-28', sub: 'w-16' },
+              { label: 'Senders', bar: 'w-32' },
+              { label: 'Limits', bar: 'w-24' },
+              { label: 'Priority', bar: 'w-20' },
+              { label: 'Reputation', shape: 'badge' },
+            ]}
+          />
+        ) : q.data.length === 0 ? (
+          <Empty
+            icon={<AppWindow />}
+            title="No applications yet"
+            action={
+              <AdminOnly>
+                <Button size="sm" variant="primary" onClick={() => setCreating(true)}>
+                  <Plus /> New application
+                </Button>
+              </AdminOnly>
+            }
+          >
+            Create one for each service that sends mail, then give it sender rules and an API key.
+          </Empty>
+        ) : (
+          <Table>
+            <thead>
+              <tr>
+                <Th>Application</Th>
+                <Th>Senders</Th>
+                <Th className="text-right">Limits (hour / day)</Th>
+                <Th>Priority</Th>
+                <Th>Reputation (24 h)</Th>
+              </tr>
+            </thead>
+            <tbody>
+              {q.data.map((a) => {
+                const r = repOf(a.slug)
+                return (
+                  <Tr key={a.slug} onClick={() => navigate({ to: '/apps/$slug', params: { slug: a.slug } })}>
+                    <Td>
+                      <Link to="/apps/$slug" params={{ slug: a.slug }} className="font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                        {a.name || a.slug}
+                      </Link>
+                      <div>
+                        <Mono className="text-[12px] text-muted">{a.slug}</Mono>
+                      </div>
+                    </Td>
+                    <Td className="max-w-72">
+                      <span className="line-clamp-2 font-mono text-[12.5px] text-ink-2">
+                        {(a.sender_rules ?? []).join(', ') || <span className="font-sans text-muted">none</span>}
+                      </span>
+                    </Td>
+                    <Td className="text-right tabular">
+                      {number(a.hourly_limit)} / {number(a.daily_limit)}
+                    </Td>
+                    <Td className="text-[13px] whitespace-nowrap text-ink-2">
+                      up to {priorityLabel[a.max_priority]?.toLowerCase()}
+                    </Td>
+                    <Td>
+                      {a.reputation_paused ? (
+                        <Badge tone="rose">
+                          <ShieldAlert /> stopped
+                        </Badge>
+                      ) : r ? (
+                        <span className="text-[12.5px] text-muted tabular">
+                          {number(r.sent)} sent · {percent(r.bounce_rate)} bounced
+                        </span>
+                      ) : (
+                        <span className="text-muted">—</span>
+                      )}
+                    </Td>
+                  </Tr>
+                )
+              })}
+            </tbody>
+          </Table>
+        )}
+      </Panel>
+      <AppDialog open={creating} onOpenChange={setCreating} apps={q.data ?? []} />
+    </>
+  )
+}
+
+const priorityOptions = [1, 2, 3].map((p) => ({ value: String(p), label: `${p} · ${priorityLabel[p]}` }))
+
+/** Create (app undefined) or edit an application. */
+function AppDialog({ open, onOpenChange, app, apps }: { open: boolean; onOpenChange: (o: boolean) => void; app?: App; apps: App[] }) {
+  const qc = useQueryClient()
+  const navigate = useNavigate()
+  const init = () => ({
+    slug: app?.slug ?? '',
+    name: app?.name ?? '',
+    max_priority: String(app?.max_priority ?? 2),
+    default_priority: String(app?.default_priority ?? 2),
+    weight: String(app?.weight ?? 1),
+    hourly_limit: String(app?.hourly_limit ?? 1000),
+    daily_limit: String(app?.daily_limit ?? 10000),
+    acts_for: app?.acts_for ?? [],
+  })
+  const [f, setF] = useState(init)
+  const [err, setErr] = useState<unknown>(null)
+  const [busy, setBusy] = useState(false)
+  const set = (k: keyof ReturnType<typeof init>) => (v: string) => setF((x) => ({ ...x, [k]: v }))
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setErr(null)
+    const body = {
+      name: f.name.trim(),
+      max_priority: Number(f.max_priority),
+      default_priority: Number(f.default_priority),
+      weight: Number(f.weight),
+      hourly_limit: Number(f.hourly_limit),
+      daily_limit: Number(f.daily_limit),
+      acts_for: f.acts_for,
+    }
+    try {
+      if (app) {
+        await patch(`/apps/${seg(app.slug)}`, body)
+        toast.success('Application saved')
+      } else {
+        await post('/apps', { slug: f.slug.trim(), ...body })
+        toast.success('Application created')
+      }
+      await qc.invalidateQueries({ queryKey: ['apps'] })
+      onOpenChange(false)
+      if (!app) navigate({ to: '/apps/$slug', params: { slug: f.slug.trim() } })
+    } catch (e) {
+      setErr(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  const others = apps.filter((a) => a.slug !== app?.slug)
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        if (o) setF(init())
+        onOpenChange(o)
+      }}
+      onClose={() => {
+        setErr(null)
+        setF(init())
+      }}
+      title={app ? `Edit ${app.name || app.slug}` : 'New application'}
+      footer={
+        <>
+          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="primary" type="submit" form="app-form" loading={busy}>
+            {app ? 'Save' : 'Create'}
+          </Button>
+        </>
+      }
+    >
+      <form id="app-form" onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+        <ErrorNote error={err} className="sm:col-span-2" />
+        <Field label="Slug" hint={app ? 'The slug cannot be changed.' : 'Lowercase letters, digits and dashes. Used in logs and metrics.'}>
+          {(id) => (
+            <Input
+              id={id}
+              required
+              disabled={!!app}
+              pattern="[a-z0-9][a-z0-9\-]*"
+              value={f.slug}
+              onChange={(e) => set('slug')(e.target.value)}
+              autoFocus={!app}
+            />
+          )}
+        </Field>
+        <Field label="Name">{(id) => <Input id={id} value={f.name} onChange={(e) => set('name')(e.target.value)} />}</Field>
+        <Field label="Highest priority" hint="A request above it is lowered to it.">
+          {(id) => <Select id={id} value={f.max_priority} onChange={set('max_priority')} options={priorityOptions} />}
+        </Field>
+        <Field label="Default priority" hint="Used when a request names none.">
+          {(id) => <Select id={id} value={f.default_priority} onChange={set('default_priority')} options={priorityOptions} />}
+        </Field>
+        <Field label="Hourly limit" hint="Messages per hour.">
+          {(id) => <Input id={id} type="number" min={1} required value={f.hourly_limit} onChange={(e) => set('hourly_limit')(e.target.value)} />}
+        </Field>
+        <Field label="Daily limit" hint="Messages per day.">
+          {(id) => <Input id={id} type="number" min={1} required value={f.daily_limit} onChange={(e) => set('daily_limit')(e.target.value)} />}
+        </Field>
+        <Field label="Weight" hint="Share in the fair queue among applications of the same priority.">
+          {(id) => <Input id={id} type="number" min={1} max={100} required value={f.weight} onChange={(e) => set('weight')(e.target.value)} />}
+        </Field>
+        <fieldset className="space-y-1.5 sm:col-span-2">
+          <legend className="text-[13px] font-medium">Acts for</legend>
+          <p className="text-[13px] text-muted">Applications this one may send on behalf of (a platform application).</p>
+          {others.length === 0 ? (
+            <p className="text-[13px] text-muted">No other applications.</p>
+          ) : (
+            <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1">
+              {others.map((o) => (
+                <label key={o.slug} className="inline-flex items-center gap-2 text-[13px]">
+                  <input
+                    type="checkbox"
+                    className="size-4 accent-[var(--accent)]"
+                    checked={f.acts_for.includes(o.slug)}
+                    onChange={(e) =>
+                      setF((x) => ({
+                        ...x,
+                        acts_for: e.target.checked ? [...x.acts_for, o.slug] : x.acts_for.filter((s) => s !== o.slug),
+                      }))
+                    }
+                  />
+                  <Mono>{o.slug}</Mono>
+                </label>
+              ))}
+            </div>
+          )}
+        </fieldset>
+      </form>
+    </Dialog>
+  )
+}
+
+/** Adds one value (a rule, an address) with a small inline form. */
+function AddInline({ label, placeholder, onAdd, hint }: { label: string; placeholder: string; onAdd: (v: string) => Promise<void>; hint?: string }) {
+  const [v, setV] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<unknown>(null)
+  return (
+    <form
+      className="space-y-1.5 border-t border-rule px-4 py-3"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        setBusy(true)
+        setErr(null)
+        try {
+          await onAdd(v.trim())
+          setV('')
+        } catch (e) {
+          setErr(e)
+        } finally {
+          setBusy(false)
+        }
+      }}
+    >
+      <label className="sr-only" htmlFor={'add-' + label}>
+        {label}
+      </label>
+      <div className="flex gap-2">
+        <Input id={'add-' + label} required placeholder={placeholder} value={v} onChange={(e) => setV(e.target.value)} className="h-8 font-mono text-[13px]" />
+        <Button size="sm" type="submit" loading={busy}>
+          <Plus /> Add
+        </Button>
+      </div>
+      {err ? <ErrorNote error={err} /> : hint ? <p className="text-xs text-muted">{hint}</p> : null}
+    </form>
+  )
+}
+
+function ValueList({
+  values,
+  empty,
+  onRemove,
+  removeLabel,
+  icon,
+}: {
+  values: string[]
+  empty: string
+  onRemove?: (v: string) => void
+  removeLabel: string
+  icon: React.ReactNode
+}) {
+  if (values.length === 0) return <p className="px-4 py-3 text-[13px] text-muted">{empty}</p>
+  return (
+    <ul className="divide-y divide-rule">
+      {values.map((v) => (
+        <li key={v} className="flex items-center gap-2 px-4 py-2">
+          <span className="text-muted [&_svg]:size-3.5">{icon}</span>
+          <Mono className="min-w-0 flex-1 break-all text-ink">{v}</Mono>
+          {onRemove && (
+            <Button size="icon" variant="ghost" aria-label={`${removeLabel} ${v}`} onClick={() => onRemove(v)}>
+              <Trash2 />
+            </Button>
+          )}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function Setting({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className="mt-0.5 text-[13.5px]">{children}</dd>
+    </div>
+  )
+}
+
+export function AppPage() {
+  const { slug } = useParams({ from: '/app/apps/$slug' })
+  const q = useApp(slug)
+  const all = useApps()
+  const doms = useDomains()
+  const rep = useReputation()
+  const tokens = useTokens(slug)
+  const isAdmin = useIsAdmin()
+  const qc = useQueryClient()
+  const navigate = useNavigate()
+  const [editing, setEditing] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  const [removing, setRemoving] = useState<{ kind: 'rule' | 'reserved'; value: string } | null>(null)
+
+  const refresh = () => qc.invalidateQueries({ queryKey: ['apps'] })
+
+  if (q.isError) {
+    return (
+      <>
+        <PageHeader title={slug} back={<BackLink to="/apps">Applications</BackLink>} />
+        <ErrorNote error={q.error instanceof ApiError && q.error.status === 404 ? 'There is no application with this slug.' : q.error} />
+      </>
+    )
+  }
+  const a = q.data
+  const r = rep.data?.apps.find((x) => x.app === slug)
+  const t = rep.data?.thresholds
+  const ruleDomains = [...new Set((a?.sender_rules ?? []).map(domainOf))]
+  const domainRow = (d: string): Domain | undefined => doms.data?.find((x) => x.domain === d)
+  const activeTokens = (tokens.data ?? []).filter((x) => !x.revoked_at).length
+
+  return (
+    <>
+      <PageHeader
+        back={<BackLink to="/apps">Applications</BackLink>}
+        title={a ? a.name || a.slug : <Skeleton className="h-7 w-48" />}
+        description={a && <Mono>{a.slug}</Mono>}
+        actions={
+          <AdminOnly>
+            <Button onClick={() => setEditing(true)} disabled={!a}>
+              <Pencil /> Edit
+            </Button>
+          </AdminOnly>
+        }
+      />
+      {a?.reputation_paused && (
+        <Note
+          tone="rose"
+          icon={<ShieldAlert />}
+          className="mb-5"
+          title="Sending is stopped for this application by the reputation gate"
+          action={
+            <AdminOnly>
+              <Button size="sm" variant="dangerOutline" onClick={() => setResetting(true)}>
+                <RotateCcw /> Reset reputation
+              </Button>
+            </AdminOnly>
+          }
+        >
+          {a.reputation_reason || 'Its bounce or complaint rate passed the stop threshold.'} · since {dateTime(a.reputation_paused_at)}.
+          {t && <> It resumes by itself after {t.auto_resume_every_hours} hours if the rates allow it.</>}
+        </Note>
+      )}
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <Panel>
+          <PanelHeader title="Limits and priority" />
+          {a ? (
+            <dl className="grid grid-cols-2 gap-4 px-4 py-4 sm:grid-cols-3">
+              <Setting label="Hourly limit">{number(a.hourly_limit)}</Setting>
+              <Setting label="Daily limit">{number(a.daily_limit)}</Setting>
+              <Setting label="Weight">{a.weight}</Setting>
+              <Setting label="Highest priority">
+                {a.max_priority} · {priorityLabel[a.max_priority]}
+              </Setting>
+              <Setting label="Default priority">
+                {a.default_priority} · {priorityLabel[a.default_priority]}
+              </Setting>
+              <Setting label="Acts for">
+                {(a.acts_for ?? []).length ? (a.acts_for ?? []).map((s) => <Mono key={s} className="mr-2">{s}</Mono>) : <span className="text-muted">none</span>}
+              </Setting>
+              <Setting label="Created">{dateTime(a.created_at)}</Setting>
+              {(a.sender_zones ?? []).length > 0 && (
+                <Setting label="Sender zones">
+                  {(a.sender_zones ?? []).map((z) => (
+                    <Mono key={z} className="mr-2">
+                      {z}
+                    </Mono>
+                  ))}
+                </Setting>
+              )}
+            </dl>
+          ) : (
+            <div className="p-4">
+              <Skeleton className="h-24" />
+            </div>
+          )}
+        </Panel>
+        <Panel>
+          <PanelHeader
+            title="Reputation, last 24 hours"
+            description={t ? `Judged from ${number(t.min_sent)} sent messages. Warn and stop marks on each bar.` : undefined}
+            actions={
+              a &&
+              !a.reputation_paused && (
+                <AdminOnly>
+                  <Button size="sm" variant="ghost" onClick={() => setResetting(true)}>
+                    <RotateCcw /> Reset
+                  </Button>
+                </AdminOnly>
+              )
+            }
+          />
+          {r && t ? (
+            <dl className="grid gap-4 px-4 py-4 sm:grid-cols-3">
+              <Setting label="Sent">{number(r.sent)}</Setting>
+              <Setting label={`Bounce rate · stop ${percent(t.bounce_stop)}`}>
+                <span className="tabular">{percent(r.bounce_rate)}</span>
+                <RateMeter rate={r.bounce_rate} warn={t.bounce_warn} stop={t.bounce_stop} judged={r.sent >= t.min_sent} label="Bounce rate" />
+              </Setting>
+              <Setting label={`Complaint rate · stop ${percent(t.complaint_stop)}`}>
+                <span className="tabular">{percent(r.complaint_rate)}</span>
+                <RateMeter
+                  rate={r.complaint_rate}
+                  warn={t.complaint_warn}
+                  stop={t.complaint_stop}
+                  judged={r.sent >= t.min_sent}
+                  label="Complaint rate"
+                />
+              </Setting>
+            </dl>
+          ) : rep.isError ? (
+            <div className="p-4">
+              <ErrorNote error={rep.error} />
+            </div>
+          ) : (
+            <p className="px-4 py-4 text-[13px] text-muted">{rep.data ? 'No live mail in the last 24 hours.' : ''}</p>
+          )}
+          <div className="border-t border-rule px-4 py-2.5 text-[13px]">
+            <Link to="/reputation" className="text-accent hover:underline">
+              All applications and feedback events →
+            </Link>
+          </div>
+        </Panel>
+
+        <Panel>
+          <PanelHeader title="Sender rules" description="Addresses this application may send from: local@domain, or *@domain for the whole domain." />
+          <ValueList
+            values={a?.sender_rules ?? []}
+            empty="No rules: this application cannot send yet."
+            icon={<AtSign />}
+            removeLabel="Remove rule"
+            onRemove={isAdmin ? (v) => setRemoving({ kind: 'rule', value: v }) : undefined}
+          />
+          <AdminOnly>
+            <AddInline
+              label="New sender rule"
+              placeholder="*@example.com or no-reply@example.com"
+              onAdd={async (rule) => {
+                await post(`/apps/${seg(slug)}/rules`, { rule })
+                await refresh()
+                toast.success('Rule added')
+              }}
+            />
+          </AdminOnly>
+        </Panel>
+
+        <Panel>
+          <PanelHeader title="Reserved addresses" description="Addresses only this application may use, even where another application's rule matches." />
+          <ValueList
+            values={a?.reserved_addresses ?? []}
+            empty="None reserved."
+            icon={<Lock />}
+            removeLabel="Release address"
+            onRemove={isAdmin ? (v) => setRemoving({ kind: 'reserved', value: v }) : undefined}
+          />
+          <AdminOnly>
+            <AddInline
+              label="Address to reserve"
+              placeholder="billing@example.com"
+              onAdd={async (address) => {
+                await post(`/apps/${seg(slug)}/reserved`, { address })
+                await refresh()
+                toast.success('Address reserved')
+              }}
+            />
+          </AdminOnly>
+        </Panel>
+
+        <Panel className="lg:col-span-2">
+          <PanelHeader
+            title="Sender domains"
+            description="A domain must be ready before mail can be sent from it."
+            actions={
+              <Button size="sm" asChild>
+                <Link to="/tokens" search={{ app: slug }}>
+                  <KeyRound /> API keys ({activeTokens})
+                </Link>
+              </Button>
+            }
+          />
+          {ruleDomains.length === 0 ? (
+            <p className="px-4 py-3 text-[13px] text-muted">Add a sender rule to see its domain here.</p>
+          ) : (
+            <Table>
+              <thead>
+                <tr>
+                  <Th>Domain</Th>
+                  <Th>Status</Th>
+                  <Th>DNS</Th>
+                  <Th className="text-right" />
+                </tr>
+              </thead>
+              <tbody>
+                {ruleDomains.map((d) => {
+                  const row = domainRow(d)
+                  const needsDns = row && row.dns_mode !== 'auto' && row.status !== 'ready'
+                  return (
+                    <Tr key={d}>
+                      <Td>
+                        <span className="inline-flex items-center gap-2">
+                          <Globe className="size-3.5 text-muted" aria-hidden />
+                          <Mono className="text-ink">{d}</Mono>
+                        </span>
+                      </Td>
+                      <Td>{row ? <DomainStatusBadge status={row.status} /> : doms.data ? <Badge>not set up</Badge> : null}</Td>
+                      <Td className="text-[13px] text-muted">
+                        {row ? (row.dns_mode === 'auto' ? 'Cloudflare (automatic)' : row.dns_mode === 'manual' ? 'Manual' : 'Decided at first check') : '—'}
+                      </Td>
+                      <Td className="text-right">
+                        {row ? (
+                          <Button size="sm" variant={needsDns ? 'primary' : 'ghost'} asChild>
+                            <Link to="/domains/$domain" params={{ domain: d }}>
+                              {needsDns ? 'DNS setup' : 'Open'}
+                            </Link>
+                          </Button>
+                        ) : (
+                          <AdminOnly fallback={<span className="text-[12.5px] text-muted">An admin can set it up</span>}>
+                            <Button
+                              size="sm"
+                              variant="primary"
+                              onClick={async () => {
+                                try {
+                                  await put(`/domains/${seg(d)}/status`, { status: 'pending' })
+                                  await qc.invalidateQueries({ queryKey: ['domains'] })
+                                  navigate({ to: '/domains/$domain', params: { domain: d }, search: { new: true } })
+                                } catch (e) {
+                                  toast.error(errorMessage(e))
+                                }
+                              }}
+                            >
+                              Set up domain
+                            </Button>
+                          </AdminOnly>
+                        )}
+                      </Td>
+                    </Tr>
+                  )
+                })}
+              </tbody>
+            </Table>
+          )}
+        </Panel>
+      </div>
+
+      {a && <AppDialog open={editing} onOpenChange={setEditing} app={a} apps={all.data ?? []} />}
+      <Confirm
+        open={resetting}
+        onOpenChange={setResetting}
+        title={`Reset the reputation of ${a?.name || slug}?`}
+        description="The application can send again at once, and its bounce and complaint counts start from zero."
+        confirmLabel="Reset reputation"
+        danger
+        success="Reputation reset"
+        onConfirm={async () => {
+          await post(`/apps/${seg(slug)}/reputation/reset`)
+          await Promise.all([refresh(), qc.invalidateQueries({ queryKey: ['reputation'] })])
+        }}
+      >
+        <p className="text-ink-2">
+          Reset only after you fixed the cause (a bad list, a broken form). If the rates stay high, the gate stops the
+          application again.
+        </p>
+      </Confirm>
+      <Confirm
+        open={!!removing}
+        onOpenChange={(o) => !o && setRemoving(null)}
+        title={removing?.kind === 'rule' ? 'Remove this sender rule?' : 'Release this address?'}
+        confirmLabel={removing?.kind === 'rule' ? 'Remove rule' : 'Release'}
+        danger
+        success={removing?.kind === 'rule' ? 'Rule removed' : 'Address released'}
+        onConfirm={async () => {
+          if (!removing) return
+          await del(`/apps/${seg(slug)}/${removing.kind === 'rule' ? 'rules' : 'reserved'}/${seg(removing.value)}`)
+          await refresh()
+        }}
+      >
+        <p className="text-ink-2">
+          <Mono className="text-ink">{removing?.value}</Mono>{' '}
+          {removing?.kind === 'rule'
+            ? 'will no longer be allowed as a sender for this application. Mail already queued is not affected.'
+            : 'will no longer be reserved: other applications whose rules match may use it.'}
+        </p>
+      </Confirm>
+    </>
+  )
+}

@@ -1,0 +1,111 @@
+import { describe, expect, it } from 'vitest'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { DnsCardView } from '@/components/dns-card'
+import type { DnsRecord, DomainDns } from '@/lib/types'
+
+const rec = (r: Partial<DnsRecord> & Pick<DnsRecord, 'type' | 'name' | 'value' | 'status'>): DnsRecord => ({
+  required: true,
+  ...r,
+})
+
+function dns(over: Partial<DomainDns['domain']> = {}, records?: DnsRecord[], automation = true): DomainDns {
+  return {
+    domain: {
+      domain: 'mail.example',
+      status: 'pending',
+      detail: '',
+      dns_mode: 'manual',
+      checked_at: null,
+      ready_since: null,
+      ses_identity: true,
+      mail_from: 'send.mail.example',
+      identity_existing: false,
+      ...over,
+    },
+    records: records ?? [
+      rec({ type: 'CNAME', name: 'a._domainkey.mail.example', value: 'a.dkim.amazonses.com', status: 'ok' }),
+      rec({ type: 'CNAME', name: 'b._domainkey.mail.example', value: 'b.dkim.amazonses.com', status: 'missing' }),
+      rec({ type: 'CNAME', name: 'c._domainkey.mail.example', value: 'c.dkim.amazonses.com', status: 'ok' }),
+      rec({ type: 'MX', name: 'send.mail.example', value: 'feedback-smtp.eu-central-1.amazonses.com', priority: 10, status: 'ok' }),
+      rec({
+        type: 'TXT',
+        name: 'send.mail.example',
+        value: 'v=spf1 include:amazonses.com ~all',
+        status: 'differs',
+        current: ['v=spf1 include:_spf.example.net ~all'],
+      }),
+      rec({ type: 'TXT', name: '_dmarc.mail.example', value: 'v=DMARC1; p=none;', status: 'missing', required: false }),
+    ],
+    automation,
+    checked_now: new Date().toISOString(),
+  }
+}
+
+const render = (props: Partial<Parameters<typeof DnsCardView>[0]> = {}) =>
+  renderToStaticMarkup(<DnsCardView domain="mail.example" data={dns()} canCheck {...props} />)
+
+const rowOf = (html: string, record: string) => {
+  const i = html.indexOf(`data-record="${record}"`)
+  expect(i).toBeGreaterThan(-1)
+  return html.slice(i, html.indexOf('</li>', i))
+}
+
+describe('DNS setup card', () => {
+  it('lists every record with its own state', () => {
+    const html = render()
+    expect(rowOf(html, 'CNAME a._domainkey.mail.example')).toContain('data-state="ok"')
+    expect(rowOf(html, 'CNAME b._domainkey.mail.example')).toContain('data-state="missing"')
+    expect(rowOf(html, 'MX send.mail.example')).toContain('priority 10')
+    expect(rowOf(html, 'TXT _dmarc.mail.example')).toContain('recommended')
+    expect(html).toContain('3 of 5 required records found')
+  })
+
+  it('shows the found value of a record that differs', () => {
+    const row = rowOf(render(), 'TXT send.mail.example')
+    expect(row).toContain('data-state="differs"')
+    expect(row).toContain('data-found')
+    expect(row).toContain('v=spf1 include:_spf.example.net ~all')
+  })
+
+  it('has a copy button for the name and the value of every record', () => {
+    const row = rowOf(render(), 'CNAME b._domainkey.mail.example')
+    expect(row).toContain('Copy name of the CNAME record b._domainkey.mail.example')
+    expect(row).toContain('Copy value of the CNAME record b._domainkey.mail.example')
+  })
+
+  it('explains what happens next while pending, and says ready when ready', () => {
+    expect(render()).toContain('What happens next')
+    const ready = render({ data: dns({ status: 'ready' }) })
+    expect(ready).toContain('This domain is ready')
+    expect(ready).not.toContain('What happens next')
+  })
+
+  it('offers Check now to admins and only a new lookup to viewers', () => {
+    expect(render()).toContain('Check now')
+    const viewer = render({ canCheck: false })
+    expect(viewer).not.toContain('Check now')
+    expect(viewer).toContain('Look up again')
+  })
+
+  it('without domain checks (409), offers a lookup and says the status is set by hand', () => {
+    const html = render({ automationOff: true })
+    expect(html).not.toContain('Check now')
+    expect(html).toContain('sets the status by hand')
+  })
+
+  it('notes an identity that already existed in SES', () => {
+    const html = render({ data: dns({ identity_existing: true, mail_from: 'bounce.mail.example' }) })
+    expect(html).toContain('This identity already existed in SES')
+    expect(html).toContain('bounce.mail.example')
+    const none = render({ data: dns({ identity_existing: true, mail_from: '' }) })
+    expect(none).toContain('no custom MAIL FROM domain')
+  })
+
+  it('says the DKIM records come after the first check when there is no identity yet', () => {
+    expect(render({ data: dns({ ses_identity: false }, []) })).toContain('DKIM records come after the first check')
+  })
+
+  it('shows a loading state before the lookup answers', () => {
+    expect(render({ data: undefined })).toContain('aria-busy="true"')
+  })
+})
