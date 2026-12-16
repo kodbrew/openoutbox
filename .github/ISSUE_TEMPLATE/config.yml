@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/kodbrew/openoutbox/security/advisories/new
+    about: Report vulnerabilities privately. Never open a public issue for a security problem.
+  - name: Ask a question
+    url: https://github.com/kodbrew/openoutbox/discussions/categories/q-a
+    about: Questions about setup, SDKs or the API go to Discussions.
+  - name: Documentation
+    url: https://kodbrew.github.io/openoutbox/
+    about: The documentation answers most questions about setup, SDKs and the API.

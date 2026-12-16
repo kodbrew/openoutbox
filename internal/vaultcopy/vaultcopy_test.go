@@ -49,6 +49,7 @@ func TestRefusals(t *testing.T) {
 	if _, err := Recipients("not-a-key"); err == nil {
 		t.Fatal("garbage recipient accepted")
 	}
+	//lint:ignore SA1019 the package still accepts X25519 recipients, so the test uses one.
 	id, _ := age.GenerateX25519Identity()
 	rs, _ := Recipients(id.Recipient().String())
 	if _, err := Line("Bad Name", "x", rs); err == nil {

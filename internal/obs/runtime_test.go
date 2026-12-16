@@ -133,7 +133,7 @@ func TestDBTracer(t *testing.T) {
 			t.Errorf("%s db.system.name %q", s.Name, v.AsString())
 		}
 		for _, kv := range s.Attributes {
-			if strings.Contains(kv.Value.Emit(), "ayse") {
+			if strings.Contains(kv.Value.String(), "ayse") {
 				t.Errorf("argument leaked: %v", kv)
 			}
 		}
@@ -145,7 +145,7 @@ func TestDBTracer(t *testing.T) {
 			}
 		case "INSERT INTO x VALUES ($1)":
 			if v, _ := spanAttr(s, "error.type"); s.Status.Code != codes.Error || v.AsString() != "23505" || strings.Contains(s.Status.Description, "dup") {
-				t.Errorf("failed query: %v %v", s.Status, v.Emit())
+				t.Errorf("failed query: %v %v", s.Status, v.String())
 			}
 		case "SELECT 1":
 			if s.Status.Code == codes.Error {
@@ -280,7 +280,7 @@ func TestRunChildModeErrorRetryAndPanic(t *testing.T) {
 			children++
 			v, _ := spanAttr(s, "error.type")
 			if s.Status.Code != codes.Error || v.AsString() != "ses.throttled" {
-				t.Errorf("failed job span %v %v", s.Status, v.Emit())
+				t.Errorf("failed job span %v %v", s.Status, v.String())
 			}
 		}
 	}

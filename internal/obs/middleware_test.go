@@ -49,7 +49,7 @@ func TestMiddlewareContinuesTraceparent(t *testing.T) {
 		t.Errorf("trace not continued: %v parent %v", s.SpanContext.TraceID(), s.Parent.SpanID())
 	}
 	if v, _ := spanAttr(s, "http.route"); v.AsString() != "/openoutbox.v1.MailService/Send" {
-		t.Errorf("http.route %v", v.Emit())
+		t.Errorf("http.route %v", v.String())
 	}
 	in := h.event("test.handler")[0]
 	sum := h.event("http.request")
@@ -130,7 +130,7 @@ func TestMiddlewareStatusesAndRoutes(t *testing.T) {
 	for _, s := range h.spans.GetSpans() {
 		if s.Name == "GET /fail" {
 			if v, _ := spanAttr(s, "error.type"); s.Status.Code != codes.Error || v.AsString() != "store.unavailable" {
-				t.Errorf("5xx span: %v %v", s.Status, v.Emit())
+				t.Errorf("5xx span: %v %v", s.Status, v.String())
 			}
 		}
 	}

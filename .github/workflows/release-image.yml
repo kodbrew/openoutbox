@@ -16,6 +16,8 @@ jobs:
   image:
     if: vars.IMAGE_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-latest
+    # The environment only accepts version tags (see the repository settings page).
+    environment: ghcr
     permissions:
       contents: read
       packages: write

@@ -35,6 +35,7 @@ func Recipients(text string) ([]age.Recipient, error) {
 	if strings.TrimSpace(text) == "" {
 		return nil, ErrNoRecipients
 	}
+	//lint:ignore SA1019 X25519 recipients stay supported next to age1pq hybrid ones, so existing vault keys keep working.
 	rs, err := age.ParseRecipients(strings.NewReader(text))
 	if err != nil {
 		return nil, fmt.Errorf("vaultcopy: recipients: %w", err)

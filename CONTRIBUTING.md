@@ -6,6 +6,11 @@ Thanks for helping. Pull requests are welcome.
 - For a new feature, a change in behaviour, a new configuration variable or an API change, open an issue first so we
   can agree on the approach before you write the code.
 - Security problems: do not open a public issue. Follow [SECURITY.md](SECURITY.md).
+- Questions: ask in [Discussions](https://github.com/kodbrew/openoutbox/discussions).
+- First contribution: issues labelled
+  [`good first issue`](https://github.com/kodbrew/openoutbox/labels/good%20first%20issue) are small and well
+  described; [`help wanted`](https://github.com/kodbrew/openoutbox/labels/help%20wanted) marks work we would welcome
+  help with.
 
 ## Build and test
 
@@ -23,7 +28,7 @@ The tests that need PostgreSQL start a `postgres:18-alpine` container through Do
 run instead, set `OPENOUTBOX_TEST_DATABASE_URL` (for example
 `postgres://openoutbox:secret@localhost:5432/openoutbox_test?sslmode=disable`). The tests never call AWS.
 
-Further checks: `make vulncheck` (govulncheck; CI runs it) and `make security` (govulncheck and staticcheck).
+Further checks: `make vulncheck` (govulncheck) and `make security` (govulncheck and staticcheck; CI runs it).
 
 The TypeScript SDK is in `sdk/ts`: `npm ci && npm test && npm run build`.
 
@@ -48,8 +53,10 @@ sends nothing).
 - Sign off every commit (`git commit -s`). The sign-off certifies the
   [Developer Certificate of Origin](https://developercertificate.org/): you wrote the change or have the right to
   submit it under the project's licenses.
-- CI (generated code current, lint, tests, build, govulncheck, the TypeScript SDK, secret scan) must pass before a
-  pull request is merged.
+- CI (generated code current, lint, tests, build, govulncheck and staticcheck, the TypeScript SDK, secret scan) must
+  pass before a pull request is merged, and the maintainer reviews every pull request (see
+  [MAINTAINERS.md](MAINTAINERS.md) and the
+  [repository settings](https://kodbrew.github.io/openoutbox/development/repository/)).
 
 ## Licenses
 
