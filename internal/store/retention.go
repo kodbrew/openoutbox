@@ -25,6 +25,19 @@ const (
 	retentionBatch       = 2000                  // rows per class per run; the job runs hourly
 )
 
+// RetentionWindows are the periods one retention run applies (the constants above by default; the admin settings
+// can change them at runtime).
+type RetentionWindows struct {
+	Content     time.Duration
+	Address     time.Duration
+	Message     time.Duration
+	Suppression time.Duration
+}
+
+// DefaultRetentionWindows are the built-in periods.
+var DefaultRetentionWindows = RetentionWindows{Content: ContentRetention, Address: AddressRetention,
+	Message: MessageRetention, Suppression: SuppressionRetention}
+
 // RetentionCounts is one run's result per class (rows affected; in a dry run the rows that would be affected, within
 // the same per-run batch limit).
 type RetentionCounts struct {
@@ -43,9 +56,16 @@ const finished = `status NOT IN ('queued', 'sending')`
 // Retention applies the retention windows once, in ONE transaction: the same statements run in a dry run, which then
 // rolls back, so a dry run proves the SQL and the role's privileges. No temporary tables (the application role has no
 // TEMPORARY privilege) and no session state, so it is safe through PgBouncer transaction pooling.
+//
+// The windows are the built-in ones (DefaultRetentionWindows).
 func (s *Store) Retention(ctx context.Context, now time.Time, dryRun bool) (RetentionCounts, error) {
+	return s.RetentionWith(ctx, now, DefaultRetentionWindows, dryRun)
+}
+
+// RetentionWith is Retention with the given windows.
+func (s *Store) RetentionWith(ctx context.Context, now time.Time, w RetentionWindows, dryRun bool) (RetentionCounts, error) {
 	var c RetentionCounts
-	contentBefore, addrBefore, msgBefore := now.Add(-ContentRetention), now.Add(-AddressRetention), now.Add(-MessageRetention)
+	contentBefore, addrBefore, msgBefore := now.Add(-w.Content), now.Add(-w.Address), now.Add(-w.Message)
 	staleBefore := now.Add(-TransientStaleAge)
 
 	tx, err := s.db.Begin(ctx)
@@ -131,7 +151,7 @@ func (s *Store) Retention(ctx context.Context, now time.Time, dryRun bool) (Rete
 		return c, err
 	}
 	c.SuppressionsExpire = tag.RowsAffected()
-	tag, err = tx.Exec(ctx, `DELETE FROM suppressions WHERE expires_at IS NULL AND last_at < $1`, now.Add(-SuppressionRetention))
+	tag, err = tx.Exec(ctx, `DELETE FROM suppressions WHERE expires_at IS NULL AND last_at < $1`, now.Add(-w.Suppression))
 	if err != nil {
 		return c, err
 	}
