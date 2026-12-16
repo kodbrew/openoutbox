@@ -169,6 +169,12 @@ func (s *Server) Send(ctx context.Context, req *connect.Request[mailv1.SendReque
 // Submit validates and queues a message for an authenticated caller. The SMTP submission endpoint uses it too, so both
 // entry points apply the same rules. Errors are *connect.Error whose message is the machine-readable reason.
 func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRequest) (*mailv1.SendResponse, error) {
+	return s.SubmitWith(ctx, s.Store, p, m)
+}
+
+// SubmitWith is Submit on st: the admin panel's test send passes a store bound to its transaction, so the message and
+// the audit row of the send commit together.
+func (s *Server) SubmitWith(ctx context.Context, st *store.Store, p store.Principal, m *mailv1.SendRequest) (*mailv1.SendResponse, error) {
 	if !p.Has("send") {
 		return nil, reason(connect.CodePermissionDenied, "missing_scope_send")
 	}
@@ -176,11 +182,26 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 	if !idemRe.MatchString(m.GetIdempotencyKey()) {
 		return nil, reason(connect.CodeInvalidArgument, "invalid_idempotency_key")
 	}
-	from, err := policy.NormalizeAddress(m.GetFrom().GetEmail())
+	// The caller's sending policy: its sender rules and its default sender (also with on_behalf_of: the rules are the
+	// token's application's).
+	pol, err := st.SenderPolicy(ctx, p.AppSlug)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
+	}
+	// No From address: the application's default one. No display name: the default one.
+	fromAddr, fromName := m.GetFrom().GetEmail(), m.GetFrom().GetName()
+	defaulted := strings.TrimSpace(fromAddr) == "" && pol.DefaultFrom != ""
+	if defaulted {
+		fromAddr = pol.DefaultFrom
+	}
+	if fromName == "" {
+		fromName = pol.DefaultFromName
+	}
+	from, err := policy.NormalizeAddress(fromAddr)
 	if err != nil {
 		return nil, reason(connect.CodeInvalidArgument, "invalid_from")
 	}
-	if !cleanText(m.GetFrom().GetName(), maxNameRunes) {
+	if !cleanText(fromName, maxNameRunes) {
 		return nil, reason(connect.CodeInvalidArgument, "invalid_from_name")
 	}
 	if len(m.GetTo()) == 0 || len(m.GetTo()) > maxRecipients {
@@ -250,19 +271,18 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 		if !allowed {
 			return nil, reason(connect.CodePermissionDenied, "on_behalf_of_not_allowed")
 		}
-		if owner, err = s.Store.AppBySlug(ctx, obo); err != nil {
+		if owner, err = st.AppBySlug(ctx, obo); err != nil {
 			return nil, reason(connect.CodePermissionDenied, "on_behalf_of_not_allowed")
 		}
-	} else if owner, err = s.Store.AppBySlug(ctx, p.AppSlug); err != nil {
+	} else if owner, err = st.AppBySlug(ctx, p.AppSlug); err != nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
 	}
 
-	pol, err := s.Store.SenderPolicy(ctx, p.AppSlug)
-	if err != nil {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
-	}
+	// The effective From passes the sender rules, also the default one: the rules may have changed since it was set.
 	if err := pol.Check(from); err != nil {
 		switch {
+		case defaulted && (errors.Is(err, policy.ErrSenderReserved) || errors.Is(err, policy.ErrSenderNotAllowed)):
+			return nil, reason(connect.CodePermissionDenied, "default_from_not_allowed")
 		case errors.Is(err, policy.ErrSenderReserved):
 			return nil, reason(connect.CodePermissionDenied, "sender_reserved")
 		case errors.Is(err, policy.ErrDomainNotReady):
@@ -270,6 +290,10 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 		default:
 			return nil, reason(connect.CodePermissionDenied, "sender_not_allowed")
 		}
+	}
+	// The application's Reply-To policy (any, its sender domains, its own list, none).
+	if err := pol.CheckReplyTo(replyTo); err != nil {
+		return nil, reason(connect.CodePermissionDenied, "reply_to_not_allowed")
 	}
 
 	prio := int(m.GetPriority())
@@ -283,6 +307,11 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 	if prio < p.MaxPriority { // 1 is the highest class: a smaller number above the ceiling is lowered to it
 		tags[ses.TagPriorityLowered] = strconv.Itoa(prio)
 		prio = p.MaxPriority
+	}
+	// The sender rule deciding for the From address may limit the priorities (the one the message gets, after the
+	// ceiling above).
+	if err := pol.CheckPriority(from, prio); err != nil {
+		return nil, reason(connect.CodePermissionDenied, "priority_not_allowed_for_sender")
 	}
 
 	headers, err := extraHeaders(m.GetHeaders())
@@ -306,10 +335,10 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, errors.New("marshal"))
 	}
-	res, err := s.Store.Enqueue(ctx, store.NewMessage{
+	res, err := st.Enqueue(ctx, store.NewMessage{
 		AppID: p.AppID, ForAppID: owner.ID, TokenID: p.TokenID, Mode: string(p.Mode), IdempotencyKey: m.GetIdempotencyKey(),
 		RequestHash: store.HashRequest(fingerprint), Priority: prio, RecordOnly: recordOnly, TraceCarrier: obs.Inject(ctx),
-		FromAddr: from, FromName: m.GetFrom().GetName(), ReplyTo: replyTo, Recipients: to, Subject: m.GetSubject(),
+		FromAddr: from, FromName: fromName, ReplyTo: replyTo, Recipients: to, Subject: m.GetSubject(),
 		HTML: m.GetHtml(), Text: m.GetText(), Tags: tags, Attachments: atts, Headers: headers,
 		BypassSuppression: m.GetBypassSuppression(), HourlyLimit: owner.HourlyLimit, DailyLimit: owner.DailyLimit,
 	})

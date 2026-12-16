@@ -4,6 +4,7 @@
 //	openoutbox migrate               apply database migrations
 //	openoutbox healthcheck           exit 0 when the local API answers (container health check)
 //	openoutbox admin <command> ...   applications, sender rules, tokens and operator actions
+//	openoutbox user <command> ...    admin UI users (create, password-link)
 //
 // Configuration is read from the environment (OPENOUTBOX_*, see package env); every variable also has a _FILE form
 // (Docker secret path).
@@ -20,12 +21,14 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"slices"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"filippo.io/age"
@@ -35,7 +38,9 @@ import (
 	"github.com/emersion/go-smtp"
 	"golang.org/x/crypto/acme"
 
+	"github.com/kodbrew/openoutbox/internal/admin"
 	"github.com/kodbrew/openoutbox/internal/api"
+	"github.com/kodbrew/openoutbox/internal/auth"
 	"github.com/kodbrew/openoutbox/internal/certs"
 	"github.com/kodbrew/openoutbox/internal/cloudflare"
 	"github.com/kodbrew/openoutbox/internal/db"
@@ -75,7 +80,9 @@ func main() {
 	case "migrate":
 		err = migrate(ctx)
 	case "admin":
-		err = admin(ctx, os.Args[2:], os.Stdout)
+		err = adminCmd(ctx, os.Args[2:], os.Stdout)
+	case "user":
+		err = userCmd(ctx, os.Args[2:], os.Stdout)
 	case "healthcheck":
 		err = healthcheck()
 	default:
@@ -89,7 +96,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | admin <noop|app-create|rule-add|reserve|domain-set|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | user <create|password-link> [flags] | admin <noop|app-create|rule-add|reserve|domain-set|domain-dns|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
 }
 
 // devMode: OPENOUTBOX_ENV=development (KB_ENV=development is accepted for compatibility).
@@ -241,12 +248,7 @@ func serve(ctx context.Context) error {
 	srv.Protocols.SetHTTP1(true)
 	srv.Protocols.SetUnencryptedHTTP2(true) // gRPC inside the internal overlay network (h2c)
 
-	errc := make(chan error, 2)
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errc <- err
-		}
-	}()
+	errc := make(chan error, 3)
 	// SMTP submission: enabled when OPENOUTBOX_SMTP_LISTEN is set. Certificate: OPENOUTBOX_SMTP_ACME=1 obtains it from Let's
 	// Encrypt (DNS-01 on Cloudflare; the leader renews, every replica serves it from Postgres), otherwise a file pair.
 	var smtpSrv *smtp.Server
@@ -297,7 +299,8 @@ func serve(ctx context.Context) error {
 				return st.Authenticate(ctx, secret, id)
 			},
 			Submit: apiSrv.Submit, Log: log, Metrics: metrics,
-			RelaySender: apiSrv.RelaySender, RelayBlocked: apiSrv.RelayRecipientBlocked, Relay: apiSrv.Relay,
+			RelaySender: apiSrv.RelaySender, RelayReplyTo: apiSrv.RelayReplyTo, RelayBlocked: apiSrv.RelayRecipientBlocked,
+			Relay: apiSrv.Relay,
 		}, getCert)
 		go func() {
 			if err := smtpSrv.ListenAndServe(); err != nil && !errors.Is(err, smtp.ErrServerClosed) {
@@ -307,11 +310,17 @@ func serve(ctx context.Context) error {
 		log.Info("smtp submission listening", slog.String("listen", smtpAddr), slog.String("domain", domain),
 			slog.String("alt_names", strings.Join(altNames, ",")), slog.Bool("acme", acmeMgr != nil), slog.String("event", "smtp.start"))
 	}
-	// Sender domains: with SES and a Cloudflare token, the leader sets up registered domains and checks them again.
-	if cfToken, _ := env.String("CLOUDFLARE_TOKEN", ""); cfToken != "" && sesDomains != nil {
+	// Sender domains: with SES, the leader sets up registered domains and checks them again. With a Cloudflare token it
+	// writes the records of domains in the token's account (auto); every other domain is manual (the operator publishes
+	// the records, the leader looks them up). A manual domain's SES identity is created only when missing: one that
+	// exists (a deployment that set up its domains by hand) is only read, never changed.
+	var prov *domains.Provisioner
+	if cfToken, _ := env.String("CLOUDFLARE_TOKEN", ""); sesDomains != nil {
 		region, _ := env.String("SES_REGION", "eu-central-1")
-		prov := &domains.Provisioner{SES: sesDomains, Store: st, Log: log, Region: region,
-			DNS: &cloudflare.Client{Token: cfToken, Log: log, HTTP: &http.Client{Transport: obs.Transport(http.DefaultTransport), Timeout: 30 * time.Second}}}
+		prov = &domains.Provisioner{SES: sesDomains, Store: st, Log: log, Region: region}
+		if cfToken != "" {
+			prov.DNS = &cloudflare.Client{Token: cfToken, Log: log, HTTP: &http.Client{Transport: obs.Transport(http.DefaultTransport), Timeout: 30 * time.Second}}
+		}
 		obs.Go(ctx, "domains", func(ctx context.Context) {
 			t := time.NewTicker(30 * time.Second)
 			defer t.Stop()
@@ -328,7 +337,7 @@ func serve(ctx context.Context) error {
 				}
 			}
 		})
-		log.Info("sender domain automation started", slog.String("event", "domain.start"))
+		log.Info("sender domain automation started", slog.String("event", "domain.start"), slog.Bool("cloudflare", cfToken != ""))
 	}
 	// SES delivery events: the leader long-polls the SQS queue and keeps the application reputations.
 	if queueURL, _ := env.String("SQS_QUEUE_URL", ""); queueURL != "" && feedbackSQS != nil {
@@ -350,15 +359,49 @@ func serve(ctx context.Context) error {
 		obs.Go(ctx, "feedback", func(ctx context.Context) { fb.Run(ctx, d.Leader) })
 		log.Info("ses feedback consumer started", slog.String("event", "feedback.start"))
 	}
-	// Retention: the leader applies the 7-day / 30-day / 13-month windows hourly. OPENOUTBOX_RETENTION:
-	// dry-run (default; counts only), on, off.
-	retMode, err := retention.ParseMode(env.Get("RETENTION"))
+	// Retention: the leader applies the content / address / row / suppression windows hourly. The mode
+	// (OPENOUTBOX_RETENTION: dry-run (default; counts only), on, off) and the periods come from the environment; the admin
+	// UI may override them in the settings table, and every run reads the effective values.
+	retCfg, err := retention.FromEnv()
 	if err != nil {
 		return err
 	}
-	ret := &retention.Job{Store: st, Log: log, Mode: retMode}
+	ret := &retention.Job{Store: st, Log: log, Settings: func(ctx context.Context) (retention.Config, error) {
+		stored, err := st.Settings(ctx)
+		if err != nil {
+			return retention.Config{}, err
+		}
+		c, _ := retention.Effective(stored, retCfg)
+		return c, nil
+	}}
 	obs.Go(ctx, "retention", func(ctx context.Context) { ret.Run(ctx, d.Leader) })
-	log.Info("retention job started", slog.String("event", "retention.start"), slog.String("mode", string(retMode)))
+	log.Info("retention job started", slog.String("event", "retention.start"), slog.String("env_mode", string(retCfg.Mode)))
+	// Admin UI: always on, on its own listener (OPENOUTBOX_ADMIN_LISTEN, default :8081), apart from the API.
+	adminCfg, err := admin.ConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	region, _ := env.String("SES_REGION", "eu-central-1")
+	adm := &admin.Server{Store: st, Log: log, Cfg: adminCfg, Control: ctl, Thresholds: feedback.Thresholds{}.Policy(),
+		Domains: prov, Region: region, Retention: retCfg, TestSend: apiSrv.SubmitWith}
+	if adminCfg.OIDC.Issuer != "" {
+		adm.OIDC = auth.NewOIDC(adminCfg.OIDC)
+	}
+	amux := http.NewServeMux()
+	adm.Routes(amux)
+	adminSrv := newAdminServer(adminCfg.Listen, obs.Middleware(amux, obs.MiddlewareOptions{}))
+	go func() {
+		if err := adminSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- fmt.Errorf("admin: %w", err)
+		}
+	}()
+	log.Info("admin ui listening", slog.String("event", "admin.start"), slog.String("listen", adminCfg.Listen),
+		slog.Bool("local_auth", adminCfg.LocalAuth), slog.Bool("oidc", adm.OIDC != nil))
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- err
+		}
+	}()
 	if acmeMgr != nil {
 		// The leader checks the certificate at start and every 6 hours; Ensure renews 30 days before expiry.
 		obs.Go(ctx, "acme-renewer", func(ctx context.Context) {
@@ -397,6 +440,7 @@ func serve(ctx context.Context) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(sctx)
+	_ = adminSrv.Shutdown(sctx)
 	if smtpSrv != nil {
 		_ = smtpSrv.Shutdown(sctx)
 	}
@@ -423,7 +467,7 @@ func healthcheck() error {
 	return nil
 }
 
-func admin(ctx context.Context, args []string, out io.Writer) error {
+func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		usage()
 		return errors.New("admin: command required")
@@ -467,7 +511,7 @@ func admin(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintf(out, "app %s created (%s)\n", a.Slug, a.ID)
 		return nil
 	case "rule-add", "reserve":
-		val := fs.String("value", "", "rule (local@domain or *@domain) or address to reserve")
+		val := fs.String("value", "", "rule (local@domain, *@domain or prefix*@domain) or address to reserve")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -491,6 +535,46 @@ func admin(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		return st.SetDomainStatus(ctx, *domain, *status, "set by admin")
+	case "domain-dns":
+		// The records a sender domain needs, with what public DNS has for each (the manual DNS mode's to-do list).
+		domain := fs.String("domain", "", "domain")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		dom, err := st.DomainByName(ctx, *domain)
+		if err != nil {
+			return fmt.Errorf("domain %q: %w", *domain, err)
+		}
+		region, _ := env.String("SES_REGION", "eu-central-1")
+		recs, err := domains.LookupDomain(ctx, net.DefaultResolver, dom, region)
+		if err != nil {
+			return err
+		}
+		mode := dom.DNSMode
+		if mode == "" {
+			mode = "undecided"
+		}
+		fmt.Fprintf(out, "%s: status %s %s, dns mode %s\n", dom.Domain, dom.Status, dom.Detail, mode)
+		if len(dom.DKIMTokens) == 0 {
+			fmt.Fprintln(out, "the SES identity is not created yet: the DKIM records appear after the domain's first check")
+		}
+		if dom.IdentityOrigin == store.IdentityExisting {
+			fmt.Fprintln(out, "the SES identity existed already: OpenOutbox uses its current settings and does not change them")
+		}
+		tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "TYPE\tNAME\tVALUE\tSTATUS")
+		for _, r := range recs {
+			val := r.Value
+			if r.Priority > 0 {
+				val = fmt.Sprintf("%d %s", r.Priority, r.Value)
+			}
+			status := r.Status
+			if !r.Required {
+				status += " (recommended)"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Type, r.Name, val, status)
+		}
+		return tw.Flush()
 	case "token-create":
 		mode := fs.String("mode", "test", "live or test")
 		scopes := fs.String("scopes", "send,read", "comma-separated scopes")
@@ -589,4 +673,12 @@ func admin(ctx context.Context, args []string, out io.Writer) error {
 	}
 	usage()
 	return fmt.Errorf("admin: unknown command %q", args[0])
+}
+
+// newAdminServer is the admin UI's listener. Every phase has a deadline, so a slow or idle client cannot hold a
+// connection (the panel's requests are small; none streams).
+func newAdminServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: h, MaxHeaderBytes: 64 << 10,
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
+		IdleTimeout: 120 * time.Second}
 }

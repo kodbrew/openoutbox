@@ -28,6 +28,9 @@ application:
 - the same key with the **same request** returns the first message and queues nothing new;
 - the same key with a **different request** is refused with `idempotency_key_reused`.
 
+After 24 hours the key is forgotten: the same key, with the same request or another one, queues a new message. The
+earlier message keeps its row and its status, without the key.
+
 The SDKs generate a key when you give none, and reuse it for their own retries. For safe retries across restarts of your
 own process, pass a key derived from your own event (for example `reset-<user>-<token>`).
 

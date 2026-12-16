@@ -48,7 +48,7 @@ var eventTypes = map[string]string{
 }
 
 func (s *Store) ApplySESEvent(ctx context.Context, e sesevents.Event) (EventResult, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return EventResult{}, err
 	}
@@ -172,7 +172,7 @@ func (s *Store) suppressTx(ctx context.Context, tx pgx.Tx, addr, senderDomain, r
 
 // PruneSeenEvents forgets deduplication ids older than the SQS retention.
 func (s *Store) PruneSeenEvents(ctx context.Context, olderThan time.Duration) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM ses_events_seen WHERE seen_at < now() - $1::interval`, olderThan.String())
+	_, err := s.db.Exec(ctx, `DELETE FROM ses_events_seen WHERE seen_at < now() - $1::interval`, olderThan.String())
 	return err
 }
 
@@ -199,12 +199,44 @@ func (r AppRate) ComplaintRate() float64 {
 	return float64(r.Complained) / float64(r.Sent)
 }
 
+// ReputationWindow is the period the reputation gate counts live mail over.
+const ReputationWindow = 24 * time.Hour
+
+// The reputation sample, shared by every count of it (the gate, the panel's application rates, a domain's rates): live
+// messages m sent within ReputationWindow, joined on rateSample, counted with rateCounts (sent, bounced, complained).
+const (
+	rateSample = `m.mode = 'live' AND m.sent_at > now() - interval '24 hours'`
+	rateCounts = `count(m.id) FILTER (WHERE m.sent_at IS NOT NULL),
+			count(m.id) FILTER (WHERE m.status = 'bounced'),
+			count(m.id) FILTER (WHERE m.status = 'complained')`
+)
+
+// ReputationSnapshot is what the gate saw when it stopped an application (apps.reputation_snapshot): the counts and
+// rates over ReputationWindow and the thresholds that applied. The stop's time is reputation_paused_at.
+type ReputationSnapshot struct {
+	Sent          int     `json:"sent"`
+	Bounced       int     `json:"bounced"`
+	Complained    int     `json:"complained"`
+	BounceRate    float64 `json:"bounce_rate"`
+	ComplaintRate float64 `json:"complaint_rate"`
+	WindowHours   int     `json:"window_hours"`
+	MinSent       int     `json:"min_sent"`
+	BounceStop    float64 `json:"bounce_stop"`
+	ComplaintStop float64 `json:"complaint_stop"`
+}
+
+func (p ReputationPolicy) snapshot(r AppRate) ReputationSnapshot {
+	return ReputationSnapshot{Sent: r.Sent, Bounced: r.Bounced, Complained: r.Complained, BounceRate: r.BounceRate(),
+		ComplaintRate: r.ComplaintRate(), WindowHours: int(ReputationWindow.Hours()), MinSent: p.MinSent,
+		BounceStop: p.BounceStop, ComplaintStop: p.ComplaintStop}
+}
+
 // ReputationPolicy holds the stop and recovery thresholds.
 type ReputationPolicy struct {
 	MinSent        int     // smallest 24-hour sample for a stop
 	BounceStop     float64 // 24-hour rate that stops an application
 	ComplaintStop  float64
-	BounceClean    float64 // an hour is clean below these (the warning thresholds)
+	BounceClean    float64 // an hour is clean below these (the resume lines; a stop lifts after two clean hours)
 	ComplaintClean float64
 	MinPaused      time.Duration // a stop lasts at least this long (two clean hourly windows)
 	// AutoResumeEvery: at most one automatic resume per application in this period (default 7 days). A stop within it
@@ -243,18 +275,16 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 	if every == 0 {
 		every = 7 * 24 * time.Hour
 	}
-	rows, err := s.pool.Query(ctx, `SELECT a.slug, a.reputation_paused, a.reputation_reason, coalesce(a.reputation_paused_at < now() - $1::interval, false),
+	rows, err := s.db.Query(ctx, `SELECT a.slug, a.reputation_paused, a.reputation_reason, coalesce(a.reputation_paused_at < now() - $1::interval, false),
 			coalesce(a.reputation_auto_resumed_at > now() - $2::interval, false),
-			count(m.id) FILTER (WHERE m.sent_at IS NOT NULL),
-			count(m.id) FILTER (WHERE m.status = 'bounced'),
-			count(m.id) FILTER (WHERE m.status = 'complained'),
+			`+rateCounts+`,
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '1 hour' AND m.sent_at > now() - interval '2 hours'),
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '1 hour' AND m.sent_at > now() - interval '2 hours' AND m.status = 'bounced'),
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '1 hour' AND m.sent_at > now() - interval '2 hours' AND m.status = 'complained'),
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '2 hours' AND m.sent_at > now() - interval '3 hours'),
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '2 hours' AND m.sent_at > now() - interval '3 hours' AND m.status = 'bounced'),
 			count(m.id) FILTER (WHERE m.sent_at <= now() - interval '2 hours' AND m.sent_at > now() - interval '3 hours' AND m.status = 'complained')
-		FROM apps a LEFT JOIN messages m ON m.for_app_id = a.id AND m.mode = 'live' AND m.sent_at > now() - interval '24 hours'
+		FROM apps a LEFT JOIN messages m ON m.for_app_id = a.id AND `+rateSample+`
 		GROUP BY a.slug, a.reputation_paused, a.reputation_reason, a.reputation_paused_at, a.reputation_auto_resumed_at ORDER BY a.slug`,
 		p.MinPaused.String(), every.String())
 	if err != nil {
@@ -291,8 +321,9 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 				if r.recentAuto {
 					reason += "_repeat" // stopped again within AutoResumeEvery of an automatic resume: an operator decides
 				}
-				if _, err := s.pool.Exec(ctx, `UPDATE apps SET reputation_paused = true, reputation_reason = $2, reputation_paused_at = now()
-					WHERE slug = $1 AND NOT reputation_paused`, r.App, reason); err != nil {
+				// The rates as they are now, kept with the stop: the panel shows what stopped it, not later rates.
+				if _, err := s.db.Exec(ctx, `UPDATE apps SET reputation_paused = true, reputation_reason = $2, reputation_paused_at = now(),
+					reputation_snapshot = $3 WHERE slug = $1 AND NOT reputation_paused`, r.App, reason, p.snapshot(r.AppRate)); err != nil {
 					return nil, nil, nil, err
 				}
 				r.Paused = true
@@ -300,8 +331,8 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 			}
 		case r.Paused && r.longEnough && !r.recentAuto && !strings.HasSuffix(r.reason, "_repeat") && p.over(r.Sent, r.Bounced, r.Complained) == "" &&
 			p.clean(r.h1s, r.h1b, r.h1c) && p.clean(r.h2s, r.h2b, r.h2c):
-			if _, err := s.pool.Exec(ctx, `UPDATE apps SET reputation_paused = false, reputation_reason = '', reputation_paused_at = NULL,
-				reputation_auto_resumed_at = now() WHERE slug = $1 AND reputation_paused`, r.App); err != nil {
+			if _, err := s.db.Exec(ctx, `UPDATE apps SET reputation_paused = false, reputation_reason = '', reputation_paused_at = NULL,
+				reputation_snapshot = NULL, reputation_auto_resumed_at = now() WHERE slug = $1 AND reputation_paused`, r.App); err != nil {
 				return nil, nil, nil, err
 			}
 			r.Paused = false
@@ -314,7 +345,8 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 
 // ResetReputation lifts an application's reputation pause.
 func (s *Store) ResetReputation(ctx context.Context, slug string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE apps SET reputation_paused = false, reputation_reason = '', reputation_paused_at = NULL WHERE slug = $1`, slug)
+	tag, err := s.db.Exec(ctx, `UPDATE apps SET reputation_paused = false, reputation_reason = '', reputation_paused_at = NULL,
+		reputation_snapshot = NULL WHERE slug = $1`, slug)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}

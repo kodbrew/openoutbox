@@ -48,8 +48,8 @@ type Attachment struct {
 }
 
 type Message struct {
-	IdempotencyKey string // optional; generated when empty. Pass your own event id to make retries across restarts safe.
-	From           Address
+	IdempotencyKey string  // optional; generated when empty. Pass your own event id to make retries across restarts safe.
+	From           Address // optional when the application has a default From; an empty Name takes the default name
 	To             []Address
 	ReplyTo        Address
 	Subject        string
@@ -165,7 +165,7 @@ func call[T any](ctx context.Context, c *Client, f func() (T, error)) (T, error)
 }
 
 func addr(a Address) *mailv1.Address {
-	if a.Email == "" {
+	if a.Email == "" && a.Name == "" {
 		return nil
 	}
 	return &mailv1.Address{Email: a.Email, Name: a.Name}

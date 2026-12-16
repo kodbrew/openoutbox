@@ -11,7 +11,7 @@ SHELL := /bin/bash
 BIN := $(CURDIR)/bin
 GO_SOURCES = $(shell git ls-files --cached --others --exclude-standard -- '*.go' | grep -v -e '^gen/')
 
-.PHONY: tools gen lint test build hooks vulncheck security breaking
+.PHONY: tools gen lint test build web web-test build-ui hooks vulncheck security breaking
 
 tools:
 	mkdir -p $(BIN)
@@ -37,6 +37,17 @@ test:
 
 build:
 	CGO_ENABLED=0 go build -trimpath -o $(BIN)/openoutbox ./cmd/openoutbox
+
+# Admin UI (web/): typecheck, tests, then the build into internal/admin/ui/dist, which `-tags ui` embeds. Needs node 24.
+web-test:
+	cd web && npm ci --no-audit --no-fund && npm run typecheck && npm test
+
+web: web-test
+	cd web && npm run build
+
+# The binary with the admin UI embedded. `make build` serves a notice page at /admin/ instead.
+build-ui: web
+	CGO_ENABLED=0 go build -trimpath -tags ui -o $(BIN)/openoutbox ./cmd/openoutbox
 
 hooks:
 	git config core.hooksPath .githooks

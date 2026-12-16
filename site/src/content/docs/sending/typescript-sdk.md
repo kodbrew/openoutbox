@@ -58,6 +58,9 @@ Always set `baseUrl`. The default is plain HTTP and only fits a private containe
 `priority` (`'critical' | 'transactional' | 'bulk'`), `tags`, `idempotencyKey`, `onBehalfOf`, `headers`
 (`List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id`), `bypassSuppression` (only with `'critical'`).
 
+Do not put personal data in `tags`: every admin UI user sees them, and they are kept longer than addresses (see
+[the API fields](/openoutbox/sending/api/)).
+
 ## Events and suppression
 
 ```ts
