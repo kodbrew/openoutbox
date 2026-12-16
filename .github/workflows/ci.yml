@@ -49,7 +49,7 @@ jobs:
           fi
           docker run -d --name "$name" "${net[@]}" --memory 512m --label kodbrew.ci=true --tmpfs /var/lib/postgresql \
             -e POSTGRES_USER=openoutbox -e POSTGRES_PASSWORD=openoutbox-ci-test -e POSTGRES_DB=openoutbox_test \
-            postgres:18-alpine -c shared_buffers=128MB -c fsync=off -c max_connections=200 >/dev/null
+            mirror.gcr.io/library/postgres:18-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d -c shared_buffers=128MB -c fsync=off -c max_connections=200 >/dev/null
           for i in $(seq 1 60); do
             if docker exec "$name" pg_isready -h localhost -U openoutbox -d openoutbox_test >/dev/null 2>&1; then break; fi
             sleep 1
