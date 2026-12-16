@@ -1009,7 +1009,7 @@ type Sender struct {
 	Address       string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
 	Domain        string                 `protobuf:"bytes,2,opt,name=domain,proto3" json:"domain,omitempty"`
 	Status        DomainStatus           `protobuf:"varint,3,opt,name=status,proto3,enum=openoutbox.v1.DomainStatus" json:"status,omitempty"`
-	Detail        string                 `protobuf:"bytes,4,opt,name=detail,proto3" json:"detail,omitempty"`                        // machine-readable reason when not ready (dkim_pending, mail_from_pending, dns_conflict, ...)
+	Detail        string                 `protobuf:"bytes,4,opt,name=detail,proto3" json:"detail,omitempty"`                        // machine-readable reason when not ready (dkim_pending, verification_pending, dns_conflict, ...)
 	CheckedAt     string                 `protobuf:"bytes,5,opt,name=checked_at,json=checkedAt,proto3" json:"checked_at,omitempty"` // RFC 3339
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

@@ -92,7 +92,11 @@ export function RecordRow({ r, domain }: { r: DnsRecord; domain: string }) {
         <Badge tone="ink" className="font-mono">
           {r.type}
         </Badge>
-        {!r.required && <span className="text-xs text-muted sm:mt-1 sm:block">recommended</span>}
+        {r.purpose === 'mail_from' ? (
+          <span className="text-xs text-muted sm:mt-1 sm:block">MAIL FROM</span>
+        ) : (
+          !r.required && <span className="text-xs text-muted sm:mt-1 sm:block">recommended</span>
+        )}
       </div>
       <div className="min-w-0">
         <p className="mb-0.5 text-xs text-muted">Name</p>

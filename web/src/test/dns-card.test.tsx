@@ -4,7 +4,8 @@ import { DnsCardView } from '@/components/dns-card'
 import type { DnsRecord, DomainDns } from '@/lib/types'
 
 const rec = (r: Partial<DnsRecord> & Pick<DnsRecord, 'type' | 'name' | 'value' | 'status'>): DnsRecord => ({
-  required: true,
+  required: r.purpose === undefined || r.purpose === 'dkim',
+  purpose: 'dkim',
   ...r,
 })
 
@@ -21,21 +22,23 @@ function dns(over: Partial<DomainDns['domain']> = {}, records?: DnsRecord[], aut
       mail_from: 'send.mail.example',
       mail_from_label: 'send',
       identity_existing: false,
+      mail_from_status: 'success',
       ...over,
     },
     records: records ?? [
       rec({ type: 'CNAME', name: 'a._domainkey.mail.example', value: 'a.dkim.amazonses.com', status: 'ok' }),
       rec({ type: 'CNAME', name: 'b._domainkey.mail.example', value: 'b.dkim.amazonses.com', status: 'missing' }),
       rec({ type: 'CNAME', name: 'c._domainkey.mail.example', value: 'c.dkim.amazonses.com', status: 'ok' }),
-      rec({ type: 'MX', name: 'send.mail.example', value: 'feedback-smtp.eu-central-1.amazonses.com', priority: 10, status: 'ok' }),
+      rec({ type: 'MX', name: 'send.mail.example', value: 'feedback-smtp.eu-central-1.amazonses.com', priority: 10, status: 'ok', purpose: 'mail_from' }),
       rec({
         type: 'TXT',
         name: 'send.mail.example',
         value: 'v=spf1 include:amazonses.com ~all',
         status: 'differs',
+        purpose: 'mail_from',
         current: ['v=spf1 include:_spf.example.net ~all'],
       }),
-      rec({ type: 'TXT', name: '_dmarc.mail.example', value: 'v=DMARC1; p=none;', status: 'missing', required: false }),
+      rec({ type: 'TXT', name: '_dmarc.mail.example', value: 'v=DMARC1; p=none;', status: 'missing', purpose: 'dmarc' }),
     ],
     automation,
     checked_now: new Date().toISOString(),
@@ -58,7 +61,10 @@ describe('DNS setup card', () => {
     expect(rowOf(html, 'CNAME b._domainkey.mail.example')).toContain('data-state="missing"')
     expect(rowOf(html, 'MX send.mail.example')).toContain('priority 10')
     expect(rowOf(html, 'TXT _dmarc.mail.example')).toContain('recommended')
-    expect(html).toContain('3 of 5 required records found')
+    // Only the DKIM records are required: the MAIL FROM ones never hold the domain back.
+    expect(rowOf(html, 'MX send.mail.example')).toContain('MAIL FROM')
+    expect(rowOf(html, 'MX send.mail.example')).not.toContain('recommended')
+    expect(html).toContain('2 of 3 required records found')
   })
 
   it('shows the found value of a record that differs', () => {

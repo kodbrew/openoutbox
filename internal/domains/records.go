@@ -123,11 +123,19 @@ const (
 	RecordDiffers = "differs"
 )
 
+// Record purposes in a lookup.
+const (
+	PurposeDKIM     = "dkim"      // required for ready
+	PurposeMailFrom = "mail_from" // for the custom MAIL FROM; SES sends with its own until they are in place
+	PurposeDMARC    = "dmarc"     // recommended
+)
+
 // RecordStatus is a record and what public DNS has for it.
 type RecordStatus struct {
 	Record
 	Status   string   `json:"status"`
-	Required bool     `json:"required"`          // DMARC is recommended, not required for ready
+	Purpose  string   `json:"purpose"`           // PurposeDKIM, PurposeMailFrom or PurposeDMARC
+	Required bool     `json:"required"`          // only the DKIM records are required for ready
 	Current  []string `json:"current,omitempty"` // what DNS has when it differs
 }
 
@@ -165,7 +173,10 @@ func LookupDomain(ctx context.Context, res Resolver, d store.Domain, region stri
 func lookup(ctx context.Context, res Resolver, domain string, recs []Record) ([]RecordStatus, error) {
 	var out []RecordStatus
 	for _, r := range recs {
-		st := RecordStatus{Record: r, Required: true}
+		st := RecordStatus{Record: r, Purpose: PurposeMailFrom}
+		if r.Type == "CNAME" {
+			st.Purpose, st.Required = PurposeDKIM, true
+		}
 		var err error
 		switch r.Type {
 		case "CNAME":
@@ -226,7 +237,7 @@ func lookup(ctx context.Context, res Resolver, domain string, recs []Record) ([]
 		return nil, err
 	}
 	if !has {
-		out = append(out, RecordStatus{Record: DMARCRecord(domain), Status: RecordMissing})
+		out = append(out, RecordStatus{Record: DMARCRecord(domain), Status: RecordMissing, Purpose: PurposeDMARC})
 	}
 	return out, nil
 }

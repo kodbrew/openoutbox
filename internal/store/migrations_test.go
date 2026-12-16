@@ -81,4 +81,12 @@ func TestMigrationDefaults(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE domains SET mail_from_label = 'a.b' WHERE domain = 'new.example'`); err == nil {
 		t.Error("a label with a dot was stored")
 	}
+	// 00019: no MAIL FROM state until the next check reads it; only SES's states are stored.
+	var states int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM domains WHERE mail_from_status <> ''`).Scan(&states); err != nil || states != 0 {
+		t.Fatalf("existing domains with a MAIL FROM state: %d, %v", states, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE domains SET mail_from_status = 'broken' WHERE domain = 'new.example'`); err == nil {
+		t.Error("an unknown MAIL FROM state was stored")
+	}
 }

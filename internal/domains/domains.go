@@ -10,10 +10,12 @@
 //     when it is missing; an identity that already exists is only read, never changed, and the records follow its own
 //     settings (its MAIL FROM domain and DKIM tokens). The only exception is an admin changing the domain's MAIL FROM
 //     setting (ApplyMailFrom). The operator publishes the records (LookupDomain lists them), and the domain stays
-//     pending until public DNS has them.
+//     pending until public DNS has the DKIM records.
 //
-// In both modes the status comes from SES: ready when verified, DKIM and MAIL FROM succeeded (and, manual, the records
-// resolve); a ready domain that stops passing is broken.
+// In both modes the status comes from SES: ready when verified and DKIM succeeded (and, manual, the DKIM records
+// resolve); a ready domain that stops passing is broken. The custom MAIL FROM never holds a domain back: until SES has
+// verified it (and while it is pending, failed or temporarily failing) SES sends with its own MAIL FROM domain
+// (BehaviorOnMxFailure USE_DEFAULT_VALUE), so its state (Domain.MailFromStatus) is only shown.
 package domains
 
 import (
@@ -163,22 +165,19 @@ func (p *Provisioner) Check(ctx context.Context, d *store.Domain) (time.Duration
 	// Status from SES (and, manual, from public DNS).
 	verified := ident.VerifiedForSendingStatus
 	dkimOK := ident.DkimAttributes != nil && ident.DkimAttributes.Status == types.DkimStatusSuccess
-	// An existing identity without a custom MAIL FROM sends with SES's own; there is nothing to wait for.
-	mfOK := (d.MailFrom != nil && *d.MailFrom == "") ||
-		(ident.MailFromAttributes != nil && ident.MailFromAttributes.MailFromDomainStatus == types.MailFromDomainStatusSuccess)
 	waiting := store.DomainVerifying
 	if zoneID == "" {
 		waiting = store.DomainPending // manual: the operator still has records to publish
 	}
 	switch {
-	case verified && dkimOK && mfOK && dnsDetail == "":
+	case verified && dkimOK && dnsDetail == "":
 		p.setStatus(ctx, d, before, store.DomainReady, "")
 		return CheckReady, nil
 	case before == store.DomainReady || before == store.DomainBroken:
-		p.setStatus(ctx, d, before, store.DomainBroken, firstNonEmpty(dnsDetail, reason(dkimOK, mfOK, verified)))
+		p.setStatus(ctx, d, before, store.DomainBroken, firstNonEmpty(dnsDetail, reason(dkimOK, verified)))
 		return CheckSoon, nil
 	default:
-		p.setStatus(ctx, d, before, waiting, firstNonEmpty(dnsDetail, reason(dkimOK, mfOK, verified)))
+		p.setStatus(ctx, d, before, waiting, firstNonEmpty(dnsDetail, reason(dkimOK, verified)))
 		return CheckSoon, nil
 	}
 }
@@ -243,14 +242,37 @@ func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain, manua
 	if manual {
 		set = d.IdentityOrigin == store.IdentityCreated && current == "" && want != ""
 	}
+	d.MailFromStatus = ""
+	if ident.MailFromAttributes != nil && current != "" {
+		d.MailFromStatus = mailFromState(ident.MailFromAttributes.MailFromDomainStatus)
+	}
 	if set {
 		if err := p.putMailFrom(ctx, d.Domain, want); err != nil {
 			return nil, err
 		}
 		current = want
+		d.MailFromStatus = ""
+		if want != "" {
+			d.MailFromStatus = store.MailFromPending // SES checks the new one
+		}
 	}
 	d.MailFrom = &current
 	return ident, nil
+}
+
+// mailFromState is SES's MAIL FROM status as a store.MailFrom* state ("" when unknown).
+func mailFromState(st types.MailFromDomainStatus) string {
+	switch st {
+	case types.MailFromDomainStatusPending:
+		return store.MailFromPending
+	case types.MailFromDomainStatusSuccess:
+		return store.MailFromSuccess
+	case types.MailFromDomainStatusFailed:
+		return store.MailFromFailed
+	case types.MailFromDomainStatusTemporaryFailure:
+		return store.MailFromTemporaryFailure
+	}
+	return ""
 }
 
 // putMailFrom sets the identity's custom MAIL FROM domain, falling back to SES's own domain while its MX record is
@@ -287,12 +309,30 @@ func (p *Provisioner) ApplyMailFrom(ctx context.Context, d store.Domain) (string
 	return want, true, nil
 }
 
-func reason(dkimOK, mfOK, verified bool) string {
+// RetryMailFrom starts the SES setup of d's custom MAIL FROM again after it failed (SES stops checking after 72 hours):
+// it sets the identity's own MAIL FROM domain once more. It returns that domain.
+func (p *Provisioner) RetryMailFrom(ctx context.Context, d store.Domain) (string, error) {
+	ident, err := p.SES.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(d.Domain)})
+	if err != nil {
+		return "", fmt.Errorf("get identity: %w", err)
+	}
+	mf := ""
+	if ident.MailFromAttributes != nil {
+		mf = aws.ToString(ident.MailFromAttributes.MailFromDomain)
+	}
+	if mf == "" {
+		return "", errors.New("the identity has no custom MAIL FROM")
+	}
+	if err := p.putMailFrom(ctx, d.Domain, mf); err != nil {
+		return "", err
+	}
+	return mf, nil
+}
+
+func reason(dkimOK, verified bool) string {
 	switch {
 	case !dkimOK:
 		return "dkim_pending"
-	case !mfOK:
-		return "mail_from_pending"
 	case !verified:
 		return "verification_pending"
 	}

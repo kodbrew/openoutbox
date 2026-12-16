@@ -73,7 +73,11 @@ export interface Domain {
   /** The MAIL FROM setting: `<label>.<domain>`, or '' for no custom MAIL FROM. */
   mail_from_label: string
   identity_existing: boolean
+  /** SES's state of the custom MAIL FROM; it never holds the domain back (SES uses its own until it succeeds). */
+  mail_from_status: MailFromStatus
 }
+
+export type MailFromStatus = '' | 'pending' | 'success' | 'failed' | 'temporary_failure'
 
 export type RecordState = 'ok' | 'missing' | 'differs'
 
@@ -83,6 +87,8 @@ export interface DnsRecord {
   value: string
   priority?: number
   status: RecordState
+  /** dkim: required for ready; mail_from: for the custom MAIL FROM; dmarc: recommended. */
+  purpose: 'dkim' | 'mail_from' | 'dmarc'
   required: boolean
   current?: string[]
 }

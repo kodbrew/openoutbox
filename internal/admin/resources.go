@@ -387,6 +387,9 @@ type domainView struct {
 	MailFromLabel string `json:"mail_from_label"`
 	// IdentityExisting: the SES identity existed before OpenOutbox's first check; a manual domain's is never changed.
 	IdentityExisting bool `json:"identity_existing"`
+	// MailFromStatus is SES's state of the custom MAIL FROM (pending, success, failed, temporary_failure, or ""). It
+	// never holds the domain back: until it succeeds SES sends with its own MAIL FROM domain.
+	MailFromStatus string `json:"mail_from_status"`
 }
 
 func viewDomain(d store.Domain) domainView {
@@ -396,7 +399,7 @@ func viewDomain(d store.Domain) domainView {
 	}
 	return domainView{Domain: d.Domain, Status: d.Status, Detail: d.Detail, DNSMode: d.DNSMode, CheckedAt: d.CheckedAt,
 		ReadySince: d.ReadySince, Identity: len(d.DKIMTokens) > 0, MailFrom: mf, MailFromLabel: d.MailFromLabel,
-		IdentityExisting: d.IdentityOrigin == store.IdentityExisting}
+		IdentityExisting: d.IdentityOrigin == store.IdentityExisting, MailFromStatus: d.MailFromStatus}
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) error {
@@ -589,6 +592,62 @@ func (s *Server) setMailFrom(w http.ResponseWriter, r *http.Request) error {
 		after = d
 	} else {
 		s.Log.WarnContext(r.Context(), "domain check after a MAIL FROM change failed", slog.String("event", "domain.check_error"),
+			slog.String("domain", name), obs.Err(cerr))
+	}
+	return ok(w, map[string]any{"domain": viewDomain(after)})
+}
+
+// retryMailFrom starts the SES setup of the domain's custom MAIL FROM again after SES gave up on it (failed: SES stops
+// checking after 72 hours). It sets the identity's MAIL FROM domain once more (domain.mail_from_retry in the audit
+// log, or domain.mail_from_retry_failed), then checks the domain.
+func (s *Server) retryMailFrom(w http.ResponseWriter, r *http.Request) error {
+	if s.Domains == nil {
+		return newErr(http.StatusConflict, "automation_off",
+			"the MAIL FROM setup is run by the domain checks, which are off (they run with OPENOUTBOX_SENDER=ses)")
+	}
+	name := strings.ToLower(r.PathValue("domain"))
+	var after store.Domain
+	err := s.change(r, func(tx *store.Store) (audit, error) {
+		before, err := tx.DomainByName(r.Context(), name)
+		if errors.Is(err, store.ErrNotFound) {
+			return audit{}, errNotFound("domain")
+		}
+		if err != nil {
+			return audit{}, err
+		}
+		if before.MailFromStatus != store.MailFromFailed {
+			return audit{}, newErr(http.StatusConflict, "mail_from_not_failed",
+				"SES has not given up on this MAIL FROM domain; there is nothing to retry")
+		}
+		mf, err := s.Domains.RetryMailFrom(r.Context(), before)
+		if err != nil {
+			return audit{}, err
+		}
+		if err := tx.SetMailFromStatus(r.Context(), name, store.MailFromPending); err != nil {
+			return audit{}, err
+		}
+		if after, err = tx.DomainByName(r.Context(), name); err != nil {
+			return audit{}, err
+		}
+		return audit{action: "domain.mail_from_retry", target: name, before: viewDomain(before),
+			after: map[string]any{"domain": viewDomain(after), "mail_from": mf}}, nil
+	})
+	var ae *apiError
+	if err != nil && !errors.As(err, &ae) {
+		if aerr := s.change(r, func(*store.Store) (audit, error) {
+			return audit{action: "domain.mail_from_retry_failed", target: name, after: map[string]any{"error": err.Error()}}, nil
+		}); aerr != nil {
+			s.Log.ErrorContext(r.Context(), "mail from audit failed", slog.String("event", "admin.audit_failed"), obs.Err(aerr))
+		}
+		return newErr(http.StatusBadGateway, "mail_from_failed", "SES refused the retry: %v", err)
+	}
+	if err != nil {
+		return err
+	}
+	if d, cerr := s.Domains.CheckNow(r.Context(), name); cerr == nil {
+		after = d
+	} else {
+		s.Log.WarnContext(r.Context(), "domain check after a MAIL FROM retry failed", slog.String("event", "domain.check_error"),
 			slog.String("domain", name), obs.Err(cerr))
 	}
 	return ok(w, map[string]any{"domain": viewDomain(after)})

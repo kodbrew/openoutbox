@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { MailFromConsequences, MailFromInfo } from '@/components/mail-from'
+import { MailFromConsequences, MailFromInfo, MailFromStateBadge } from '@/components/mail-from'
 import { mailFromDiffers, mailFromFor, mailFromLabelError } from '@/lib/mailfrom'
 import type { Domain } from '@/lib/types'
 
@@ -15,6 +15,7 @@ const dom = (over: Partial<Domain> = {}): Domain => ({
   mail_from: 'send.acme.example',
   mail_from_label: 'send',
   identity_existing: false,
+  mail_from_status: 'success',
   ...over,
 })
 
@@ -80,11 +81,32 @@ describe('MAIL FROM on the domain screen', () => {
     )
   })
 
-  it('explains turning it off, and warns a ready domain only for a new custom domain', () => {
+  it('explains turning it off, and that a new custom domain falls back to SES until verified', () => {
     const off = renderToStaticMarkup(<MailFromConsequences d={dom({ status: 'ready' })} mode="off" label="" />)
     expect(off).toContain('DMARC relies on DKIM alone')
-    expect(off).not.toContain('stops sending')
-    expect(renderToStaticMarkup(<MailFromConsequences d={dom({ status: 'ready' })} mode="custom" label="rp" />)).toContain('stops sending')
+    expect(off).not.toContain('default bounce domain')
+    const custom = renderToStaticMarkup(<MailFromConsequences d={dom({ status: 'ready' })} mode="custom" label="rp" />)
+    expect(custom).toContain("Until SES verifies the new MAIL FROM, mail uses SES&#x27;s default bounce domain.")
+    expect(custom).not.toContain('stops sending')
+    expect(custom).not.toContain('queue')
+  })
+
+  it('shows the SES state as a badge only, and offers a retry once SES gave up', () => {
+    expect(renderToStaticMarkup(<MailFromStateBadge status="pending" />)).toContain('pending')
+    expect(renderToStaticMarkup(<MailFromStateBadge status="failed" />)).toContain('failed')
+    expect(renderToStaticMarkup(<MailFromStateBadge status="" />)).toBe('')
+    const pending = renderToStaticMarkup(<MailFromInfo d={dom({ status: 'ready', mail_from_status: 'pending' })} />)
+    expect(pending).toContain('data-mail-from-status="pending"')
+    expect(pending).toContain('default bounce domain')
+    expect(pending).not.toContain('Retry MAIL FROM setup')
+    const failed = renderToStaticMarkup(<MailFromInfo d={dom({ status: 'ready', mail_from_status: 'failed' })} onRetry={() => {}} />)
+    expect(failed).toContain('data-mail-from-failed')
+    expect(failed).toContain('72 hours')
+    expect(failed).toContain('Retry MAIL FROM setup')
+    // A viewer sees the state but no retry.
+    expect(renderToStaticMarkup(<MailFromInfo d={dom({ mail_from_status: 'failed' })} />)).not.toContain('Retry MAIL FROM setup')
+    // No custom MAIL FROM: no state.
+    expect(renderToStaticMarkup(<MailFromInfo d={dom({ mail_from: '', mail_from_label: '', mail_from_status: '' })} />)).not.toContain('pending')
   })
 
   it('shows no records for an invalid label', () => {

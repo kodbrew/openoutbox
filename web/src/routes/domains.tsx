@@ -4,14 +4,14 @@ import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { Globe, Pencil, Plus, SlidersHorizontal, TriangleAlert } from 'lucide-react'
 import { put, seg } from '@/lib/api'
-import { AdminOnly } from '@/lib/session'
+import { AdminOnly, useIsAdmin } from '@/lib/session'
 import { useApps, useDomains, domainOf } from '@/lib/queries'
 import type { Domain, DomainDns, DomainStatus } from '@/lib/types'
 import { dateTime, relative } from '@/lib/format'
 import { BackLink, PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { DnsCard, dnsKey } from '@/components/dns-card'
-import { MailFromDialog, MailFromInfo } from '@/components/mail-from'
+import { MailFromDialog, MailFromInfo, MailFromRetryDialog } from '@/components/mail-from'
 import { DomainStatusBadge } from '@/components/status'
 import { Confirm } from '@/components/confirm'
 import { Button } from '@/components/ui/button'
@@ -218,6 +218,8 @@ export function DomainPage() {
   const qc = useQueryClient()
   const [statusOpen, setStatusOpen] = useState(false)
   const [mailFromOpen, setMailFromOpen] = useState(false)
+  const [retryOpen, setRetryOpen] = useState(false)
+  const isAdmin = useIsAdmin()
   const [status, setStatus] = useState<DomainStatus>('pending')
   const d = q.data?.find((x) => x.domain === domain)
   const users = (apps.data ?? []).filter((a) => (a.sender_rules ?? []).some((r) => domainOf(r) === domain))
@@ -292,7 +294,7 @@ export function DomainPage() {
                   </AdminOnly>
                 </dt>
                 <dd>
-                  <MailFromInfo d={d} />
+                  <MailFromInfo d={d} onRetry={isAdmin ? () => setRetryOpen(true) : undefined} />
                 </dd>
               </div>
               <div>
@@ -321,6 +323,7 @@ export function DomainPage() {
           )}
         </Panel>
       </div>
+      {d && <MailFromRetryDialog d={d} open={retryOpen} onOpenChange={setRetryOpen} />}
       {d && (
         <MailFromDialog
           d={d}

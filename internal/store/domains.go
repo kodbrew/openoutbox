@@ -47,7 +47,19 @@ type Domain struct {
 	// MailFromLabel is the MAIL FROM setting: the custom MAIL FROM domain is <label>.<domain> (default send), none when
 	// it is "". The provisioner applies it to identities it manages; MailFrom is what the identity really has.
 	MailFromLabel string
+	// MailFromStatus is the SES state of the identity's custom MAIL FROM as the last check read it (MailFrom*
+	// constants; "" when it has none or it was not read). It is shown only: SES sends with its own MAIL FROM domain
+	// until the custom one succeeds, so it never holds a domain back.
+	MailFromStatus string
 }
+
+// SES states of a custom MAIL FROM (domains.mail_from_status).
+const (
+	MailFromPending          = "pending"
+	MailFromSuccess          = "success"
+	MailFromFailed           = "failed" // SES stopped checking (72 hours); the setup has to be started again
+	MailFromTemporaryFailure = "temporary_failure"
+)
 
 // SES identity origins (domains.identity_origin).
 const (
@@ -130,11 +142,11 @@ func (s *Store) RegisterSender(ctx context.Context, appSlug, address string) (Se
 }
 
 const domainCols = `d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since, coalesce(d.dns_mode, ''),
-	d.mail_from, coalesce(d.identity_origin, ''), d.mail_from_label`
+	d.mail_from, coalesce(d.identity_origin, ''), d.mail_from_label, d.mail_from_status`
 
 func domainDest(d *Domain) []any {
 	return []any{&d.Domain, &d.Status, &d.Detail, &d.DKIMTokens, &d.CheckedAt, &d.ReadySince, &d.DNSMode, &d.MailFrom,
-		&d.IdentityOrigin, &d.MailFromLabel}
+		&d.IdentityOrigin, &d.MailFromLabel, &d.MailFromStatus}
 }
 
 func scanDomain(row pgx.Row, d *Domain) error {
@@ -230,15 +242,29 @@ func (s *Store) SaveDomainCheck(ctx context.Context, d Domain, next time.Duratio
 	_, err := s.db.Exec(ctx, `UPDATE domains SET status = $2, detail = $3, dkim_tokens = $4, checked_at = now(),
 		ready_since = CASE WHEN $2 = 'ready' THEN coalesce(ready_since, now()) ELSE NULL END,
 		next_check_at = now() + $5::interval, dns_mode = coalesce(NULLIF($6, ''), dns_mode),
-		mail_from = coalesce($7, mail_from), identity_origin = coalesce(NULLIF($8, ''), identity_origin) WHERE domain = $1`,
-		d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String(), d.DNSMode, d.MailFrom, d.IdentityOrigin)
+		mail_from = coalesce($7, mail_from), identity_origin = coalesce(NULLIF($8, ''), identity_origin),
+		mail_from_status = $9 WHERE domain = $1`,
+		d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String(), d.DNSMode, d.MailFrom, d.IdentityOrigin, d.MailFromStatus)
+	return err
+}
+
+// SetMailFromStatus records the SES state of the domain's custom MAIL FROM (a retry started: pending) and makes the
+// next check due at once.
+func (s *Store) SetMailFromStatus(ctx context.Context, domain, status string) error {
+	tag, err := s.db.Exec(ctx, `UPDATE domains SET mail_from_status = $2, next_check_at = now() WHERE domain = $1`,
+		strings.ToLower(domain), status)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
 	return err
 }
 
 // SetMailFromLabel changes the domain's MAIL FROM setting ("" turns the custom MAIL FROM off). mailFrom, when not nil,
-// is what the SES identity has now (the caller applied the setting); the next check is due at once either way.
+// is what the SES identity has now (the caller applied the setting: SES checks a custom one again, so its state is
+// pending); the next check is due at once either way.
 func (s *Store) SetMailFromLabel(ctx context.Context, domain, label string, mailFrom *string) error {
 	tag, err := s.db.Exec(ctx, `UPDATE domains SET mail_from_label = $2, mail_from = coalesce($3, mail_from),
+		mail_from_status = CASE WHEN $3::text IS NULL THEN mail_from_status WHEN $3 = '' THEN '' ELSE 'pending' END,
 		next_check_at = now() WHERE domain = $1`, strings.ToLower(domain), label, mailFrom)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound

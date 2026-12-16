@@ -27,8 +27,9 @@ type fakeSES struct {
 	verified bool
 	mailFrom string
 	created  int
-	puts     int                       // PutEmailIdentityMailFromAttributes calls
-	behavior types.BehaviorOnMxFailure // of the last put
+	puts     int                        // PutEmailIdentityMailFromAttributes calls
+	behavior types.BehaviorOnMxFailure  // of the last put
+	mfStatus types.MailFromDomainStatus // when set, the MAIL FROM status SES reports
 }
 
 func (f *fakeSES) GetEmailIdentity(_ context.Context, in *sesv2.GetEmailIdentityInput, _ ...func(*sesv2.Options)) (*sesv2.GetEmailIdentityOutput, error) {
@@ -41,6 +42,9 @@ func (f *fakeSES) GetEmailIdentity(_ context.Context, in *sesv2.GetEmailIdentity
 	mfs := types.MailFromDomainStatusPending
 	if f.verified {
 		st, mfs = types.DkimStatusSuccess, types.MailFromDomainStatusSuccess
+	}
+	if f.mfStatus != "" {
+		mfs = f.mfStatus
 	}
 	return &sesv2.GetEmailIdentityOutput{
 		VerifiedForSendingStatus: f.verified,
@@ -423,24 +427,79 @@ func TestManualDomainBecomesReady(t *testing.T) {
 	if d.DNSMode != store.DNSManual || d.Status != store.DomainPending || !strings.HasPrefix(d.Detail, "dns_missing:") {
 		t.Fatalf("after first check = %+v", d)
 	}
-	// SES verifies but the SPF record is still missing: still pending.
+	// SES verifies, the MAIL FROM records are there but the DKIM records are not: still pending.
 	ses.verified = true
 	recs := domains.Records(d.Domain, "", d.DKIMTokens)
-	res.publish(recs[:1])
-	res.publish(recs[2:])
-	if d, err := p.CheckNow(ctx, d.Domain); err != nil || d.Status != store.DomainPending || d.Detail != "dns_missing:send.elsewhere.example" {
-		t.Fatalf("SPF missing = %+v, %v", d, err)
+	res.publish(recs[:2])
+	if d, err := p.CheckNow(ctx, d.Domain); err != nil || d.Status != store.DomainPending || d.Detail != "dns_missing:tok1._domainkey.elsewhere.example" {
+		t.Fatalf("DKIM missing = %+v, %v", d, err)
 	}
-	// The operator publishes the rest; the next scheduled check flips it to ready.
-	res.publish(recs[1:2])
+	// The operator publishes the DKIM records; the next scheduled check flips it to ready.
+	res.publish(recs[2:])
 	if _, err := st.Pool().Exec(ctx, `UPDATE domains SET next_check_at = now()`); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.RunDue(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ = st.DomainByName(ctx, d.Domain); d.Status != store.DomainReady || d.ReadySince == nil {
+	if d, _ = st.DomainByName(ctx, d.Domain); d.Status != store.DomainReady || d.ReadySince == nil || d.MailFromStatus != store.MailFromSuccess {
 		t.Fatalf("after records = %+v", d)
+	}
+}
+
+// The custom MAIL FROM never holds a domain back: SES sends with its own MAIL FROM domain until the custom one
+// succeeds (USE_DEFAULT_VALUE), so a domain is ready with its MAIL FROM pending, failed or temporarily failing, and
+// without the MAIL FROM records (manual). The state is recorded for the panel; a failed setup can be started again.
+func TestMailFromNeverHoldsADomain(t *testing.T) {
+	st, p, ses, _ := setup(t)
+	ctx := context.Background()
+	res := newResolver()
+	p.Resolver = res
+	for _, a := range []string{"a@acme.example", "a@elsewhere.example"} { // auto, manual
+		if _, err := st.RegisterSender(ctx, "platform", a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	manual, _ := st.DomainByName(ctx, "elsewhere.example")
+	for _, r := range domains.Records(manual.Domain, "", manual.DKIMTokens) {
+		if r.Type == "CNAME" { // DKIM only: no MAIL FROM MX or SPF
+			res.publish([]domains.Record{r})
+		}
+	}
+	ses.verified = true
+	for _, mfs := range []types.MailFromDomainStatus{types.MailFromDomainStatusPending, types.MailFromDomainStatusTemporaryFailure,
+		types.MailFromDomainStatusFailed} {
+		ses.mfStatus = mfs
+		for _, name := range []string{"acme.example", "elsewhere.example"} {
+			d, err := p.CheckNow(ctx, name)
+			want := map[types.MailFromDomainStatus]string{types.MailFromDomainStatusPending: store.MailFromPending,
+				types.MailFromDomainStatusTemporaryFailure: store.MailFromTemporaryFailure, types.MailFromDomainStatusFailed: store.MailFromFailed}[mfs]
+			if err != nil || d.Status != store.DomainReady || d.Detail != "" || d.MailFromStatus != want {
+				t.Fatalf("%s, MAIL FROM %s: %+v, %v", name, mfs, d, err)
+			}
+		}
+	}
+	pol, _ := st.SenderPolicy(ctx, "platform")
+	if err := pol.Check("a@acme.example"); err != nil {
+		t.Fatalf("sending refused while the MAIL FROM failed: %v", err)
+	}
+	// Retry: the identity's MAIL FROM is set again, falling back to SES's own while its MX is missing.
+	puts := ses.puts
+	d, _ := st.DomainByName(ctx, "acme.example")
+	if mf, err := p.RetryMailFrom(ctx, d); err != nil || mf != "send.acme.example" || ses.puts != puts+1 ||
+		ses.behavior != types.BehaviorOnMxFailureUseDefaultValue {
+		t.Fatalf("retry = %q, %v; puts %d → %d", mf, err, puts, ses.puts)
+	}
+	// Without a custom MAIL FROM there is no state and nothing to retry.
+	ses.mailFrom = ""
+	if d, err := p.CheckNow(ctx, "elsewhere.example"); err != nil || d.MailFromStatus != "" {
+		t.Fatalf("no custom MAIL FROM: %+v, %v", d, err)
+	}
+	if _, err := p.RetryMailFrom(ctx, d); err == nil {
+		t.Fatal("retry without a custom MAIL FROM")
 	}
 }
 
@@ -490,7 +549,7 @@ func TestManualExistingIdentityIsNotModified(t *testing.T) {
 	if err != nil || d.IdentityOrigin != store.IdentityExisting || d.MailFrom == nil || *d.MailFrom != "bounce.elsewhere.example" {
 		t.Fatalf("domain = %+v, %v", d, err)
 	}
-	if d.Status != store.DomainPending || d.Detail != "dns_missing:bounce.elsewhere.example" {
+	if d.Status != store.DomainPending || d.Detail != "dns_missing:tok1._domainkey.elsewhere.example" {
 		t.Fatalf("records missing: %+v", d)
 	}
 	recs := domains.ExpectedRecords(d, "")

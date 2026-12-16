@@ -1,20 +1,56 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { TriangleAlert } from 'lucide-react'
-import { put, seg } from '@/lib/api'
-import type { Domain } from '@/lib/types'
+import { Info, RotateCcw } from 'lucide-react'
+import { post, put, seg } from '@/lib/api'
+import type { Domain, MailFromStatus } from '@/lib/types'
 import { DEFAULT_MAIL_FROM_LABEL, mailFromDiffers, mailFromFor, mailFromLabelError } from '@/lib/mailfrom'
 import { dnsKey } from './dns-card'
 import { Confirm } from './confirm'
 import { Field, Input } from './ui/field'
-import { Mono, Note, Segmented } from './ui/misc'
+import { Button } from './ui/button'
+import { Badge, Mono, Note, Segmented } from './ui/misc'
 
-/** The MAIL FROM row of the "About this domain" panel: what SES uses now, the setting, and what it is for. */
-export function MailFromInfo({ d }: { d: Domain }) {
+/** SES's state of a custom MAIL FROM. It is only shown: it never holds the domain back. */
+export function MailFromStateBadge({ status }: { status: MailFromStatus }) {
+  switch (status) {
+    case 'success':
+      return <Badge tone="ok">verified</Badge>
+    case 'pending':
+      return <Badge tone="accent">pending</Badge>
+    case 'temporary_failure':
+      return <Badge tone="amber">retrying</Badge>
+    case 'failed':
+      return <Badge tone="rose">failed</Badge>
+    default:
+      return null
+  }
+}
+
+/** The MAIL FROM row of the "About this domain" panel: what SES uses now, its state, the setting, and what it is for. */
+export function MailFromInfo({ d, onRetry }: { d: Domain; onRetry?: () => void }) {
   const wanted = mailFromFor(d.domain, d.mail_from_label)
   return (
     <>
-      {d.mail_from ? <Mono className="text-ink">{d.mail_from}</Mono> : <span className="text-muted">none (SES default)</span>}
+      <span className="flex flex-wrap items-center gap-1.5" data-mail-from-status={d.mail_from_status}>
+        {d.mail_from ? <Mono className="text-ink">{d.mail_from}</Mono> : <span className="text-muted">none (SES default)</span>}
+        {d.mail_from && <MailFromStateBadge status={d.mail_from_status} />}
+      </span>
+      {d.mail_from && (d.mail_from_status === 'pending' || d.mail_from_status === 'temporary_failure') && (
+        <p className="mt-1 text-[12.5px] text-ink-2">Until SES verifies the new MAIL FROM, mail uses SES's default bounce domain.</p>
+      )}
+      {d.mail_from && d.mail_from_status === 'failed' && (
+        <div className="mt-1.5 space-y-1.5 text-[12.5px]" data-mail-from-failed>
+          <p className="text-rose">
+            SES stopped checking this MAIL FROM domain (it gives up after 72 hours). Mail uses SES's default bounce domain
+            until the setup is started again. Check its MX record first.
+          </p>
+          {onRetry && (
+            <Button size="sm" onClick={onRetry}>
+              <RotateCcw /> Retry MAIL FROM setup
+            </Button>
+          )}
+        </div>
+      )}
       <p className="text-[12.5px] text-muted">
         The bounce address domain (Return-Path). Receivers check SPF on it, and SES takes bounces and complaints there. It
         is always a subdomain, never {d.domain} itself.
@@ -80,12 +116,36 @@ export function MailFromConsequences({ d, mode, label, mxHost }: { d: Domain; mo
             : 'Saving changes the SES identity at once. '}
         Records of the previous MAIL FROM domain are not removed.
       </p>
-      {d.status === 'ready' && mode === 'custom' && (
-        <Note tone="amber" icon={<TriangleAlert />} title="The domain stops sending until SES sees the new setting">
-          SES checks the MAIL FROM domain again. Until it passes, the domain is not ready and its mail waits in the queue.
+      {mode === 'custom' && next && (
+        <Note icon={<Info />}>
+          Until SES verifies the new MAIL FROM, mail uses SES's default bounce domain.
         </Note>
       )}
     </div>
+  )
+}
+
+/** Starts the SES setup of a failed MAIL FROM again (admins). */
+export function MailFromRetryDialog({ d, open, onOpenChange }: { d: Domain; open: boolean; onOpenChange: (o: boolean) => void }) {
+  const qc = useQueryClient()
+  return (
+    <Confirm
+      open={open}
+      onOpenChange={onOpenChange}
+      title={`Retry the MAIL FROM setup of ${d.domain}`}
+      description={`SES checks ${d.mail_from} again, for up to 72 hours. Mail keeps going out meanwhile, with SES's default bounce domain.`}
+      confirmLabel="Retry MAIL FROM setup"
+      success="MAIL FROM setup started again"
+      onConfirm={async () => {
+        await post(`/domains/${seg(d.domain)}/mail-from/retry`)
+        await Promise.all([qc.invalidateQueries({ queryKey: ['domains'] }), qc.invalidateQueries({ queryKey: dnsKey(d.domain) })])
+      }}
+    >
+      <p className="text-[13px] text-ink-2">
+        Make sure <Mono>{d.mail_from}</Mono> has exactly one MX record, SES's, and one SPF record that includes amazonses.com.
+        Otherwise SES fails again.
+      </p>
+    </Confirm>
   )
 }
 

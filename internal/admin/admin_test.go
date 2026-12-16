@@ -1193,6 +1193,51 @@ func TestDomainMailFromSetting(t *testing.T) {
 	}
 }
 
+// A failed MAIL FROM setup (SES gave up after 72 hours) can be started again by an admin: the identity's MAIL FROM is
+// set once more, audited; nothing to retry otherwise.
+func TestMailFromRetry(t *testing.T) {
+	e := newEnv(t)
+	adminS := e.login("root@example.org")
+	retry := func() *httptest.ResponseRecorder {
+		return e.do(adminS, "POST", "/admin/api/domains/acme.example/mail-from/retry", map[string]any{})
+	}
+	if w := retry(); w.Code != 409 || errCode(t, w) != "automation_off" {
+		t.Fatalf("automation off: %d %s", w.Code, w.Body)
+	}
+	ses := &fakeSES{created: 1}
+	e.srv.Domains = &domains.Provisioner{SES: ses, Store: e.st, Log: discard(), Resolver: nxResolver{}}
+	if w := retry(); w.Code != 409 || errCode(t, w) != "mail_from_not_failed" || ses.puts != 0 {
+		t.Fatalf("not failed: %d %s, puts %d", w.Code, w.Body, ses.puts)
+	}
+	if w := e.do(e.login("view@example.org"), "POST", "/admin/api/domains/acme.example/mail-from/retry", map[string]any{}); w.Code != 403 {
+		t.Fatalf("viewer: %d", w.Code)
+	}
+	setFailed := func() {
+		if _, err := e.st.Pool().Exec(context.Background(), `UPDATE domains SET mail_from_status = 'failed' WHERE domain = 'acme.example'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFailed()
+	audits := len(e.auditActions())
+	if w := retry(); w.Code != 200 || ses.puts != 1 || ses.mailFrom != "send.acme.example" {
+		t.Fatalf("retry: %d %s, puts %d, mail from %q", w.Code, w.Body, ses.puts, ses.mailFrom)
+	}
+	if got := e.auditActions(); len(got) != audits+1 || got[len(got)-1] != "domain.mail_from_retry" {
+		t.Fatalf("audit rows = %v", got)
+	}
+	setFailed()
+	ses.putErr = errors.New("BadRequestException")
+	if w := retry(); w.Code != 502 || errCode(t, w) != "mail_from_failed" {
+		t.Fatalf("ses failure: %d %s", w.Code, w.Body)
+	}
+	if got := e.auditActions(); got[len(got)-1] != "domain.mail_from_retry_failed" {
+		t.Fatalf("audit rows = %v", got)
+	}
+	if d, _ := e.st.DomainByName(context.Background(), "acme.example"); d.MailFromStatus != store.MailFromFailed {
+		t.Fatalf("state after a refused retry: %q", d.MailFromStatus)
+	}
+}
+
 // Sender rules in the panel: prefix rules, the rule forms refused, and the conflicts with reserved addresses of other
 // applications (an exact rule or a reservation is refused, a domain or prefix rule is listed as an overlap).
 func TestSenderRulesAndReservedConflicts(t *testing.T) {

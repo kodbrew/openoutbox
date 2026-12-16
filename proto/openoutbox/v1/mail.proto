@@ -152,7 +152,7 @@ message Sender {
   string address = 1;
   string domain = 2;
   DomainStatus status = 3;
-  string detail = 4; // machine-readable reason when not ready (dkim_pending, mail_from_pending, dns_conflict, ...)
+  string detail = 4; // machine-readable reason when not ready (dkim_pending, verification_pending, dns_conflict, ...)
   string checked_at = 5; // RFC 3339
 }
 
