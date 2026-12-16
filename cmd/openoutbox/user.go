@@ -24,8 +24,8 @@ import (
 //	openoutbox user password-link -email E
 //
 // create without -password-link reads the password from the terminal (or one line of standard input). A link is a
-// one-time URL (valid 7 days) under OPENOUTBOX_ADMIN_URL; it is printed to standard output, so run the command
-// interactively, not as a logged job.
+// one-time link (valid 7 days): the panel path, and the full URL when OPENOUTBOX_ADMIN_PUBLIC_URL is set; it is
+// printed to standard output, so run the command interactively, not as a logged job.
 func userCmd(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: openoutbox user create|password-link -email E [-name N] [-admin] [-password-link]")
@@ -46,16 +46,18 @@ func userCmd(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	defer closeDB()
-	publicURL := strings.TrimRight(env.Get("ADMIN_URL"), "/")
+	publicURL := strings.TrimRight(env.Get("ADMIN_PUBLIC_URL"), "/")
 	makeLink := func(tx *store.Store, u store.User, purpose string) error {
 		tok := auth.RandomToken(32)
 		if err := tx.SetPasswordLink(ctx, u.ID, auth.HashToken(tok), purpose, admin.LinkTTL); err != nil {
 			return err
 		}
-		if publicURL == "" {
-			fmt.Fprintf(os.Stderr, "%s is not set: prefix the link with the admin UI's origin\n", env.Name("ADMIN_URL"))
+		fmt.Fprintf(out, "one-time link (valid 7 days): %s\n", admin.SetupPath(tok))
+		if full := admin.SetupURL(publicURL, tok); full != "" {
+			fmt.Fprintf(out, "full URL: %s\n", full)
+		} else {
+			fmt.Fprintf(out, "open it on the panel's address, for example http://<server>:8081%s\n", admin.SetupPath(tok))
 		}
-		fmt.Fprintf(out, "one-time link (valid 7 days): %s\n", admin.SetupURL(publicURL, tok))
 		return nil
 	}
 	switch args[0] {

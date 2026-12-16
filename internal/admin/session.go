@@ -17,8 +17,16 @@ import (
 // LinkTTL is how long a password link (setup or reset) is valid.
 const LinkTTL = 7 * 24 * time.Hour
 
-// SetupURL is the panel page a password link opens. The token is in the fragment, so it never reaches a server log.
-func SetupURL(publicURL, token string) string { return publicURL + "/admin/setup#" + token }
+// SetupPath is the panel page a password link opens. The token is in the fragment, so it never reaches a server log.
+func SetupPath(token string) string { return "/admin/setup#" + token }
+
+// SetupURL is the full link when the panel's public URL is known, else "".
+func SetupURL(publicURL, token string) string {
+	if publicURL == "" {
+		return ""
+	}
+	return publicURL + SetupPath(token)
+}
 
 // userView is a user as the API shows it.
 type userView struct {
@@ -51,12 +59,11 @@ func (s *Server) me(w http.ResponseWriter, r *http.Request) error {
 // startSession signs u in; u must be the state the credentials were checked against (a change since refuses it).
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, st *store.Store, u store.User, method string) error {
 	tok := auth.RandomToken(32)
-	if err := st.CreateSession(r.Context(), auth.HashToken(tok), u, auth.RandomToken(24), s.Cfg.SessionTTL); err != nil {
+	if err := st.CreateSession(r.Context(), s.sessionHash(r, tok), u, auth.RandomToken(24), s.Cfg.SessionTTL); err != nil {
 		return err
 	}
 	_ = st.PurgeSessions(r.Context())
-	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: tok, Path: "/", HttpOnly: true, Secure: s.Cfg.SecureCookies,
-		SameSite: http.SameSiteLaxMode, MaxAge: int(store.SessionMaxAge.Seconds())})
+	http.SetCookie(w, s.sessionCookie(r, tok, int(store.SessionMaxAge.Seconds())))
 	s.Log.InfoContext(r.Context(), "admin user signed in", slog.String("event", "admin.login"),
 		slog.String("user_id", u.ID.String()), slog.String("method", method))
 	return nil
@@ -107,11 +114,10 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) error {
 	if err := s.sameOrigin(r); err != nil {
 		return err
 	}
-	if c, err := r.Cookie(s.cookieName()); err == nil && c.Value != "" {
-		_ = s.Store.DeleteSession(r.Context(), auth.HashToken(c.Value))
+	if c, err := r.Cookie(s.cookieName(r)); err == nil && c.Value != "" {
+		_ = s.Store.DeleteSession(r.Context(), s.sessionHash(r, c.Value))
 	}
-	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: "", Path: "/", MaxAge: -1, HttpOnly: true,
-		Secure: s.Cfg.SecureCookies, SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, s.sessionCookie(r, "", -1))
 	return ok(w, map[string]any{"ok": true})
 }
 

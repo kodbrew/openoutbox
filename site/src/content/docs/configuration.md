@@ -31,7 +31,7 @@ file is an error, not a fall-through to the next name.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPENOUTBOX_LISTEN` | `:8080` | Address of the API and `/healthz`. Also used by `openoutbox healthcheck`. |
+| `OPENOUTBOX_LISTEN` | `:8080` | Address of the API and `/healthz`. Also used by `openoutbox healthcheck`. The admin UI has its own listener (`:8081`, see [Admin UI](#admin-ui)). |
 | `OPENOUTBOX_ENV` | `production` | `development` lets `admin token-create` print the secret in plain text. `KB_ENV=development` is accepted too. |
 | `OPENOUTBOX_DB_POOLER` | unset | `1` when PostgreSQL is behind PgBouncer in transaction pooling mode. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. One JSON line per event. |
@@ -95,18 +95,27 @@ each value with its source (`db` or `env`). Removing the override in the admin U
 
 ## Admin UI
 
-The admin UI and its API (`/admin/`, `/admin/api/`) are off until `OPENOUTBOX_ADMIN_URL` is set. Create the first user
-with [`openoutbox user create`](/openoutbox/admin-commands/#admin-ui-users).
+The admin UI and its API (`/admin/`, `/admin/api/`) are always on, on their own listener, `:8081` by default, apart
+from the API on `:8080`. Open it by the server's address (`http://<server>:8081/admin/`) or put it behind your reverse
+proxy. No origin has to be configured: the panel serves the host and scheme the browser used, refuses requests whose
+`Origin` is another one, and ties each session to the origin it was signed in on. Create the first user with
+[`openoutbox user create`](/openoutbox/admin-commands/#admin-ui-users).
+
+:::caution
+Over plain `http` the password and the session cookie cross the network unencrypted. Open the panel by address only
+on a network you trust (a VPN, an SSH tunnel), or put a reverse proxy with TLS in front of it. Over `https` the session
+cookie is `Secure` with the `__Host-` prefix; over `http` it is a host-only `oob_admin` cookie (`HttpOnly`,
+`SameSite=Strict`).
+:::
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPENOUTBOX_ADMIN_URL` | none | The admin UI's origin as the browser sees it, for example `https://outbox.example.com` (no path). Turns the admin UI on. Requests that change something must come from this origin, and password links point here. |
-| `OPENOUTBOX_ADMIN_LISTEN` | none | Serve the admin UI on its own address, for example `:8081`, instead of `OPENOUTBOX_LISTEN`. Use it to expose only the admin UI through a reverse proxy, without the API. |
-| `OPENOUTBOX_ADMIN_SECURE_COOKIES` | `true` with an `https` URL | Secure session cookie (`__Host-` prefix). Leave it on behind TLS. |
+| `OPENOUTBOX_ADMIN_LISTEN` | `:8081` | The admin UI's listener. |
+| `OPENOUTBOX_ADMIN_PUBLIC_URL` | none | The admin UI's origin as the browser sees it, for example `https://outbox.example.com` (no path). Optional; required with single sign-on, for the redirect URL. When set, password links are printed as full URLs instead of a path. |
 | `OPENOUTBOX_ADMIN_SESSION_TTL` | `12h` | Idle timeout of a session (`5m` to `720h`). A session ends 30 days after sign-in at the latest. |
 | `OPENOUTBOX_ADMIN_AUTH_LOCAL` | `true` | Password sign-in. Turn it off to allow single sign-on only. |
-| `OPENOUTBOX_ADMIN_TRUSTED_PROXIES` | none | Comma separated addresses or CIDRs of reverse proxies whose `X-Forwarded-For` is trusted, for the sign-in rate limit. |
-| `OPENOUTBOX_OIDC_ISSUER` | none | OpenID Connect issuer URL (Authentik, Keycloak, any provider with discovery). Turns single sign-on on. The redirect URL to register is `<OPENOUTBOX_ADMIN_URL>/admin/auth/oidc/callback`. |
+| `OPENOUTBOX_ADMIN_TRUSTED_PROXIES` | none | Comma separated addresses or CIDRs of reverse proxies whose `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` are trusted (the client address for the sign-in rate limit; the host and scheme the browser used). From any other peer these headers are ignored. Set it when a proxy terminates TLS or changes the host. |
+| `OPENOUTBOX_OIDC_ISSUER` | none | OpenID Connect issuer URL (Authentik, Keycloak, any provider with discovery). Turns single sign-on on. Needs `OPENOUTBOX_ADMIN_PUBLIC_URL`; the redirect URL to register is `<OPENOUTBOX_ADMIN_PUBLIC_URL>/admin/auth/oidc/callback`. |
 | `OPENOUTBOX_OIDC_CLIENT_ID` | none | Required with the issuer. |
 | `OPENOUTBOX_OIDC_CLIENT_SECRET` | none | Required with the issuer. Use the `_FILE` form. |
 | `OPENOUTBOX_OIDC_SCOPES` | `openid email profile` | Space or comma separated. |

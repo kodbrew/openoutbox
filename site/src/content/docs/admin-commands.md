@@ -48,7 +48,9 @@ invited in the admin UI.
 docker compose run --rm openoutbox user create -email you@example.com -admin -password-link
 ```
 
-The link is `<OPENOUTBOX_ADMIN_URL>/admin/setup#<token>` and goes to standard output: run the command interactively,
+The link is the path `/admin/setup#<token>`: open it on the panel's address, for example
+`http://<server>:8081/admin/setup#<token>`. With `OPENOUTBOX_ADMIN_PUBLIC_URL` set, the full URL is printed too. The
+link goes to standard output: run the command interactively,
 not as a job whose output is logged. With single sign-on, a user created here signs in through the identity provider
 (matched by verified email) and needs no password. Both commands are recorded in the admin audit log (actor `cli`).
 

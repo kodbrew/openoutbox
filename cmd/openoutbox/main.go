@@ -375,35 +375,28 @@ func serve(ctx context.Context) error {
 	}}
 	obs.Go(ctx, "retention", func(ctx context.Context) { ret.Run(ctx, d.Leader) })
 	log.Info("retention job started", slog.String("event", "retention.start"), slog.String("env_mode", string(retCfg.Mode)))
-	// Admin UI (OPENOUTBOX_ADMIN_URL): on the API listener, or on OPENOUTBOX_ADMIN_LISTEN when set.
-	adminCfg, adminOn, err := admin.ConfigFromEnv()
+	// Admin UI: always on, on its own listener (OPENOUTBOX_ADMIN_LISTEN, default :8081), apart from the API.
+	adminCfg, err := admin.ConfigFromEnv()
 	if err != nil {
 		return err
 	}
-	var adminSrv *http.Server
-	if adminOn {
-		region, _ := env.String("SES_REGION", "eu-central-1")
-		adm := &admin.Server{Store: st, Log: log, Cfg: adminCfg, Control: ctl, Thresholds: feedback.Thresholds{}.Policy(),
-			Domains: prov, Region: region, Retention: retCfg}
-		if adminCfg.OIDC.Issuer != "" {
-			adm.OIDC = auth.NewOIDC(adminCfg.OIDC)
-		}
-		if adminCfg.Listen != "" {
-			amux := http.NewServeMux()
-			adm.Routes(amux)
-			adminSrv = &http.Server{Addr: adminCfg.Listen, Handler: obs.Middleware(amux, obs.MiddlewareOptions{}),
-				ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10}
-			go func() {
-				if err := adminSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-					errc <- fmt.Errorf("admin: %w", err)
-				}
-			}()
-		} else {
-			adm.Routes(mux)
-		}
-		log.Info("admin ui enabled", slog.String("event", "admin.start"), slog.String("listen", firstNonEmpty(adminCfg.Listen, addr)),
-			slog.Bool("local_auth", adminCfg.LocalAuth), slog.Bool("oidc", adm.OIDC != nil))
+	region, _ := env.String("SES_REGION", "eu-central-1")
+	adm := &admin.Server{Store: st, Log: log, Cfg: adminCfg, Control: ctl, Thresholds: feedback.Thresholds{}.Policy(),
+		Domains: prov, Region: region, Retention: retCfg}
+	if adminCfg.OIDC.Issuer != "" {
+		adm.OIDC = auth.NewOIDC(adminCfg.OIDC)
 	}
+	amux := http.NewServeMux()
+	adm.Routes(amux)
+	adminSrv := &http.Server{Addr: adminCfg.Listen, Handler: obs.Middleware(amux, obs.MiddlewareOptions{}),
+		ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10}
+	go func() {
+		if err := adminSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- fmt.Errorf("admin: %w", err)
+		}
+	}()
+	log.Info("admin ui listening", slog.String("event", "admin.start"), slog.String("listen", adminCfg.Listen),
+		slog.Bool("local_auth", adminCfg.LocalAuth), slog.Bool("oidc", adm.OIDC != nil))
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errc <- err
@@ -447,9 +440,7 @@ func serve(ctx context.Context) error {
 	sctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(sctx)
-	if adminSrv != nil {
-		_ = adminSrv.Shutdown(sctx)
-	}
+	_ = adminSrv.Shutdown(sctx)
 	if smtpSrv != nil {
 		_ = smtpSrv.Shutdown(sctx)
 	}
@@ -457,13 +448,6 @@ func serve(ctx context.Context) error {
 	<-done
 	log.Info("openoutbox stopped", slog.String("event", "process.stop"))
 	return err
-}
-
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
 }
 
 func healthcheck() error {

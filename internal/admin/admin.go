@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -36,12 +37,18 @@ import (
 )
 
 // Config is the admin UI's configuration (OPENOUTBOX_ADMIN_*, OPENOUTBOX_OIDC_*).
+//
+// The panel needs no configured origin: it serves whatever host and scheme the browser used (by IP, or a domain
+// behind a reverse proxy), and binds each session to that origin.
 type Config struct {
-	PublicURL      string        // origin the browser uses, e.g. https://outbox.example.com (OPENOUTBOX_ADMIN_URL)
-	Listen         string        // a separate listener for /admin (OPENOUTBOX_ADMIN_LISTEN); "" = the API listener
-	SecureCookies  bool          // default: PublicURL is https
-	SessionTTL     time.Duration // idle timeout (default 12h); a session ends 30 days after sign-in at the latest
-	LocalAuth      bool          // password sign-in (default on)
+	Listen string // the panel's own listener (OPENOUTBOX_ADMIN_LISTEN, default :8081)
+	// PublicURL is the origin the browser uses, e.g. https://outbox.example.com (OPENOUTBOX_ADMIN_PUBLIC_URL). Optional:
+	// required only with single sign-on (the exact redirect URI); when set, password links are printed in full.
+	PublicURL  string
+	SessionTTL time.Duration // idle timeout (default 12h); a session ends 30 days after sign-in at the latest
+	LocalAuth  bool          // password sign-in (default on)
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For / -Host / -Proto are believed
+	// (OPENOUTBOX_ADMIN_TRUSTED_PROXIES).
 	TrustedProxies []netip.Prefix
 
 	OIDC             auth.OIDCConfig // enabled when Issuer is set
@@ -63,25 +70,25 @@ func boolEnv(suffix string, def bool) (bool, error) {
 	return false, fmt.Errorf("%s must be true or false", env.Name(suffix))
 }
 
-// ConfigFromEnv reads the configuration. enabled is false when OPENOUTBOX_ADMIN_URL is unset: then the admin UI is
-// not served at all.
-func ConfigFromEnv() (c Config, enabled bool, err error) {
-	raw := strings.TrimRight(env.Get("ADMIN_URL"), "/")
-	if raw == "" {
-		return c, false, nil
-	}
+// DefaultListen is the panel's listener when OPENOUTBOX_ADMIN_LISTEN is unset.
+const DefaultListen = ":8081"
+
+// ConfigFromEnv reads the configuration. The panel is always on, on its own listener.
+func ConfigFromEnv() (c Config, err error) {
 	var errs []error
-	u, perr := url.Parse(raw)
-	if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" {
-		errs = append(errs, fmt.Errorf("%s must be an origin like https://outbox.example.com", env.Name("ADMIN_URL")))
-	} else {
-		c.PublicURL = u.Scheme + "://" + u.Host
+	if raw := strings.TrimRight(env.Get("ADMIN_PUBLIC_URL"), "/"); raw != "" {
+		u, perr := url.Parse(raw)
+		if perr != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" {
+			errs = append(errs, fmt.Errorf("%s must be an origin like https://outbox.example.com", env.Name("ADMIN_PUBLIC_URL")))
+		} else {
+			c.PublicURL = u.Scheme + "://" + strings.ToLower(u.Host)
+		}
 	}
 	c.Listen = env.Get("ADMIN_LISTEN")
-	var e error
-	if c.SecureCookies, e = boolEnv("ADMIN_SECURE_COOKIES", u != nil && u.Scheme == "https"); e != nil {
-		errs = append(errs, e)
+	if c.Listen == "" {
+		c.Listen = DefaultListen
 	}
+	var e error
 	c.SessionTTL = 12 * time.Hour
 	if v := env.Get("ADMIN_SESSION_TTL"); v != "" {
 		d, e := time.ParseDuration(v)
@@ -117,7 +124,7 @@ func ConfigFromEnv() (c Config, enabled bool, err error) {
 	}
 	c.OIDC.RedirectURL = c.PublicURL + oidcPrefix + "/callback"
 	c.OIDC.FlowPath = oidcPrefix
-	c.OIDC.SecureCookie = c.SecureCookies
+	c.OIDC.SecureCookie = strings.HasPrefix(c.PublicURL, "https://")
 	c.OIDCAdminGroup = env.Get("OIDC_ADMIN_GROUP")
 	if c.OIDCAutoCreate, e = boolEnv("OIDC_AUTO_CREATE", false); e != nil {
 		errs = append(errs, e)
@@ -133,10 +140,14 @@ func ConfigFromEnv() (c Config, enabled bool, err error) {
 		errs = append(errs, fmt.Errorf("%s and %s (or _FILE) are required with %s", env.Name("OIDC_CLIENT_ID"),
 			env.Name("OIDC_CLIENT_SECRET"), env.Name("OIDC_ISSUER")))
 	}
+	if c.OIDC.Issuer != "" && c.PublicURL == "" {
+		errs = append(errs, fmt.Errorf("%s is required with %s: the identity provider needs the exact redirect URL "+
+			"<%s>%s/callback", env.Name("ADMIN_PUBLIC_URL"), env.Name("OIDC_ISSUER"), env.Name("ADMIN_PUBLIC_URL"), oidcPrefix))
+	}
 	if !c.LocalAuth && c.OIDC.Issuer == "" {
 		errs = append(errs, fmt.Errorf("enable %s or set %s", env.Name("ADMIN_AUTH_LOCAL"), env.Name("OIDC_ISSUER")))
 	}
-	return c, true, errors.Join(errs...)
+	return c, errors.Join(errs...)
 }
 
 const (
@@ -248,7 +259,8 @@ func (s *Server) routes() []route {
 // for stays out of URLs and access logs).
 var readOnly = map[string]bool{apiPrefix + "/messages/search": true, apiPrefix + "/suppressions/search": true}
 
-// Routes registers the admin UI on mux: the API, the OIDC endpoints and the single-page application.
+// Routes registers the admin UI on mux (the panel's own listener): the API, the OIDC endpoints and the single-page
+// application.
 func (s *Server) Routes(mux *http.ServeMux) {
 	s.limiter = newLimiter(10 * time.Minute)
 	for _, rt := range s.routes() {
@@ -391,19 +403,82 @@ func actorOf(r *http.Request) actor {
 	return a
 }
 
-func (s *Server) cookieName() string {
-	if s.Cfg.SecureCookies {
+// fromTrustedProxy reports whether the request's peer is one of the trusted reverse proxies.
+func (s *Server) fromTrustedProxy(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	a, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	for _, p := range s.Cfg.TrustedProxies {
+		if p.Contains(a.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
+
+func firstValue(h string) string {
+	v, _, _ := strings.Cut(h, ",")
+	return strings.TrimSpace(v)
+}
+
+// requestOrigin is the origin the browser used: the request's own scheme (TLS or not) and Host, or, from a trusted
+// proxy, its X-Forwarded-Proto and X-Forwarded-Host. A forwarded header from any other peer is ignored.
+func (s *Server) requestOrigin(r *http.Request) string {
+	scheme, host := "http", r.Host
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if s.fromTrustedProxy(r) {
+		if p := strings.ToLower(firstValue(r.Header.Get("X-Forwarded-Proto"))); p == "http" || p == "https" {
+			scheme = p
+		}
+		if h := firstValue(r.Header.Get("X-Forwarded-Host")); h != "" {
+			host = h
+		}
+	}
+	return scheme + "://" + strings.ToLower(host)
+}
+
+// secure: the browser reached the panel over https (directly or through a trusted proxy).
+func (s *Server) secure(r *http.Request) bool {
+	return strings.HasPrefix(s.requestOrigin(r), "https://")
+}
+
+// cookieName: on https the __Host- prefix (Secure, host-only, Path=/, enforced by the browser); on plain http (by IP)
+// a host-only cookie without the prefix. Never a Domain attribute.
+func (s *Server) cookieName(r *http.Request) string {
+	if s.secure(r) {
 		return "__Host-oob_admin"
 	}
 	return "oob_admin"
 }
 
+// sessionHash is what the sessions table keeps for a session cookie: its hash bound to the origin it was issued for.
+// The same cookie sent to another origin (a DNS-rebinding page whose Origin and Host are both the attacker's name)
+// finds no session.
+func (s *Server) sessionHash(r *http.Request, token string) []byte {
+	return auth.HashToken(s.requestOrigin(r) + "\n" + token)
+}
+
+// sessionCookie is the session cookie (an empty value and MaxAge -1 clear it). HttpOnly, host-only, SameSite=Strict:
+// only the panel's own fetch calls need it, never a navigation from another site (the OIDC callback is a cross-site
+// navigation, but it sets the cookie rather than reading it, and the SPA's next request is same-site).
+func (s *Server) sessionCookie(r *http.Request, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{Name: s.cookieName(r), Value: value, Path: "/", HttpOnly: true, Secure: s.secure(r),
+		SameSite: http.SameSiteStrictMode, MaxAge: maxAge}
+}
+
 func (s *Server) loadSession(r *http.Request) (store.User, store.Session, error) {
-	c, err := r.Cookie(s.cookieName())
+	c, err := r.Cookie(s.cookieName(r))
 	if err != nil || c.Value == "" {
 		return store.User{}, store.Session{}, errUnauthorized()
 	}
-	sess, u, err := s.Store.SessionByHash(r.Context(), auth.HashToken(c.Value), s.Cfg.SessionTTL)
+	sess, u, err := s.Store.SessionByHash(r.Context(), s.sessionHash(r, c.Value), s.Cfg.SessionTTL)
 	if errors.Is(err, store.ErrNotFound) {
 		return u, sess, errUnauthorized()
 	}
@@ -411,9 +486,9 @@ func (s *Server) loadSession(r *http.Request) (store.User, store.Session, error)
 }
 
 // sameOrigin: a browser sends Origin on every cross-origin request and on same-origin unsafe ones; when present it
-// must be the panel's own.
+// must be the origin the request came to.
 func (s *Server) sameOrigin(r *http.Request) error {
-	if o := r.Header.Get("Origin"); o != "" && !strings.EqualFold(o, s.Cfg.PublicURL) {
+	if o := r.Header.Get("Origin"); o != "" && !strings.EqualFold(o, s.requestOrigin(r)) {
 		return errForbidden("cross-origin request rejected")
 	}
 	return nil

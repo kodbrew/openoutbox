@@ -75,6 +75,7 @@ are set.
 | `OPENOUTBOX_DB_POOLER` | | `1` behind PgBouncer transaction pooling |
 | `OPENOUTBOX_TOKEN_PEPPER` | required | 32+ bytes; HMAC key of tokens and addresses, and the source of the at-rest encryption keys |
 | `OPENOUTBOX_LISTEN` | `:8080` | API and `/healthz` |
+| `OPENOUTBOX_ADMIN_LISTEN` | `:8081` | admin UI, always on; open it by address or behind a reverse proxy (plain http sends the password unencrypted) |
 | `OPENOUTBOX_SENDER` | `log` | `ses` to send |
 | `OPENOUTBOX_SES_REGION` | `eu-central-1` | AWS credentials from the standard chain; `HTTPS_PROXY` is honoured |
 | `OPENOUTBOX_MAX_RATE` | `12` | recipients per second for queued mail |

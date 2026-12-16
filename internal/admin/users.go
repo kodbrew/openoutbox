@@ -158,13 +158,21 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) error {
 
 func validRole(role string) bool { return role == store.RoleAdmin || role == store.RoleViewer }
 
-// newLink stores a fresh password link for the user and returns its URL (shown once, to the admin who asked).
-func (s *Server) newLink(r *http.Request, tx *store.Store, id uuid.UUID, purpose string) (string, time.Time, error) {
+// passLink is a password link as the API returns it (once, to the admin who asked): the panel path with the token in
+// its fragment, and the full URL when the panel's public URL is configured (otherwise the browser prefixes its own
+// origin).
+type passLink struct {
+	path, url string
+	expires   time.Time
+}
+
+// newLink stores a fresh password link for the user.
+func (s *Server) newLink(r *http.Request, tx *store.Store, id uuid.UUID, purpose string) (passLink, error) {
 	tok := auth.RandomToken(32)
 	if err := tx.SetPasswordLink(r.Context(), id, auth.HashToken(tok), purpose, LinkTTL); err != nil {
-		return "", time.Time{}, err
+		return passLink{}, err
 	}
-	return SetupURL(s.Cfg.PublicURL, tok), s.now().Add(LinkTTL), nil
+	return passLink{path: SetupPath(tok), url: SetupURL(s.Cfg.PublicURL, tok), expires: s.now().Add(LinkTTL)}, nil
 }
 
 // inviteUser creates a user. With password sign-in on, the answer carries a one-time setup link (valid 7 days) for
@@ -188,27 +196,29 @@ func (s *Server) inviteUser(w http.ResponseWriter, r *http.Request) error {
 		return errInvalid("email is not valid")
 	}
 	var u store.User
-	var link string
-	var expires time.Time
+	var link passLink
 	err := s.change(r, func(tx *store.Store) (audit, error) {
 		var err error
 		if u, err = tx.CreateUser(r.Context(), b.Email, b.Name, b.Role, ""); err != nil {
 			return audit{}, err
 		}
 		if s.Cfg.LocalAuth {
-			if link, expires, err = s.newLink(r, tx, u.ID, "setup"); err != nil {
+			if link, err = s.newLink(r, tx, u.ID, "setup"); err != nil {
 				return audit{}, err
 			}
 		}
 		return audit{action: "user.create", target: u.Email, after: map[string]any{"email": u.Email, "name": u.Name, "role": u.Role,
-			"setup_link": link != ""}}, nil
+			"setup_link": link.path != ""}}, nil
 	})
 	if err != nil {
 		return err
 	}
 	resp := map[string]any{"user": viewUser(u)}
-	if link != "" {
-		resp["setup_link"], resp["link_expires_at"] = link, expires
+	if link.path != "" {
+		resp["setup_path"], resp["link_expires_at"] = link.path, link.expires
+		if link.url != "" {
+			resp["setup_link"] = link.url
+		}
 	}
 	writeJSON(w, http.StatusCreated, resp)
 	return nil
@@ -297,8 +307,7 @@ func (s *Server) passwordLink(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var link string
-	var expires time.Time
+	var link passLink
 	err = s.change(r, func(tx *store.Store) (audit, error) {
 		u, err := tx.LockUser(r.Context(), id)
 		if errors.Is(err, store.ErrNotFound) {
@@ -317,7 +326,7 @@ func (s *Server) passwordLink(w http.ResponseWriter, r *http.Request) error {
 		if !u.HasPassword() {
 			purpose = "setup"
 		}
-		if link, expires, err = s.newLink(r, tx, id, purpose); err != nil {
+		if link, err = s.newLink(r, tx, id, purpose); err != nil {
 			return audit{}, err
 		}
 		return audit{action: "user.password_link", target: u.Email, after: map[string]any{"purpose": purpose}}, nil
@@ -325,7 +334,11 @@ func (s *Server) passwordLink(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return ok(w, map[string]any{"link": link, "expires_at": expires})
+	resp := map[string]any{"path": link.path, "expires_at": link.expires}
+	if link.url != "" {
+		resp["link"] = link.url
+	}
+	return ok(w, resp)
 }
 
 // ---- audit log ----

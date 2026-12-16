@@ -40,7 +40,8 @@ The first run builds the image `openoutbox:dev`. Compose starts three services:
 
 - `postgres`: the database.
 - `migrate`: applies the schema, then exits. It runs on every `up` and does nothing when the schema is current.
-- `openoutbox`: the service. It starts after `migrate` has finished, and listens on `127.0.0.1:8080`.
+- `openoutbox`: the service. It starts after `migrate` has finished, and listens on `127.0.0.1:8080` (the API) and
+  `127.0.0.1:8081` (the admin UI).
 
 Check that it is up:
 
@@ -108,7 +109,24 @@ docker compose logs openoutbox
 You will see `message queued` and then `message not sent (OPENOUTBOX_SENDER=log)`: the log sender accepted the message
 and did not send it.
 
-## 5. Stop
+## 5. Open the admin UI
+
+The admin UI listens on `:8081`. Create the first admin and open the link it prints on that port:
+
+```sh
+docker compose run --rm openoutbox user create -email you@example.com -admin -password-link
+# one-time link (valid 7 days): /admin/setup#...
+```
+
+Open `http://127.0.0.1:8081/admin/setup#...`, choose a password, and sign in. On a server, open it by the server's
+address (publish the port on all interfaces in `compose.yaml`) or put it behind your reverse proxy.
+
+:::caution
+Over plain `http` the password crosses the network unencrypted. Use it only on a network you trust (a VPN or an SSH
+tunnel), or put a reverse proxy with TLS in front of the panel.
+:::
+
+## 6. Stop
 
 ```sh
 docker compose down        # stop and remove the containers, keep the data

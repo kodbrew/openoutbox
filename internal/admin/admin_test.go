@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +102,7 @@ func newEnv(t *testing.T) *tenv {
 		t.Fatal(err)
 	}
 	srv := &Server{Store: st, Log: discard(),
-		Cfg: Config{PublicURL: origin, SecureCookies: true, SessionTTL: time.Hour, LocalAuth: true},
+		Cfg: Config{PublicURL: origin, SessionTTL: time.Hour, LocalAuth: true},
 		Control: &sendctl.Shared{Store: st, Log: discard(), Limits: lim.Config{MaxRate: 12, WarmupStart: 1,
 			WarmupStep: 30 * time.Second, CooldownBase: time.Minute, CooldownMax: 15 * time.Minute},
 			Shares: sendctl.Shares{Margin: 0.03, RelayDaily: 5000, FallbackAccount: 50000}},
@@ -122,7 +123,7 @@ func (e *tenv) do(s session, method, path string, body any) *httptest.ResponseRe
 		}
 		rd = bytes.NewReader(b)
 	}
-	r := httptest.NewRequest(method, path, rd)
+	r := httptest.NewRequest(method, origin+path, rd) // https://outbox.example: TLS and Host set
 	if body != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
@@ -147,7 +148,7 @@ func (e *tenv) login(email string) session {
 	var s session
 	for _, c := range w.Result().Cookies() {
 		if c.Name == "__Host-oob_admin" {
-			if !c.Secure || !c.HttpOnly || c.Path != "/" || c.SameSite != http.SameSiteLaxMode {
+			if !c.Secure || !c.HttpOnly || c.Path != "/" || c.SameSite != http.SameSiteStrictMode || c.Domain != "" {
 				e.t.Fatalf("session cookie attributes: %+v", c)
 			}
 			s.cookie = c.Value
@@ -247,7 +248,7 @@ func TestCSRFAndOrigin(t *testing.T) {
 		}
 	}
 	b, _ := json.Marshal(body)
-	r := httptest.NewRequest("POST", "/admin/api/apps", bytes.NewReader(b))
+	r := httptest.NewRequest("POST", origin+"/admin/api/apps", bytes.NewReader(b))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", "https://evil.example")
 	r.Header.Set("X-CSRF-Token", s.csrf)
@@ -258,7 +259,7 @@ func TestCSRFAndOrigin(t *testing.T) {
 		t.Errorf("cross origin: %d", w.Code)
 	}
 	// A form post (not application/json) is refused even with the token.
-	r = httptest.NewRequest("POST", "/admin/api/apps", strings.NewReader("slug=beta"))
+	r = httptest.NewRequest("POST", origin+"/admin/api/apps", strings.NewReader("slug=beta"))
 	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	r.Header.Set("X-CSRF-Token", s.csrf)
 	r.AddCookie(&http.Cookie{Name: "__Host-oob_admin", Value: s.cookie})
@@ -271,7 +272,7 @@ func TestCSRFAndOrigin(t *testing.T) {
 		t.Fatalf("with token: %d %s", w.Code, w.Body)
 	}
 	// Sign-in from another origin is refused.
-	r = httptest.NewRequest("POST", "/admin/api/session/login", strings.NewReader(`{"email":"root@example.org","password":"correct horse battery"}`))
+	r = httptest.NewRequest("POST", origin+"/admin/api/session/login", strings.NewReader(`{"email":"root@example.org","password":"correct horse battery"}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", "https://evil.example")
 	w = httptest.NewRecorder()
@@ -327,12 +328,13 @@ func TestInviteAndSetupLink(t *testing.T) {
 		t.Fatalf("invite: %d %s", w.Code, w.Body)
 	}
 	var inv struct {
+		Path string `json:"setup_path"`
 		Link string `json:"setup_link"`
 	}
 	decodeBody(t, w, &inv)
-	tok, found := strings.CutPrefix(inv.Link, origin+"/admin/setup#")
-	if !found || tok == "" {
-		t.Fatalf("link = %q", inv.Link)
+	tok, found := strings.CutPrefix(inv.Path, "/admin/setup#")
+	if !found || tok == "" || inv.Link != origin+inv.Path {
+		t.Fatalf("path = %q, link = %q", inv.Path, inv.Link)
 	}
 	var audit string
 	_ = e.st.Pool().QueryRow(context.Background(), `SELECT after::text FROM audit_log WHERE action = 'user.create'`).Scan(&audit)
@@ -632,5 +634,133 @@ func TestSPAFallback(t *testing.T) {
 	}
 	if w := e.do(session{}, "POST", "/admin/", map[string]any{}); w.Code != 405 {
 		t.Errorf("POST /admin/: %d", w.Code)
+	}
+}
+
+// raw sends a request with full control over the URL (scheme and Host), the peer address and the headers.
+func (e *tenv) raw(method, url, remote string, hdr map[string]string, cookie *http.Cookie, body string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	var rd io.Reader
+	if body != "" {
+		rd = strings.NewReader(body)
+	}
+	r := httptest.NewRequest(method, url, rd)
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	if remote != "" {
+		r.RemoteAddr = remote
+	}
+	for k, v := range hdr {
+		r.Header.Set(k, v)
+	}
+	if cookie != nil {
+		r.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	return w
+}
+
+func sessionCookieOf(w *httptest.ResponseRecorder) *http.Cookie {
+	for _, c := range w.Result().Cookies() {
+		if strings.HasSuffix(c.Name, "oob_admin") && c.Value != "" {
+			return c
+		}
+	}
+	return nil
+}
+
+const loginBody = `{"email":"root@example.org","password":"correct horse battery"}`
+
+// TestPanelByIPOverHTTP: with no configured origin the panel serves the host it is reached on; on plain http the
+// session cookie is host-only without the __Host- prefix and not Secure, and it is bound to that origin.
+func TestPanelByIPOverHTTP(t *testing.T) {
+	e := newEnv(t)
+	e.srv.Cfg.PublicURL = ""
+	const ip = "http://203.0.113.7:8081"
+	w := e.raw("POST", ip+"/admin/api/session/login", "", map[string]string{"Origin": ip}, nil, loginBody)
+	if w.Code != 200 {
+		t.Fatalf("login by IP: %d %s", w.Code, w.Body)
+	}
+	c := sessionCookieOf(w)
+	if c == nil || c.Name != "oob_admin" || c.Secure || !c.HttpOnly || c.Path != "/" || c.Domain != "" ||
+		c.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("http cookie: %+v", c)
+	}
+	if w := e.raw("GET", ip+"/admin/api/session", "", nil, c, ""); w.Code != 200 {
+		t.Fatalf("session by IP: %d", w.Code)
+	}
+	// DNS rebinding: a page on another name that resolves to the panel sends the cookie with its own Origin and
+	// Host. Both agree, so the Origin check passes, but the session was issued for another origin.
+	const evil = "http://rebind.example:8081"
+	if w := e.raw("GET", evil+"/admin/api/session", "", map[string]string{"Origin": evil}, c, ""); w.Code != 401 {
+		t.Fatalf("rebound host: %d", w.Code)
+	}
+	// An Origin that does not match the Host is refused.
+	if w := e.raw("POST", ip+"/admin/api/session/login", "", map[string]string{"Origin": evil}, nil, loginBody); w.Code != 403 {
+		t.Fatalf("mismatched origin: %d", w.Code)
+	}
+	// Without a public URL a password link is a path only.
+	var me struct {
+		CSRF string `json:"csrf_token"`
+	}
+	decodeBody(t, e.raw("GET", ip+"/admin/api/session", "", nil, c, ""), &me)
+	w = e.raw("POST", ip+"/admin/api/users", "", map[string]string{"Origin": ip, "X-CSRF-Token": me.CSRF}, c,
+		`{"email":"ip@example.org","role":"viewer"}`)
+	var inv map[string]any
+	decodeBody(t, w, &inv)
+	if p, _ := inv["setup_path"].(string); w.Code != 201 || !strings.HasPrefix(p, "/admin/setup#") || inv["setup_link"] != nil {
+		t.Fatalf("invite without public URL: %d %v", w.Code, inv)
+	}
+}
+
+// TestForwardedHeaders: X-Forwarded-Host and -Proto count only from a trusted proxy.
+func TestForwardedHeaders(t *testing.T) {
+	e := newEnv(t)
+	e.srv.Cfg.PublicURL = ""
+	const public = "https://mail-admin.example"
+	hdr := map[string]string{"Origin": public, "X-Forwarded-Host": "mail-admin.example", "X-Forwarded-Proto": "https"}
+	// From an untrusted peer the forwarded headers are ignored: the origin is the request's own http://10.0.0.5:8081.
+	if w := e.raw("POST", "http://10.0.0.5:8081/admin/api/session/login", "198.51.100.9:4000", hdr, nil, loginBody); w.Code != 403 {
+		t.Fatalf("untrusted forwarded host: %d %s", w.Code, w.Body)
+	}
+	e.srv.Cfg.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}
+	w := e.raw("POST", "http://10.0.0.5:8081/admin/api/session/login", "198.51.100.9:4000", hdr, nil, loginBody)
+	if w.Code != 200 {
+		t.Fatalf("trusted proxy: %d %s", w.Code, w.Body)
+	}
+	c := sessionCookieOf(w)
+	if c == nil || c.Name != "__Host-oob_admin" || !c.Secure || c.Domain != "" || c.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("https cookie behind proxy: %+v", c)
+	}
+	if w := e.raw("GET", "http://10.0.0.5:8081/admin/api/session", "198.51.100.9:4000", hdr, c, ""); w.Code != 200 {
+		t.Fatalf("session behind proxy: %d", w.Code)
+	}
+	// The same cookie sent straight to the listener (not through the proxy) is for another origin.
+	if w := e.raw("GET", "http://10.0.0.5:8081/admin/api/session", "", nil, c, ""); w.Code != 401 {
+		t.Fatalf("cookie off the proxy: %d", w.Code)
+	}
+}
+
+func TestConfigPublicURL(t *testing.T) {
+	t.Setenv("OPENOUTBOX_ADMIN_PUBLIC_URL", "")
+	t.Setenv("OPENOUTBOX_ADMIN_LISTEN", "")
+	t.Setenv("OPENOUTBOX_OIDC_ISSUER", "")
+	c, err := ConfigFromEnv()
+	if err != nil || c.Listen != ":8081" || c.PublicURL != "" {
+		t.Fatalf("defaults: %+v %v", c, err)
+	}
+	t.Setenv("OPENOUTBOX_OIDC_ISSUER", "https://idp.example")
+	t.Setenv("OPENOUTBOX_OIDC_CLIENT_ID", "outbox")
+	t.Setenv("OPENOUTBOX_OIDC_CLIENT_SECRET", "test-only")
+	if _, err := ConfigFromEnv(); err == nil || !strings.Contains(err.Error(), "OPENOUTBOX_ADMIN_PUBLIC_URL is required") {
+		t.Fatalf("oidc without a public URL: %v", err)
+	}
+	t.Setenv("OPENOUTBOX_ADMIN_PUBLIC_URL", "https://Outbox.Example/")
+	c, err = ConfigFromEnv()
+	if err != nil || c.PublicURL != "https://outbox.example" || c.OIDC.RedirectURL != "https://outbox.example/admin/auth/oidc/callback" ||
+		!c.OIDC.SecureCookie {
+		t.Fatalf("oidc with a public URL: %+v %v", c.OIDC, err)
 	}
 }
