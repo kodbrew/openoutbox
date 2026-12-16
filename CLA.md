@@ -2,7 +2,7 @@
 
 Version 1.0
 
-**In short:** you keep the copyright in your contribution. You give Kodbrew a permanent license to use it, change it and distribute it under any license, including the project's open source license and, if Kodbrew chooses, a commercial license. You also grant a patent license for your contribution, and you confirm that you have the right to contribute it. You agree by commenting on your pull request; see [How to agree](#how-to-agree).
+**In short:** you keep the copyright in your contribution. You give Kodbrew a permanent license to use it, change it and distribute it under any license, including the project's open source license and, if Kodbrew chooses, a commercial license. In return, Kodbrew promises to keep your contribution available under an open source license whenever it distributes it. You also grant a patent license for your contribution, and you confirm that you have the right to contribute it. You agree by commenting on your pull request; see [How to agree](#how-to-agree).
 
 This agreement is between you and Kodbrew ("Kodbrew"). It covers every Contribution you submit to a Kodbrew open source project whose repository links to it, such as OpenConsentry and OpenOutbox and their SDKs. If you contribute as part of your job, read section 4 and the [Corporate CLA](CLA-corporate.md).
 
@@ -16,6 +16,8 @@ This agreement is between you and Kodbrew ("Kodbrew"). It covers every Contribut
 You grant Kodbrew, and anyone who receives software distributed by Kodbrew, a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable license to reproduce, prepare derivative works of, publicly display, publicly perform, sublicense and distribute your Contributions and those derivative works.
 
 Kodbrew may license your Contributions under any terms, including open source licenses and proprietary or commercial licenses. You keep the copyright in your Contributions, and you may use them in any other way you like.
+
+Kodbrew promises that whenever it distributes a Contribution of yours, or a work that contains it, it will also make that Contribution available under at least one license approved by the Open Source Initiative. Offering it under other licenses too, commercial ones included, does not break this promise.
 
 ## 3. Patent license
 

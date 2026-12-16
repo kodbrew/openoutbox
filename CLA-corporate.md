@@ -13,7 +13,7 @@ This agreement is between the company named below ("Corporation") and Kodbrew ("
 
 ## 2. Licenses
 
-For the Contributions of its Designated Employees, the Corporation grants Kodbrew, and anyone who receives software distributed by Kodbrew, the copyright license in section 2 and the patent license in section 3 of the [Individual CLA](CLA.md), on the same terms. Kodbrew may license those Contributions under any terms, including open source licenses and proprietary or commercial licenses. The Corporation keeps its copyright.
+For the Contributions of its Designated Employees, the Corporation grants Kodbrew, and anyone who receives software distributed by Kodbrew, the copyright license in section 2 and the patent license in section 3 of the [Individual CLA](CLA.md), on the same terms. Kodbrew may license those Contributions under any terms, including open source licenses and proprietary or commercial licenses, and gives the Corporation the open source promise in section 2 of the Individual CLA. The Corporation keeps its copyright.
 
 ## 3. The Corporation's promises
 
