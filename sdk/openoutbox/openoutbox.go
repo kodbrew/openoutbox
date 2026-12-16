@@ -22,8 +22,8 @@ import (
 
 	"connectrpc.com/connect"
 
-	mailv1 "github.com/kodbrew/openoutbox/gen/openoutbox/v1"
-	"github.com/kodbrew/openoutbox/gen/openoutbox/v1/mailv1connect"
+	mailv1 "github.com/kodbrew/openoutbox/sdk/openoutbox/internal/gen/openoutbox/v1"
+	"github.com/kodbrew/openoutbox/sdk/openoutbox/internal/gen/openoutbox/v1/mailv1connect"
 )
 
 // DefaultBaseURL is the service's host name on a shared container network (a service named openoutbox). Set

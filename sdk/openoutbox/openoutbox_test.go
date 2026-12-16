@@ -11,9 +11,9 @@ import (
 
 	"connectrpc.com/connect"
 
-	mailv1 "github.com/kodbrew/openoutbox/gen/openoutbox/v1"
-	"github.com/kodbrew/openoutbox/gen/openoutbox/v1/mailv1connect"
 	"github.com/kodbrew/openoutbox/sdk/openoutbox"
+	mailv1 "github.com/kodbrew/openoutbox/sdk/openoutbox/internal/gen/openoutbox/v1"
+	"github.com/kodbrew/openoutbox/sdk/openoutbox/internal/gen/openoutbox/v1/mailv1connect"
 )
 
 type fake struct {
