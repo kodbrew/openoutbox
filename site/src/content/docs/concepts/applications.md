@@ -45,7 +45,24 @@ A message is refused when the sender is not allowed (`sender_not_allowed`). Thre
   another application's reserved address is allowed; the application's page lists such overlaps on both sides.
 - **Domain not ready.** The sender domain must be `ready`. Other states are `pending`, `verifying`, `broken` and
   `external` (`domain_not_ready`).
+- **Priority.** A rule may allow only some priorities; the most specific rule matching the address decides
+  (`priority_not_allowed_for_sender`). See [Priorities per sender rule](/openoutbox/concepts/priorities/#priorities-per-sender-rule).
 - **Limits.** When the hourly or daily limit is reached, `Send` answers `hourly_limit` or `daily_limit`.
+
+## Test email
+
+An admin can send a test email from the application's page, or from a domain's page (choosing among the applications
+with a rule for it): from one of the application's addresses to one address typed in the dialog. It is a live message
+through the same path as the application's own mail: sender rules, reserved addresses, the domain's readiness, the
+priority limits, the hourly and daily limits, then the queue. So it proves that path, and a refusal names the same
+reason a request would get. The message is tagged `kbmail_via=admin_test` and shows `admin-test` as its token.
+
+Every attempt is in the audit log as `app.test_send`: the admin, the `From` and its domain, the recipient masked
+(`m***@example.net`), the priority and the result (queued with the message id, or refused with the reason). An admin may
+send at most 5 test emails in a rolling hour. The limit is per admin and counted in the audit log, so it holds across
+replicas; the sixth gets `429 test_send_limit` and is neither sent nor audited. The admin API call is
+`POST /admin/api/apps/<slug>/test-send` with `{"from", "to", "priority"}` (`from` empty: the default From; `priority` 0:
+the default); a refusal answers `422` with the reason as the error code.
 
 ## Default From
 

@@ -42,7 +42,7 @@ secret. See [SMTP submission](/openoutbox/sending/smtp-submission/) for how to t
 | `250` | SES took the message (or an earlier attempt did). |
 | `451` | Nothing was sent. Try later. SES throttling, an exhausted relay share, a pause, an unready domain or a store error all end here. |
 | `554` | SES refused this message. The client should return it to the sender. |
-| `550` | A rule refused it: sender not allowed, `Relay is not enabled`, or a suppressed recipient. |
+| `550` | A rule refused it: sender not allowed, a sender rule that does not allow the relay priority, `Relay is not enabled`, or a suppressed recipient. |
 
 ## Idempotency
 

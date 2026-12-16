@@ -14,6 +14,23 @@ description: The three priority classes and how the sender picks the next messag
 A request that names no priority uses the application's default. A request above the application's ceiling is lowered
 to the ceiling, and the message is tagged so you can see it.
 
+## Priorities per sender rule
+
+A sender rule may allow only some priorities: for example `news-*@example.com` bulk only, `security@example.com`
+critical only. Of the rules that match the `From` address, the most specific one decides: an exact address, then the
+prefix rule with the longest prefix, then `*@domain`. So `news-*@example.com` limited to bulk holds next to
+`*@example.com` with every priority. The priority checked is the one the message gets, after the ceiling above lowered
+it.
+
+A message whose priority the deciding rule does not allow is refused with `priority_not_allowed_for_sender`
+(`permission_denied`; over SMTP `550 5.7.1`). An SMTP client cannot choose a priority: a submitted message has the
+application's default priority and a relayed one the relay priority (the default, lowered to the ceiling), so over SMTP
+the rule must allow that one.
+
+Every rule allows all three priorities until an admin limits it, on the application's page in the admin UI or with
+`PATCH /admin/api/apps/<slug>/rules/<rule>` and `{"priorities": [3]}` (audited as `app.rule_priorities`). The panel warns
+when a limit leaves out the application's default priority, or every priority the application can use.
+
 ## Order of sending
 
 The leader picks the next message like this:

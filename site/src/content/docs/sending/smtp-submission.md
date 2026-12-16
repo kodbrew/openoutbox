@@ -35,6 +35,9 @@ The TLS certificate comes from one of two places:
 - The message may be up to 10 MiB.
 - The `Message-ID` header is used for idempotency, so a retry of the same message is queued once.
 - A token without the `send` scope is refused. A test token sends only to allowlisted recipients.
+- The message has the application's default priority (SMTP cannot choose one). When the sender rule for the `From`
+  address does not allow it, the message is refused with `550 5.7.1`; see
+  [Priorities per sender rule](/openoutbox/concepts/priorities/#priorities-per-sender-rule).
 
 ## Answers
 
@@ -42,7 +45,7 @@ The TLS certificate comes from one of two places:
 |---|---|
 | `250` | The message was queued. Delivery is asynchronous. |
 | `451` | Try later: hourly or daily limit, sender domain not ready, or a store error. |
-| `550` | The sender is not allowed for this token, the `From` header does not match the envelope sender, Bcc was used, or the Reply-To is not allowed (`550 5.7.1 Reply-To address not allowed for this application`). |
+| `550` | The sender is not allowed for this token, the `From` header does not match the envelope sender, Bcc was used, the Reply-To is not allowed (`550 5.7.1 Reply-To address not allowed for this application`), or the sender rule does not allow the application's priority (`550 5.7.1`). |
 | `554` | The message was refused (for example the `Message-ID` was reused with different content). |
 
 A different path exists for a mail server's outgoing human mail: see [SMTP relay](/openoutbox/sending/smtp-relay/).

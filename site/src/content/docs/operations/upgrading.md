@@ -86,6 +86,21 @@ and conflicts of each domain. Nothing changes for existing applications until yo
   (`sender_reserved`). A rule that does not parse answers `invalid_rule`. The `admin reserve` command still moves a
   reservation.
 
+### Upgrading to the release with rule priorities and test emails
+
+Migrations `00021` to `00024` change nothing for existing applications until an admin uses the new settings:
+
+- **Idempotency keys after 24 hours** (`00021`). A key is remembered for 24 hours, as documented. A key reused later now
+  queues a new message; before, it failed with `unavailable`, which clients retried forever. The earlier message keeps
+  its row without the key (`messages.idempotency_key` may now be empty).
+- **Rule priorities** (`00022`). Every existing sender rule allows all three priorities. Once an admin limits one, a
+  message the deciding rule does not allow is refused with `priority_not_allowed_for_sender` (SMTP `550 5.7.1`).
+- **Stop snapshot** (`00023`). A reputation stop keeps the rates it saw. An application stopped before the upgrade has
+  none; the panel shows its reason as before.
+- **Domain purpose** (`00024`). No domain has one until an admin sets it; it only drives the panel's guidance.
+- **Test email.** Admins can send test emails from the panel (at most 5 per admin per hour). They are live mail and
+  count against the application's limits and reputation like its own.
+
 ## Compatibility
 
 - `OPENOUTBOX_` variables are preferred. `KBMAIL_` ones are still read.
