@@ -1,0 +1,198 @@
+package domains
+
+import (
+	"context"
+	"errors"
+	"net"
+	"strings"
+
+	"github.com/kodbrew/openoutbox/internal/cloudflare"
+)
+
+// Record values. The Cloudflare path writes these and the manual path asks the operator for the same ones: both come
+// from Records, so they cannot drift.
+const (
+	SPFValue   = "v=spf1 include:amazonses.com ~all"
+	DMARCValue = "v=DMARC1; p=none;"
+	MXPriority = 10
+)
+
+// Record is one DNS record a sender domain needs.
+type Record struct {
+	Type     string `json:"type"`
+	Name     string `json:"name"`
+	Value    string `json:"value"`
+	Priority int    `json:"priority,omitempty"` // MX only
+}
+
+// MailFrom is the custom MAIL FROM domain of domain.
+func MailFrom(domain string) string { return "send." + domain }
+
+func regionOr(region string) string {
+	if region == "" {
+		return "eu-central-1"
+	}
+	return region
+}
+
+// Records returns the records every sender domain needs: send.<domain> MX (the region's SES feedback host) and SPF
+// TXT, and one DKIM CNAME per SES Easy DKIM token. DMARC is not here: it is written (or asked for) only when missing.
+func Records(domain, region string, dkimTokens []string) []Record {
+	out := []Record{
+		{Type: "MX", Name: MailFrom(domain), Value: "feedback-smtp." + regionOr(region) + ".amazonses.com", Priority: MXPriority},
+		{Type: "TXT", Name: MailFrom(domain), Value: SPFValue},
+	}
+	for _, t := range dkimTokens {
+		out = append(out, Record{Type: "CNAME", Name: t + "._domainkey." + domain, Value: t + ".dkim.amazonses.com"})
+	}
+	return out
+}
+
+// DMARCRecord is the policy suggested when a domain has none.
+func DMARCRecord(domain string) Record {
+	return Record{Type: "TXT", Name: "_dmarc." + domain, Value: DMARCValue}
+}
+
+func (r Record) cloudflare() cloudflare.Record {
+	c := cloudflare.Record{Type: r.Type, Name: r.Name, Content: r.Value}
+	if r.Type == "MX" {
+		p := r.Priority
+		c.Priority = &p
+	}
+	return c
+}
+
+// Record statuses in a lookup.
+const (
+	RecordOK      = "ok"
+	RecordMissing = "missing"
+	RecordDiffers = "differs"
+)
+
+// RecordStatus is a record and what public DNS has for it.
+type RecordStatus struct {
+	Record
+	Status   string   `json:"status"`
+	Required bool     `json:"required"`          // DMARC is recommended, not required for ready
+	Current  []string `json:"current,omitempty"` // what DNS has when it differs
+}
+
+// Resolver is the part of *net.Resolver the record lookup uses.
+type Resolver interface {
+	LookupCNAME(ctx context.Context, host string) (string, error)
+	LookupMX(ctx context.Context, name string) ([]*net.MX, error)
+	LookupTXT(ctx context.Context, name string) ([]string, error)
+}
+
+// notFound reports whether a lookup error says the name or record does not exist. A timeout or a temporary failure is
+// not "missing": the caller gets the error and keeps the domain's status.
+func notFound(err error) (bool, error) {
+	if err == nil {
+		return false, nil
+	}
+	var de *net.DNSError
+	if errors.As(err, &de) && !de.IsTimeout && !de.IsTemporary {
+		return true, nil
+	}
+	return false, err
+}
+
+// LookupRecords checks the domain's records in public DNS. The DMARC record is listed only when neither the domain
+// nor a parent domain (it inherits that policy) has one.
+func LookupRecords(ctx context.Context, res Resolver, domain, region string, dkimTokens []string) ([]RecordStatus, error) {
+	var out []RecordStatus
+	for _, r := range Records(domain, region, dkimTokens) {
+		st := RecordStatus{Record: r, Required: true}
+		var err error
+		switch r.Type {
+		case "CNAME":
+			var got string
+			got, err = res.LookupCNAME(ctx, r.Name)
+			switch missing, lerr := notFound(err); {
+			case lerr != nil:
+				return nil, lerr
+			case missing:
+				st.Status = RecordMissing
+			case norm(got) == norm(r.Value):
+				st.Status = RecordOK
+			default:
+				st.Status, st.Current = RecordDiffers, []string{norm(got)}
+			}
+		case "MX":
+			var mxs []*net.MX
+			mxs, err = res.LookupMX(ctx, r.Name)
+			missing, lerr := notFound(err)
+			if lerr != nil {
+				return nil, lerr
+			}
+			st.Status = RecordMissing
+			if !missing && len(mxs) > 0 {
+				st.Status = RecordDiffers
+				for _, mx := range mxs {
+					st.Current = append(st.Current, norm(mx.Host))
+					if norm(mx.Host) == norm(r.Value) {
+						st.Status, st.Current = RecordOK, nil
+						break
+					}
+				}
+			}
+		case "TXT":
+			var txts []string
+			txts, err = res.LookupTXT(ctx, r.Name)
+			missing, lerr := notFound(err)
+			if lerr != nil {
+				return nil, lerr
+			}
+			st.Status = RecordMissing
+			if !missing {
+				for _, t := range txts {
+					n := norm(t)
+					switch {
+					case strings.HasPrefix(n, "v=spf1") && strings.Contains(n, "include:amazonses.com"):
+						st.Status, st.Current = RecordOK, nil
+					case strings.HasPrefix(n, "v=spf1") && st.Status != RecordOK:
+						st.Status, st.Current = RecordDiffers, []string{t}
+					}
+				}
+			}
+		}
+		out = append(out, st)
+	}
+	has, err := hasDMARC(ctx, res, domain)
+	if err != nil {
+		return nil, err
+	}
+	if !has {
+		out = append(out, RecordStatus{Record: DMARCRecord(domain), Status: RecordMissing})
+	}
+	return out, nil
+}
+
+// hasDMARC looks for a DMARC policy at the domain and at each parent with two or more labels.
+func hasDMARC(ctx context.Context, res Resolver, domain string) (bool, error) {
+	labels := strings.Split(domain, ".")
+	for i := 0; i+2 <= len(labels); i++ {
+		txts, err := res.LookupTXT(ctx, "_dmarc."+strings.Join(labels[i:], "."))
+		if missing, lerr := notFound(err); lerr != nil {
+			return false, lerr
+		} else if missing {
+			continue
+		}
+		for _, t := range txts {
+			if strings.HasPrefix(norm(t), "v=dmarc1") {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// firstFailing is the first required record that is not ok, for a status detail ("dns_missing:<name>").
+func firstFailing(recs []RecordStatus) string {
+	for _, r := range recs {
+		if r.Required && r.Status != RecordOK {
+			return "dns_" + r.Status + ":" + r.Name
+		}
+	}
+	return ""
+}

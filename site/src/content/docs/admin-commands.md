@@ -23,6 +23,7 @@ openoutbox serve | migrate | healthcheck | admin <command> [flags]
 | `admin rule-add` | `-app` `-value` | Allows the application to send from `local@domain` or `*@domain`. |
 | `admin reserve` | `-app` `-value` | Reserves an address for one application. |
 | `admin domain-set` | `-domain` `-status` | Sets a sender domain's status by hand: `pending`, `verifying`, `ready`, `broken` or `external`. |
+| `admin domain-dns` | `-domain` | Prints the DNS records the domain needs, with what public DNS has for each (`ok`, `missing`, `differs`). See [AWS setup](/openoutbox/aws-setup/). |
 | `admin token-create` | `-app` `-mode` (`test`) `-scopes` (`send,read`) `-label` | Creates a token. See below. |
 | `admin token-revoke` | `-id` | Revokes a token by its id. |
 | `admin zone-allow` | `-app` `-zone` | Lets a platform application register senders in a zone. |

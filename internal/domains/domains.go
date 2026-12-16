@@ -1,12 +1,16 @@
 // Package domains sets up and keeps checking a sender domain: the SES identity with Easy DKIM and a custom
-// MAIL FROM, and the DNS records on Cloudflare. The user only enters an address; nothing here needs a person.
+// MAIL FROM, and its DNS records. Each domain has a DNS mode, decided at its first check:
 //
-//  1. the domain must be a zone (or under a zone) of the configured Cloudflare account, else "external"
-//  2. SES identity: created when missing (Easy DKIM RSA-2048), MAIL FROM send.<domain>
-//  3. DNS: three DKIM CNAMEs, send.<domain> MX and SPF TXT; _dmarc TXT only at the zone apex and only when none exists
-//     (a subdomain inherits the apex policy and never gets a weaker one). An existing record with
-//     other content is never overwritten: the domain is marked broken (dns_conflict) for a person to look at.
-//  4. status from SES: ready when verified, DKIM and MAIL FROM succeeded; a ready domain that stops passing is broken
+//   - auto: the domain is a zone (or under a zone) of the configured Cloudflare account, and the leader writes the
+//     records there: three DKIM CNAMEs, send.<domain> MX and SPF TXT; _dmarc TXT only at the zone apex and only when none
+//     exists (a subdomain inherits the apex policy and never gets a weaker one). An existing record with other content is
+//     never overwritten: the domain is marked broken (dns_conflict) for a person to look at.
+//   - manual: any other domain (or every domain without a Cloudflare token). The leader still creates the SES identity;
+//     the operator publishes the same records (LookupRecords lists them), and the domain stays pending until public
+//     DNS has them.
+//
+// In both modes the status comes from SES: ready when verified, DKIM and MAIL FROM succeeded (and, manual, the records
+// resolve); a ready domain that stops passing is broken.
 package domains
 
 import (
@@ -14,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"strings"
 	"time"
 
@@ -44,22 +49,27 @@ type DNS interface {
 const (
 	CheckSoon     = time.Minute      // pending / verifying
 	CheckReady    = 6 * time.Hour    // ready / broken
-	CheckExternal = time.Hour        // not ours (yet)
+	CheckExternal = time.Hour        // an auto domain whose zone left the Cloudflare account
 	CheckError    = 10 * time.Minute // a call failed
 )
 
 type Provisioner struct {
-	SES    SES
-	DNS    DNS
-	Store  *store.Store
-	Log    *slog.Logger
-	Region string // eu-central-1
+	SES      SES
+	DNS      DNS      // nil without a Cloudflare token: every domain is manual
+	Resolver Resolver // public DNS for manual domains (net.DefaultResolver when nil)
+	Store    *store.Store
+	Log      *slog.Logger
+	Region   string // eu-central-1
 }
 
-// Store is the subset used (for tests that stub it).
-var _ = (*store.Store)(nil)
+func (p *Provisioner) resolver() Resolver {
+	if p.Resolver != nil {
+		return p.Resolver
+	}
+	return net.DefaultResolver
+}
 
-func notFound(err error) bool {
+func sesNotFound(err error) bool {
 	var nf *types.NotFoundException
 	return errors.As(err, &nf)
 }
@@ -83,26 +93,116 @@ func (p *Provisioner) RunDue(ctx context.Context) error {
 	return nil
 }
 
-// Check sets up what is missing and updates d's status and detail. It returns when to check again.
+// CheckNow runs one check of domain at once and saves it (the admin "check now"); it returns the saved domain.
+func (p *Provisioner) CheckNow(ctx context.Context, domain string) (store.Domain, error) {
+	d, err := p.Store.DomainByName(ctx, domain)
+	if err != nil {
+		return d, err
+	}
+	next, err := p.Check(ctx, &d)
+	if err != nil {
+		return d, err
+	}
+	if err := p.Store.SaveDomainCheck(ctx, d, next); err != nil {
+		return d, err
+	}
+	return p.Store.DomainByName(ctx, domain)
+}
+
+func noZone(err error) bool { return err != nil && strings.Contains(err.Error(), "no zone") }
+
+// Check sets up what is missing and updates d's status, detail and (on its first check) DNS mode. It returns when to
+// check again.
 func (p *Provisioner) Check(ctx context.Context, d *store.Domain) (time.Duration, error) {
 	before := d.Status
-	zoneID, zone, err := p.DNS.ZoneID(ctx, d.Domain)
-	if err != nil {
-		if strings.Contains(err.Error(), "no zone") {
-			p.setStatus(ctx, d, before, store.DomainExternal, "not_in_cloudflare")
+	var zoneID, zone string
+	if d.DNSMode != store.DNSManual && p.DNS != nil {
+		var err error
+		zoneID, zone, err = p.DNS.ZoneID(ctx, d.Domain)
+		switch {
+		case noZone(err) && d.DNSMode == "":
+			d.DNSMode = store.DNSManual
+		case noZone(err):
+			p.setStatus(ctx, d, before, pendingOr(before), "not_in_cloudflare")
 			return CheckExternal, nil
+		case err != nil:
+			return 0, err
+		case d.DNSMode == "":
+			d.DNSMode = store.DNSAuto
 		}
+	} else if d.DNSMode == "" {
+		d.DNSMode = store.DNSManual
+	}
+	// zoneID == "": a manual domain, or an auto one after the Cloudflare token was removed; both are checked in DNS.
+
+	ident, err := p.ensureIdentity(ctx, d)
+	if err != nil {
 		return 0, err
 	}
+	dnsDetail := ""
+	if zoneID != "" {
+		conflict, err := p.ensureDNS(ctx, zoneID, zone, d)
+		if err != nil {
+			return 0, err
+		}
+		if conflict != "" {
+			p.setStatus(ctx, d, before, store.DomainBroken, "dns_conflict:"+conflict)
+			return CheckReady, nil
+		}
+	} else {
+		recs, err := LookupRecords(ctx, p.resolver(), d.Domain, p.Region, d.DKIMTokens)
+		if err != nil {
+			return 0, fmt.Errorf("dns lookup: %w", err)
+		}
+		dnsDetail = firstFailing(recs)
+	}
 
+	// Status from SES (and, manual, from public DNS).
+	verified := ident.VerifiedForSendingStatus
+	dkimOK := ident.DkimAttributes != nil && ident.DkimAttributes.Status == types.DkimStatusSuccess
+	mfOK := ident.MailFromAttributes != nil && ident.MailFromAttributes.MailFromDomainStatus == types.MailFromDomainStatusSuccess
+	waiting := store.DomainVerifying
+	if zoneID == "" {
+		waiting = store.DomainPending // manual: the operator still has records to publish
+	}
+	switch {
+	case verified && dkimOK && mfOK && dnsDetail == "":
+		p.setStatus(ctx, d, before, store.DomainReady, "")
+		return CheckReady, nil
+	case before == store.DomainReady || before == store.DomainBroken:
+		p.setStatus(ctx, d, before, store.DomainBroken, firstNonEmpty(dnsDetail, reason(dkimOK, mfOK, verified)))
+		return CheckSoon, nil
+	default:
+		p.setStatus(ctx, d, before, waiting, firstNonEmpty(dnsDetail, reason(dkimOK, mfOK, verified)))
+		return CheckSoon, nil
+	}
+}
+
+func pendingOr(before string) string {
+	if before == store.DomainReady || before == store.DomainBroken {
+		return store.DomainBroken
+	}
+	return store.DomainPending
+}
+
+func firstNonEmpty(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// ensureIdentity creates the SES identity (Easy DKIM RSA-2048) when missing and sets its MAIL FROM to send.<domain>;
+// it fills d's DKIM tokens and returns the identity as SES reports it.
+func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain) (*sesv2.GetEmailIdentityOutput, error) {
 	ident, err := p.SES.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(d.Domain)})
-	if notFound(err) {
+	if sesNotFound(err) {
 		out, cerr := p.SES.CreateEmailIdentity(ctx, &sesv2.CreateEmailIdentityInput{
 			EmailIdentity:         aws.String(d.Domain),
 			DkimSigningAttributes: &types.DkimSigningAttributes{NextSigningKeyLength: types.DkimSigningKeyLengthRsa2048Bit},
 		})
 		if cerr != nil {
-			return 0, fmt.Errorf("create identity: %w", cerr)
+			return nil, fmt.Errorf("create identity: %w", cerr)
 		}
 		p.Log.InfoContext(ctx, "ses identity created", slog.String("domain", d.Domain), slog.String("event", "domain.identity_created"))
 		if out.DkimAttributes != nil {
@@ -111,46 +211,21 @@ func (p *Provisioner) Check(ctx context.Context, d *store.Domain) (time.Duration
 		ident, err = p.SES.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(d.Domain)})
 	}
 	if err != nil {
-		return 0, fmt.Errorf("get identity: %w", err)
+		return nil, fmt.Errorf("get identity: %w", err)
 	}
 	if ident.DkimAttributes != nil && len(ident.DkimAttributes.Tokens) > 0 {
 		d.DKIMTokens = ident.DkimAttributes.Tokens
 	}
-	mailFrom := "send." + d.Domain
+	mailFrom := MailFrom(d.Domain)
 	if ident.MailFromAttributes == nil || aws.ToString(ident.MailFromAttributes.MailFromDomain) != mailFrom {
 		if _, err := p.SES.PutEmailIdentityMailFromAttributes(ctx, &sesv2.PutEmailIdentityMailFromAttributesInput{
 			EmailIdentity: aws.String(d.Domain), MailFromDomain: aws.String(mailFrom),
 			BehaviorOnMxFailure: types.BehaviorOnMxFailureUseDefaultValue,
 		}); err != nil {
-			return 0, fmt.Errorf("mail from: %w", err)
+			return nil, fmt.Errorf("mail from: %w", err)
 		}
 	}
-
-	// DNS records.
-	conflict, err := p.ensureDNS(ctx, zoneID, zone, d)
-	if err != nil {
-		return 0, err
-	}
-	if conflict != "" {
-		p.setStatus(ctx, d, before, store.DomainBroken, "dns_conflict:"+conflict)
-		return CheckReady, nil
-	}
-
-	// Status from SES.
-	verified := ident.VerifiedForSendingStatus
-	dkimOK := ident.DkimAttributes != nil && ident.DkimAttributes.Status == types.DkimStatusSuccess
-	mfOK := ident.MailFromAttributes != nil && ident.MailFromAttributes.MailFromDomainStatus == types.MailFromDomainStatusSuccess
-	switch {
-	case verified && dkimOK && mfOK:
-		p.setStatus(ctx, d, before, store.DomainReady, "")
-		return CheckReady, nil
-	case before == store.DomainReady || before == store.DomainBroken:
-		p.setStatus(ctx, d, before, store.DomainBroken, reason(dkimOK, mfOK, verified))
-		return CheckSoon, nil
-	default:
-		p.setStatus(ctx, d, before, store.DomainVerifying, reason(dkimOK, mfOK, verified))
-		return CheckSoon, nil
-	}
+	return ident, nil
 }
 
 func reason(dkimOK, mfOK, verified bool) string {
@@ -184,19 +259,8 @@ func (p *Provisioner) setStatus(ctx context.Context, d *store.Domain, before, st
 // ensureDNS creates the missing records. It returns the name of a record that exists with other content (a conflict
 // the service does not resolve by itself), or "".
 func (p *Provisioner) ensureDNS(ctx context.Context, zoneID, zone string, d *store.Domain) (string, error) {
-	region := p.Region
-	if region == "" {
-		region = "eu-central-1"
-	}
-	ten := 10
-	want := []cloudflare.Record{
-		{Type: "MX", Name: "send." + d.Domain, Content: "feedback-smtp." + region + ".amazonses.com", Priority: &ten},
-		{Type: "TXT", Name: "send." + d.Domain, Content: "v=spf1 include:amazonses.com ~all"},
-	}
-	for _, t := range d.DKIMTokens {
-		want = append(want, cloudflare.Record{Type: "CNAME", Name: t + "._domainkey." + d.Domain, Content: t + ".dkim.amazonses.com"})
-	}
-	for _, r := range want {
+	for _, rec := range Records(d.Domain, p.Region, d.DKIMTokens) {
+		r := rec.cloudflare()
 		have, err := p.DNS.Find(ctx, zoneID, r.Type, r.Name)
 		if err != nil {
 			return "", err
@@ -229,7 +293,7 @@ func (p *Provisioner) ensureDNS(ctx context.Context, zoneID, zone string, d *sto
 		return "", err
 	}
 	if len(dmarc) == 0 {
-		if _, err := p.DNS.Create(ctx, zoneID, cloudflare.Record{Type: "TXT", Name: "_dmarc." + d.Domain, Content: "v=DMARC1; p=none;"}); err != nil {
+		if _, err := p.DNS.Create(ctx, zoneID, DMARCRecord(d.Domain).cloudflare()); err != nil {
 			return "", err
 		}
 		p.Log.InfoContext(ctx, "dns record written", slog.String("event", "dns.record_written"), slog.String("type", "TXT"), slog.String("name", "_dmarc."+d.Domain))

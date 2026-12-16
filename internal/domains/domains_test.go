@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"testing"
@@ -212,22 +213,230 @@ func TestExistingDMARCAndSPFConflict(t *testing.T) {
 	}
 }
 
-func TestExternalAndZoneRules(t *testing.T) {
-	st, p, ses, _ := setup(t)
+func TestZoneRules(t *testing.T) {
+	st, _, _, _ := setup(t)
 	ctx := context.Background()
-	if _, err := st.RegisterSender(ctx, "platform", "a@elsewhere.example"); err != nil {
-		t.Fatal(err)
-	}
-	_ = p.RunDue(ctx)
-	v, _ := st.GetSender(ctx, "platform", "a@elsewhere.example")
-	if v.Status != store.DomainExternal || ses.created != 0 {
-		t.Fatalf("external = %+v, ses created %d", v, ses.created)
-	}
 	if _, err := st.RegisterSender(ctx, "platform", "a@globex.example"); !errors.Is(err, store.ErrZoneNotAllowed) {
 		t.Fatalf("outside sender zones: %v", err)
 	}
 	if _, err := st.RegisterSender(ctx, "platform", "a@sub.acme.example"); err != nil {
 		t.Fatalf("subdomain of an allowed zone: %v", err)
+	}
+}
+
+// fakeResolver is public DNS for manual domains: name → records.
+type fakeResolver struct {
+	mu    sync.Mutex
+	cname map[string]string
+	mx    map[string][]string
+	txt   map[string][]string
+}
+
+func newResolver() *fakeResolver {
+	return &fakeResolver{cname: map[string]string{}, mx: map[string][]string{}, txt: map[string][]string{}}
+}
+
+func nxdomain(name string) error {
+	return &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
+}
+
+func (f *fakeResolver) LookupCNAME(_ context.Context, host string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v, ok := f.cname[host]; ok {
+		return v + ".", nil
+	}
+	return "", nxdomain(host)
+}
+
+func (f *fakeResolver) LookupMX(_ context.Context, name string) ([]*net.MX, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*net.MX
+	for _, h := range f.mx[name] {
+		out = append(out, &net.MX{Host: h + ".", Pref: 10})
+	}
+	if len(out) == 0 {
+		return nil, nxdomain(name)
+	}
+	return out, nil
+}
+
+func (f *fakeResolver) LookupTXT(_ context.Context, name string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v, ok := f.txt[name]; ok {
+		return v, nil
+	}
+	return nil, nxdomain(name)
+}
+
+// publish puts every record the domain needs into the fake public DNS.
+func (f *fakeResolver) publish(recs []domains.Record) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, r := range recs {
+		switch r.Type {
+		case "CNAME":
+			f.cname[r.Name] = r.Value
+		case "MX":
+			f.mx[r.Name] = append(f.mx[r.Name], r.Value)
+		case "TXT":
+			f.txt[r.Name] = append(f.txt[r.Name], r.Value)
+		}
+	}
+}
+
+func TestRecordsBuilder(t *testing.T) {
+	recs := domains.Records("acme.example", "us-east-1", []string{"a", "b", "c"})
+	want := []domains.Record{
+		{Type: "MX", Name: "send.acme.example", Value: "feedback-smtp.us-east-1.amazonses.com", Priority: 10},
+		{Type: "TXT", Name: "send.acme.example", Value: "v=spf1 include:amazonses.com ~all"},
+		{Type: "CNAME", Name: "a._domainkey.acme.example", Value: "a.dkim.amazonses.com"},
+		{Type: "CNAME", Name: "b._domainkey.acme.example", Value: "b.dkim.amazonses.com"},
+		{Type: "CNAME", Name: "c._domainkey.acme.example", Value: "c.dkim.amazonses.com"},
+	}
+	if len(recs) != len(want) {
+		t.Fatalf("records = %+v", recs)
+	}
+	for i := range want {
+		if recs[i] != want[i] {
+			t.Errorf("record %d = %+v, want %+v", i, recs[i], want[i])
+		}
+	}
+	if r := domains.Records("x.example", "", nil); r[0].Value != "feedback-smtp.eu-central-1.amazonses.com" {
+		t.Errorf("default region: %+v", r[0])
+	}
+	// Every record the builder makes is one the Cloudflare client allows writing.
+	for _, r := range append(recs, domains.DMARCRecord("acme.example")) {
+		if !cloudflare.Allowed(r.Type, r.Name) {
+			t.Errorf("not writable on Cloudflare: %+v", r)
+		}
+	}
+}
+
+func TestLookupRecordsStatuses(t *testing.T) {
+	res := newResolver()
+	ctx := context.Background()
+	toks := []string{"t1", "t2", "t3"}
+	res.publish(domains.Records("acme.example", "", toks)[2:3]) // one DKIM CNAME only
+	res.txt["send.acme.example"] = []string{"v=spf1 include:_spf.other.example ~all"}
+	res.mx["send.acme.example"] = []string{"mx.other.example"}
+	recs, err := domains.LookupRecords(ctx, res, "acme.example", "", toks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range recs {
+		got[r.Type+" "+r.Name] = r.Status
+	}
+	want := map[string]string{
+		"MX send.acme.example":             domains.RecordDiffers,
+		"TXT send.acme.example":            domains.RecordDiffers,
+		"CNAME t1._domainkey.acme.example": domains.RecordOK,
+		"CNAME t2._domainkey.acme.example": domains.RecordMissing,
+		"CNAME t3._domainkey.acme.example": domains.RecordMissing,
+		"TXT _dmarc.acme.example":          domains.RecordMissing,
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %q, want %q (all: %v)", k, got[k], v, got)
+		}
+	}
+	// A parent's DMARC policy is inherited: a subdomain is not asked for its own.
+	res.txt["_dmarc.acme.example"] = []string{"v=DMARC1; p=quarantine"}
+	recs, err = domains.LookupRecords(ctx, res, "news.acme.example", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range recs {
+		if strings.HasPrefix(r.Name, "_dmarc.") {
+			t.Fatalf("DMARC asked for under a parent policy: %+v", r)
+		}
+	}
+	// A timeout is an error, not "missing".
+	if _, err := domains.LookupRecords(ctx, timeoutResolver{newResolver()}, "acme.example", "", toks); err == nil {
+		t.Fatal("a DNS timeout read as missing records")
+	}
+}
+
+type timeoutResolver struct{ *fakeResolver }
+
+func (timeoutResolver) LookupMX(context.Context, string) ([]*net.MX, error) {
+	return nil, &net.DNSError{Err: "i/o timeout", IsTimeout: true}
+}
+
+func TestModeSelection(t *testing.T) {
+	st, p, _, _ := setup(t)
+	ctx := context.Background()
+	p.Resolver = newResolver()
+	for _, a := range []string{"a@acme.example", "a@elsewhere.example"} {
+		if _, err := st.RegisterSender(ctx, "platform", a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for domain, mode := range map[string]string{"acme.example": store.DNSAuto, "elsewhere.example": store.DNSManual} {
+		d, err := st.DomainByName(ctx, domain)
+		if err != nil || d.DNSMode != mode {
+			t.Errorf("%s: mode %q, want %q (%v)", domain, d.DNSMode, mode, err)
+		}
+	}
+	// Without a Cloudflare token every new domain is manual.
+	p.DNS = nil
+	if err := st.AllowZone(ctx, "platform", "third.example"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RegisterSender(ctx, "platform", "a@third.example"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.CheckNow(ctx, "third.example"); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := st.DomainByName(ctx, "third.example"); d.DNSMode != store.DNSManual {
+		t.Fatalf("no token: mode %q", d.DNSMode)
+	}
+}
+
+func TestManualDomainBecomesReady(t *testing.T) {
+	st, p, ses, dns := setup(t)
+	ctx := context.Background()
+	res := newResolver()
+	p.Resolver = res
+	if _, err := st.RegisterSender(ctx, "platform", "a@elsewhere.example"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	d, _ := st.DomainByName(ctx, "elsewhere.example")
+	// The SES identity is created with its MAIL FROM; nothing is written on Cloudflare; the operator has records to add.
+	if ses.created != 1 || ses.mailFrom != "send.elsewhere.example" || len(dns.records) != 0 {
+		t.Fatalf("ses created %d mail from %q, cloudflare records %+v", ses.created, ses.mailFrom, dns.records)
+	}
+	if d.DNSMode != store.DNSManual || d.Status != store.DomainPending || !strings.HasPrefix(d.Detail, "dns_missing:") {
+		t.Fatalf("after first check = %+v", d)
+	}
+	// SES verifies but the SPF record is still missing: still pending.
+	ses.verified = true
+	recs := domains.Records(d.Domain, "", d.DKIMTokens)
+	res.publish(recs[:1])
+	res.publish(recs[2:])
+	if d, err := p.CheckNow(ctx, d.Domain); err != nil || d.Status != store.DomainPending || d.Detail != "dns_missing:send.elsewhere.example" {
+		t.Fatalf("SPF missing = %+v, %v", d, err)
+	}
+	// The operator publishes the rest; the next scheduled check flips it to ready.
+	res.publish(recs[1:2])
+	if _, err := st.Pool().Exec(ctx, `UPDATE domains SET next_check_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.RunDue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ = st.DomainByName(ctx, d.Domain); d.Status != store.DomainReady || d.ReadySince == nil {
+		t.Fatalf("after records = %+v", d)
 	}
 }
 

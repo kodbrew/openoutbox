@@ -20,12 +20,14 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"slices"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"filippo.io/age"
@@ -89,7 +91,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | admin <noop|app-create|rule-add|reserve|domain-set|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | admin <noop|app-create|rule-add|reserve|domain-set|domain-dns|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
 }
 
 // devMode: OPENOUTBOX_ENV=development (KB_ENV=development is accepted for compatibility).
@@ -307,11 +309,17 @@ func serve(ctx context.Context) error {
 		log.Info("smtp submission listening", slog.String("listen", smtpAddr), slog.String("domain", domain),
 			slog.String("alt_names", strings.Join(altNames, ",")), slog.Bool("acme", acmeMgr != nil), slog.String("event", "smtp.start"))
 	}
-	// Sender domains: with SES and a Cloudflare token, the leader sets up registered domains and checks them again.
-	if cfToken, _ := env.String("CLOUDFLARE_TOKEN", ""); cfToken != "" && sesDomains != nil {
+	// Sender domains: with SES, the leader sets up registered domains and checks them again. With a Cloudflare token it
+	// writes the records of domains in the token's account (auto); every other domain is manual (the operator publishes
+	// the records, the leader looks them up). Without a token the checks run only with OPENOUTBOX_DOMAIN_CHECKS=1, so a
+	// deployment that manages its domains by hand (admin domain-set) is not touched.
+	var prov *domains.Provisioner
+	if cfToken, _ := env.String("CLOUDFLARE_TOKEN", ""); sesDomains != nil && (cfToken != "" || env.Get("DOMAIN_CHECKS") == "1") {
 		region, _ := env.String("SES_REGION", "eu-central-1")
-		prov := &domains.Provisioner{SES: sesDomains, Store: st, Log: log, Region: region,
-			DNS: &cloudflare.Client{Token: cfToken, Log: log, HTTP: &http.Client{Transport: obs.Transport(http.DefaultTransport), Timeout: 30 * time.Second}}}
+		prov = &domains.Provisioner{SES: sesDomains, Store: st, Log: log, Region: region}
+		if cfToken != "" {
+			prov.DNS = &cloudflare.Client{Token: cfToken, Log: log, HTTP: &http.Client{Transport: obs.Transport(http.DefaultTransport), Timeout: 30 * time.Second}}
+		}
 		obs.Go(ctx, "domains", func(ctx context.Context) {
 			t := time.NewTicker(30 * time.Second)
 			defer t.Stop()
@@ -328,7 +336,7 @@ func serve(ctx context.Context) error {
 				}
 			}
 		})
-		log.Info("sender domain automation started", slog.String("event", "domain.start"))
+		log.Info("sender domain automation started", slog.String("event", "domain.start"), slog.Bool("cloudflare", cfToken != ""))
 	}
 	// SES delivery events: the leader long-polls the SQS queue and keeps the application reputations.
 	if queueURL, _ := env.String("SQS_QUEUE_URL", ""); queueURL != "" && feedbackSQS != nil {
@@ -491,6 +499,43 @@ func admin(ctx context.Context, args []string, out io.Writer) error {
 			return err
 		}
 		return st.SetDomainStatus(ctx, *domain, *status, "set by admin")
+	case "domain-dns":
+		// The records a sender domain needs, with what public DNS has for each (the manual DNS mode's to-do list).
+		domain := fs.String("domain", "", "domain")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		dom, err := st.DomainByName(ctx, *domain)
+		if err != nil {
+			return fmt.Errorf("domain %q: %w", *domain, err)
+		}
+		region, _ := env.String("SES_REGION", "eu-central-1")
+		recs, err := domains.LookupRecords(ctx, net.DefaultResolver, dom.Domain, region, dom.DKIMTokens)
+		if err != nil {
+			return err
+		}
+		mode := dom.DNSMode
+		if mode == "" {
+			mode = "undecided"
+		}
+		fmt.Fprintf(out, "%s: status %s %s, dns mode %s\n", dom.Domain, dom.Status, dom.Detail, mode)
+		if len(dom.DKIMTokens) == 0 {
+			fmt.Fprintln(out, "the SES identity is not created yet: the DKIM records appear after the domain's first check")
+		}
+		tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tw, "TYPE\tNAME\tVALUE\tSTATUS")
+		for _, r := range recs {
+			val := r.Value
+			if r.Priority > 0 {
+				val = fmt.Sprintf("%d %s", r.Priority, r.Value)
+			}
+			status := r.Status
+			if !r.Required {
+				status += " (recommended)"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Type, r.Name, val, status)
+		}
+		return tw.Flush()
 	case "token-create":
 		mode := fs.String("mode", "test", "live or test")
 		scopes := fs.String("scopes", "send,read", "comma-separated scopes")

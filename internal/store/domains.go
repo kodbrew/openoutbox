@@ -20,6 +20,12 @@ const (
 	DomainExternal  = "external"
 )
 
+// DNS modes (domains.dns_mode): who publishes the domain's records. "" = not decided yet.
+const (
+	DNSAuto   = "auto"   // the leader writes them on Cloudflare
+	DNSManual = "manual" // the operator publishes them; the leader checks them
+)
+
 var (
 	ErrZoneNotAllowed = errors.New("store: domain outside the application's sender zones")
 )
@@ -31,6 +37,7 @@ type Domain struct {
 	DKIMTokens []string
 	CheckedAt  *time.Time
 	ReadySince *time.Time
+	DNSMode    string // DNSAuto, DNSManual or "" (decided at the next check)
 }
 
 type SenderView struct {
@@ -107,8 +114,38 @@ func (s *Store) RegisterSender(ctx context.Context, appSlug, address string) (Se
 	return s.GetSender(ctx, appSlug, a)
 }
 
+const domainCols = `d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since, coalesce(d.dns_mode, '')`
+
 func scanDomain(row pgx.Row, d *Domain) error {
-	return row.Scan(&d.Domain, &d.Status, &d.Detail, &d.DKIMTokens, &d.CheckedAt, &d.ReadySince)
+	return row.Scan(&d.Domain, &d.Status, &d.Detail, &d.DKIMTokens, &d.CheckedAt, &d.ReadySince, &d.DNSMode)
+}
+
+// DomainByName returns one domain.
+func (s *Store) DomainByName(ctx context.Context, domain string) (Domain, error) {
+	var d Domain
+	err := scanDomain(s.db.QueryRow(ctx, `SELECT `+domainCols+` FROM domains d WHERE d.domain = $1`, strings.ToLower(domain)), &d)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return d, ErrNotFound
+	}
+	return d, err
+}
+
+// ListDomains returns every domain, by name.
+func (s *Store) ListDomains(ctx context.Context) ([]Domain, error) {
+	rows, err := s.db.Query(ctx, `SELECT `+domainCols+` FROM domains d ORDER BY d.domain`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Domain{}
+	for rows.Next() {
+		var d Domain
+		if err := scanDomain(rows, &d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // GetSender returns one of the application's registered senders with its domain state.
@@ -118,7 +155,7 @@ func (s *Store) GetSender(ctx context.Context, appSlug, address string) (SenderV
 		return SenderView{}, err
 	}
 	v := SenderView{Address: a}
-	err = scanDomain(s.db.QueryRow(ctx, `SELECT d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since
+	err = scanDomain(s.db.QueryRow(ctx, `SELECT `+domainCols+`
 		FROM sender_rules r JOIN apps a ON a.id = r.app_id JOIN domains d ON d.domain = split_part(r.rule, '@', 2)
 		WHERE a.slug = $1 AND r.rule = $2`, appSlug, a), &v.Domain)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -129,7 +166,7 @@ func (s *Store) GetSender(ctx context.Context, appSlug, address string) (SenderV
 
 // ListSenders returns the application's exact-address senders.
 func (s *Store) ListSenders(ctx context.Context, appSlug string) ([]SenderView, error) {
-	rows, err := s.db.Query(ctx, `SELECT r.rule, d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since
+	rows, err := s.db.Query(ctx, `SELECT r.rule, `+domainCols+`
 		FROM sender_rules r JOIN apps a ON a.id = r.app_id JOIN domains d ON d.domain = split_part(r.rule, '@', 2)
 		WHERE a.slug = $1 AND r.rule NOT LIKE '*@%' ORDER BY r.rule`, appSlug)
 	if err != nil {
@@ -139,7 +176,7 @@ func (s *Store) ListSenders(ctx context.Context, appSlug string) ([]SenderView, 
 	var out []SenderView
 	for rows.Next() {
 		var v SenderView
-		if err := rows.Scan(&v.Address, &v.Domain.Domain, &v.Status, &v.Detail, &v.DKIMTokens, &v.CheckedAt, &v.ReadySince); err != nil {
+		if err := rows.Scan(&v.Address, &v.Domain.Domain, &v.Status, &v.Detail, &v.DKIMTokens, &v.CheckedAt, &v.ReadySince, &v.DNSMode); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -149,8 +186,8 @@ func (s *Store) ListSenders(ctx context.Context, appSlug string) ([]SenderView, 
 
 // DueDomains returns the domains whose next check is due.
 func (s *Store) DueDomains(ctx context.Context, limit int) ([]Domain, error) {
-	rows, err := s.db.Query(ctx, `SELECT domain, status, detail, dkim_tokens, checked_at, ready_since FROM domains
-		WHERE next_check_at <= now() ORDER BY next_check_at LIMIT $1`, limit)
+	rows, err := s.db.Query(ctx, `SELECT `+domainCols+` FROM domains d
+		WHERE d.next_check_at <= now() ORDER BY d.next_check_at LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -166,10 +203,11 @@ func (s *Store) DueDomains(ctx context.Context, limit int) ([]Domain, error) {
 	return out, rows.Err()
 }
 
-// SaveDomainCheck records a check's result and when to look again.
+// SaveDomainCheck records a check's result (status, detail, DKIM tokens, DNS mode) and when to look again.
 func (s *Store) SaveDomainCheck(ctx context.Context, d Domain, next time.Duration) error {
 	_, err := s.db.Exec(ctx, `UPDATE domains SET status = $2, detail = $3, dkim_tokens = $4, checked_at = now(),
 		ready_since = CASE WHEN $2 = 'ready' THEN coalesce(ready_since, now()) ELSE NULL END,
-		next_check_at = now() + $5::interval WHERE domain = $1`, d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String())
+		next_check_at = now() + $5::interval, dns_mode = coalesce(NULLIF($6, ''), dns_mode) WHERE domain = $1`,
+		d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String(), d.DNSMode)
 	return err
 }
