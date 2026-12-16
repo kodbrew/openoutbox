@@ -15,7 +15,34 @@ var (
 	ErrSenderReserved    = errors.New("policy: sender reserved for another application")
 	ErrDomainNotReady    = errors.New("policy: sender domain not ready")
 	ErrReplyToNotAllowed = errors.New("policy: reply-to not allowed")
+	// ErrPriorityNotAllowed: the sender rule that decides for the From address does not allow the message's priority.
+	ErrPriorityNotAllowed = errors.New("policy: priority not allowed for this sender")
 )
+
+// Priorities: 1 critical, 2 transactional, 3 bulk.
+var Priorities = []int{1, 2, 3}
+
+// NormalizePriorities returns the priorities sorted and without duplicates, or ErrInvalidPriorities when the list is
+// empty or holds a value that is not a priority.
+func NormalizePriorities(in []int) ([]int, error) {
+	out := []int{}
+	for _, p := range in {
+		if !slices.Contains(Priorities, p) {
+			return nil, ErrInvalidPriorities
+		}
+		if !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrInvalidPriorities
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// ErrInvalidPriorities: a rule's priorities are one to three of 1, 2 and 3.
+var ErrInvalidPriorities = errors.New("policy: a rule allows one or more of the priorities 1, 2 and 3")
 
 // Reply-To modes: which Reply-To addresses an application may set.
 const (
@@ -49,10 +76,26 @@ func NormalizeDomains(in []string) ([]string, error) {
 
 // Rule allows one exact address (Address), every address of one domain (Domain; not its subdomains), or the addresses
 // of one domain whose local part starts with Prefix (Domain and Prefix). Address is set alone, or Domain is.
+// Priorities are the priorities mail from those addresses may use; empty allows every priority.
 type Rule struct {
-	Address string
-	Domain  string
-	Prefix  string
+	Address    string
+	Domain     string
+	Prefix     string
+	Priorities []int
+}
+
+// AllowsPriority reports whether mail matched by the rule may use priority p.
+func (r Rule) AllowsPriority(p int) bool {
+	return len(r.Priorities) == 0 || slices.Contains(r.Priorities, p)
+}
+
+// specificity orders the rules matching one address: an exact address first, then the prefix rule with the longest
+// prefix, the domain rule last (its prefix is empty).
+func (r Rule) specificity() int {
+	if r.Domain == "" {
+		return 1 << 10
+	}
+	return len(r.Prefix)
 }
 
 // String returns the rule in the form ParseRule reads.
@@ -222,6 +265,33 @@ func (p Sender) Allows(addr string) error {
 		}
 	}
 	return ErrSenderNotAllowed
+}
+
+// Deciding returns the rule that decides for addr, a normalized address: of the rules matching it, the most specific
+// one (an exact address, then the longest prefix, then the domain rule). ok is false when no rule matches.
+func (p Sender) Deciding(addr string) (Rule, bool) {
+	var best Rule
+	found := false
+	for _, r := range p.Rules {
+		if r.Matches(addr) && (!found || r.specificity() > best.specificity()) {
+			best, found = r, true
+		}
+	}
+	return best, found
+}
+
+// CheckPriority returns ErrPriorityNotAllowed when the rule deciding for addr (Deciding) does not allow priority prio,
+// nil otherwise. The most specific rule decides alone: "news-*@example.com" limited to bulk holds even next to
+// "*@example.com" with every priority. An address no rule matches is Allows's to refuse.
+func (p Sender) CheckPriority(addr string, prio int) error {
+	a, err := NormalizeAddress(addr)
+	if err != nil {
+		return err
+	}
+	if r, ok := p.Deciding(a); ok && !r.AllowsPriority(prio) {
+		return ErrPriorityNotAllowed
+	}
+	return nil
 }
 
 // Check returns nil when App may send from addr now: Allows, and the address's domain is ready.

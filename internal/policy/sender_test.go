@@ -2,6 +2,7 @@ package policy
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -17,7 +18,7 @@ func TestParseRule(t *testing.T) {
 	}
 	for in, want := range good {
 		got, err := ParseRule(in)
-		if err != nil || got != want {
+		if err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("ParseRule(%q) = %+v, %v; want %+v", in, got, err, want)
 		}
 	}
@@ -229,5 +230,45 @@ func TestNormalizeDomains(t *testing.T) {
 		if _, err := NormalizeDomains([]string{bad}); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
+	}
+}
+
+func TestNormalizePriorities(t *testing.T) {
+	got, err := NormalizePriorities([]int{3, 2, 3})
+	if err != nil || !reflect.DeepEqual(got, []int{2, 3}) {
+		t.Fatalf("NormalizePriorities = %v, %v", got, err)
+	}
+	for _, in := range [][]int{nil, {}, {0}, {4}, {1, 5}} {
+		if _, err := NormalizePriorities(in); !errors.Is(err, ErrInvalidPriorities) {
+			t.Errorf("NormalizePriorities(%v) = %v", in, err)
+		}
+	}
+}
+
+// The most specific matching rule decides the priorities: an exact address, then the longest prefix, then the domain.
+func TestCheckPriority(t *testing.T) {
+	rs := rules(t, "*@acme.example", "news-*@acme.example", "news-alerts-*@acme.example", "ceo@acme.example")
+	rs[1].Priorities = []int{3}    // news-*: bulk only
+	rs[2].Priorities = []int{1, 2} // news-alerts-*: never bulk
+	rs[3].Priorities = []int{1}    // ceo: critical only
+	p := Sender{App: "acme", Rules: rs}
+	for _, c := range []struct {
+		addr string
+		prio int
+		ok   bool
+	}{
+		{"hello@acme.example", 1, true}, {"hello@acme.example", 3, true}, // the domain rule allows every priority
+		{"news-weekly@acme.example", 3, true}, {"news-weekly@acme.example", 2, false}, {"news-weekly@acme.example", 1, false},
+		{"news-alerts-x@acme.example", 2, true}, {"news-alerts-x@acme.example", 3, false},
+		{"ceo@acme.example", 1, true}, {"ceo@acme.example", 2, false},
+		{"other@else.example", 2, true}, // no rule: Allows refuses it, not CheckPriority
+	} {
+		err := p.CheckPriority(c.addr, c.prio)
+		if c.ok != (err == nil) || (err != nil && !errors.Is(err, ErrPriorityNotAllowed)) {
+			t.Errorf("CheckPriority(%s, %d) = %v; want ok=%v", c.addr, c.prio, err, c.ok)
+		}
+	}
+	if r, ok := p.Deciding("news-alerts-x@acme.example"); !ok || r.String() != "news-alerts-*@acme.example" {
+		t.Errorf("Deciding = %v, %v", r, ok)
 	}
 }

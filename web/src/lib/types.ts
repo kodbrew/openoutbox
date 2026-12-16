@@ -59,6 +59,8 @@ export interface App {
   overlaps: Overlap[] | null
   /** Why the sender rules no longer allow the default From ('' when they do): requests relying on it are refused. */
   default_from_issue?: '' | 'sender_not_allowed' | 'sender_reserved'
+  /** The priorities each sender rule allows (1 critical, 2 transactional, 3 bulk). */
+  rule_priorities?: Record<string, number[]> | null
 }
 
 export type DomainStatus = 'pending' | 'verifying' | 'ready' | 'broken' | 'external'

@@ -12,8 +12,8 @@ import (
 	"github.com/kodbrew/openoutbox/internal/testdb"
 )
 
-// The migrations of the MAIL FROM label (00016), the default From (00017) and the Reply-To policy (00018) keep what
-// existing rows did: they are rolled back, rows are written as before, and they run again.
+// The migrations of the MAIL FROM label (00016), the default From (00017), the Reply-To policy (00018) and the rule
+// priorities (00022) keep what existing rows did: they are rolled back, rows are written as before, and they run again.
 func TestMigrationDefaults(t *testing.T) {
 	ctx := context.Background()
 	pool := testdb.New(t)
@@ -29,6 +29,7 @@ func TestMigrationDefaults(t *testing.T) {
 	}
 	for _, q := range []string{
 		`INSERT INTO apps (slug, name) VALUES ('old', 'Old')`,
+		`INSERT INTO sender_rules (app_id, rule) SELECT id, '*@old.example' FROM apps WHERE slug = 'old'`,
 		// auto, set up by OpenOutbox: keeps send.
 		`INSERT INTO domains (domain, dns_mode, identity_origin, mail_from) VALUES ('auto.example', 'auto', 'created', 'send.auto.example')`,
 		// manual, existing identity with another single label: the setting says what SES has.
@@ -88,5 +89,16 @@ func TestMigrationDefaults(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `UPDATE domains SET mail_from_status = 'broken' WHERE domain = 'new.example'`); err == nil {
 		t.Error("an unknown MAIL FROM state was stored")
+	}
+	// 00022: an existing sender rule allows every priority; a rule allows at least one, and only 1 to 3.
+	var prios []int
+	if err := pool.QueryRow(ctx, `SELECT priorities FROM sender_rules WHERE rule = '*@old.example'`).Scan(&prios); err != nil ||
+		len(prios) != 3 || prios[0] != 1 || prios[2] != 3 {
+		t.Fatalf("existing rule priorities %v, %v", prios, err)
+	}
+	for _, bad := range []string{`'{}'`, `'{4}'`, `'{0,1}'`} {
+		if _, err := pool.Exec(ctx, `UPDATE sender_rules SET priorities = `+bad+` WHERE rule = '*@old.example'`); err == nil {
+			t.Errorf("rule priorities %s were stored", bad)
+		}
 	}
 }

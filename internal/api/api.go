@@ -302,6 +302,11 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 		tags[ses.TagPriorityLowered] = strconv.Itoa(prio)
 		prio = p.MaxPriority
 	}
+	// The sender rule deciding for the From address may limit the priorities (the one the message gets, after the
+	// ceiling above).
+	if err := pol.CheckPriority(from, prio); err != nil {
+		return nil, reason(connect.CodePermissionDenied, "priority_not_allowed_for_sender")
+	}
 
 	headers, err := extraHeaders(m.GetHeaders())
 	if err != nil {

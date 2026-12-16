@@ -45,6 +45,8 @@ type appView struct {
 	// DefaultFromIssue: the sender rules no longer allow the default From ("sender_not_allowed", "sender_reserved");
 	// requests relying on it are refused with default_from_not_allowed. "" when they do.
 	DefaultFromIssue string `json:"default_from_issue"`
+	// RulePriorities: the priorities each sender rule allows (1 critical, 2 transactional, 3 bulk).
+	RulePriorities map[string][]int `json:"rule_priorities"`
 }
 
 func viewApp(a store.AppInfo) appView {
@@ -52,11 +54,16 @@ func viewApp(a store.AppInfo) appView {
 	if ov == nil {
 		ov = []policy.Overlap{}
 	}
+	rp := a.RulePriorities
+	if rp == nil {
+		rp = map[string][]int{}
+	}
 	return appView{Slug: a.Slug, Name: a.Name, MaxPriority: a.MaxPriority, DefaultPriority: a.DefaultPriority, Weight: a.Weight,
 		HourlyLimit: a.HourlyLimit, DailyLimit: a.DailyLimit, ActsFor: a.ActsFor, DefaultFrom: a.DefaultFrom,
 		DefaultFromName: a.DefaultFromName, ReplyToMode: a.ReplyToMode, ReplyToDomains: a.ReplyToDomains, SenderZones: a.SenderZones,
 		SenderRules: a.Rules, Reserved: a.Reserved, ReputationPaused: a.ReputationPaused, ReputationReason: a.ReputationReason,
-		ReputationPausedAt: a.ReputationPausedAt, CreatedAt: a.CreatedAt, Overlaps: ov, DefaultFromIssue: a.DefaultFromIssue}
+		ReputationPausedAt: a.ReputationPausedAt, CreatedAt: a.CreatedAt, Overlaps: ov, DefaultFromIssue: a.DefaultFromIssue,
+		RulePriorities: rp}
 }
 
 func (s *Server) listApps(w http.ResponseWriter, r *http.Request) error {
@@ -319,6 +326,45 @@ func (s *Server) addRule(w http.ResponseWriter, r *http.Request) error {
 		}
 		return tx.AddSenderRule(r.Context(), a.ID, rule.String())
 	})
+}
+
+// setRulePriorities limits the priorities a sender rule allows: {"priorities": [2, 3]}. A message whose From address
+// the rule decides for (the most specific matching rule) must use one of them (priority_not_allowed_for_sender).
+func (s *Server) setRulePriorities(w http.ResponseWriter, r *http.Request) error {
+	var b struct {
+		Priorities []int `json:"priorities"`
+	}
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	ps, err := policy.NormalizePriorities(b.Priorities)
+	if err != nil {
+		return newErr(http.StatusBadRequest, "invalid_priorities",
+			"allow at least one priority: 1 (critical), 2 (transactional) or 3 (bulk)")
+	}
+	rule := strings.ToLower(strings.TrimSpace(r.PathValue("rule")))
+	var out store.AppInfo
+	err = s.change(r, func(tx *store.Store) (audit, error) {
+		before, err := tx.AppInfoBySlug(r.Context(), r.PathValue("slug"))
+		if err != nil {
+			return audit{}, err
+		}
+		prev, found := before.RulePriorities[rule]
+		if !found {
+			return audit{}, errNotFound("sender rule")
+		}
+		if err := tx.SetRulePriorities(r.Context(), before.ID, rule, ps); err != nil {
+			return audit{}, err
+		}
+		out, err = tx.AppInfoBySlug(r.Context(), before.Slug)
+		return audit{action: "app.rule_priorities", target: before.Slug,
+			before: map[string]any{"rule": rule, "priorities": prev},
+			after:  map[string]any{"rule": rule, "priorities": ps}}, err
+	})
+	if err != nil {
+		return err
+	}
+	return ok(w, map[string]any{"app": viewApp(out)})
 }
 
 func (s *Server) removeRule(w http.ResponseWriter, r *http.Request) error {

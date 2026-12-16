@@ -408,6 +408,7 @@ func TestEveryMutationIsAudited(t *testing.T) {
 		{"POST", "/admin/api/apps", map[string]any{"slug": "beta", "name": "Beta", "hourly_limit": 50}, "app.create", 1},
 		{"PATCH", "/admin/api/apps/beta", map[string]any{"weight": 3, "acts_for": []string{"acme"}}, "app.update", 1},
 		{"POST", "/admin/api/apps/beta/rules", map[string]any{"rule": "*@beta.example"}, "app.rule_add", 1},
+		{"PATCH", "/admin/api/apps/beta/rules/*@beta.example", map[string]any{"priorities": []int{3}}, "app.rule_priorities", 1},
 		{"DELETE", "/admin/api/apps/beta/rules/*@beta.example", nil, "app.rule_remove", 1},
 		{"POST", "/admin/api/apps/beta/reserved", map[string]any{"address": "noreply@beta.example"}, "app.reserve", 1},
 		{"DELETE", "/admin/api/apps/beta/reserved/noreply@beta.example", nil, "app.unreserve", 1},
@@ -474,7 +475,7 @@ func TestEveryMutationIsAudited(t *testing.T) {
 		Entries []store.AuditEntry `json:"entries"`
 	}
 	decodeBody(t, e.do(s, "GET", "/admin/api/audit?action=app.", nil), &al)
-	if len(al.Entries) != 7 {
+	if len(al.Entries) != 8 {
 		t.Fatalf("app.* audit entries = %d", len(al.Entries))
 	}
 }
@@ -1501,5 +1502,52 @@ func TestReplyToSetting(t *testing.T) {
 	decodeBody(t, patch(map[string]any{"reply_to_mode": "any"}), &res)
 	if res.App.ReplyToMode != "any" || len(res.App.ReplyToDomains) != 0 {
 		t.Fatalf("any = %+v", res.App)
+	}
+}
+
+// An admin limits the priorities of a sender rule: the application view lists them per rule, a change is audited
+// with the rule's priorities before and after, and an empty or unknown priority is refused.
+func TestRulePrioritiesSetting(t *testing.T) {
+	e := newEnv(t)
+	s := e.login("root@example.org")
+	var got struct {
+		App struct {
+			RulePriorities map[string][]int `json:"rule_priorities"`
+		} `json:"app"`
+	}
+	decodeBody(t, e.do(s, "GET", "/admin/api/apps/acme", nil), &got)
+	if p := got.App.RulePriorities["*@acme.example"]; fmt.Sprint(p) != "[1 2 3]" {
+		t.Fatalf("a new rule allows %v, want every priority", p)
+	}
+	w := e.do(s, "PATCH", "/admin/api/apps/acme/rules/*@acme.example", map[string]any{"priorities": []int{3, 2, 3}})
+	if w.Code != 200 {
+		t.Fatalf("set: %d %s", w.Code, w.Body)
+	}
+	decodeBody(t, w, &got)
+	if p := got.App.RulePriorities["*@acme.example"]; fmt.Sprint(p) != "[2 3]" {
+		t.Fatalf("priorities = %v, want [2 3]", p)
+	}
+	var before, after string
+	if err := e.st.Pool().QueryRow(context.Background(), `SELECT before::text, after::text FROM audit_log
+		WHERE action = 'app.rule_priorities' AND target = 'acme'`).Scan(&before, &after); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(before, "[1, 2, 3]") || !strings.Contains(after, "[2, 3]") || !strings.Contains(after, "*@acme.example") {
+		t.Fatalf("audit before %s after %s", before, after)
+	}
+	for _, body := range []any{map[string]any{"priorities": []int{}}, map[string]any{"priorities": []int{4}}, map[string]any{}} {
+		if w := e.do(s, "PATCH", "/admin/api/apps/acme/rules/*@acme.example", body); w.Code != 400 || errCode(t, w) != "invalid_priorities" {
+			t.Errorf("%v: %d %s", body, w.Code, w.Body)
+		}
+	}
+	if w := e.do(s, "PATCH", "/admin/api/apps/acme/rules/*@else.example", map[string]any{"priorities": []int{1}}); w.Code != 404 {
+		t.Errorf("unknown rule: %d %s", w.Code, w.Body)
+	}
+	pol, err := e.st.SenderPolicy(context.Background(), "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pol.CheckPriority("x@acme.example", 1); err == nil {
+		t.Fatal("the store's sender policy does not carry the rule's priorities")
 	}
 }

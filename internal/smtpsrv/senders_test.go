@@ -202,3 +202,47 @@ func TestReplyFieldsFollowTheReplyToPolicy(t *testing.T) {
 		}
 	}
 }
+
+// A sender rule's priority limit over SMTP: the client cannot choose a priority, so the application's own one (its
+// default for submission, the relay priority for the relay) must be allowed, or the message is refused with 550 5.7.1.
+func TestSMTPRulePriorities(t *testing.T) {
+	e := newEnv(t) // sso: critical; rule noreply@example.org
+	ctx := context.Background()
+	if err := e.st.SetRulePriorities(ctx, e.auth.ID, "noreply@example.org", []int{2, 3}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := e.dial(t, e.id, e.secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = deliver(c, "noreply@example.org", "kisi@example.com", plainMsg("noreply@example.org", "", "pr1"))
+	c.Close()
+	if code(err) != "550" || !strings.Contains(err.Error(), "5.7.1") || !strings.Contains(err.Error(), "priority") {
+		t.Fatalf("submission with a priority the rule does not allow: %v", err)
+	}
+	if !strings.Contains(e.logs.String(), `"reason":"priority_not_allowed_for_sender"`) {
+		t.Error("no smtp.refused line with priority_not_allowed_for_sender")
+	}
+	if err := e.st.SetRulePriorities(ctx, e.auth.ID, "noreply@example.org", []int{1}); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.submit(t, "noreply@example.org", plainMsg("noreply@example.org", "", "pr2")); got != "ok" {
+		t.Fatalf("submission with an allowed priority: %s", got)
+	}
+
+	id, secret := relayToken(t, e) // mailhost: critical, rule *@example.org
+	host, err := e.st.AppBySlug(ctx, "mailhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetRulePriorities(ctx, host.ID, "*@example.org", []int{3}); err != nil {
+		t.Fatal(err)
+	}
+	err = relayDeliver(t, e, id, secret, "ada@example.org", []string{"ali@example.com"}, humanMsg("ada@example.org", "pr3@r"))
+	if code(err) != "550" || !strings.Contains(err.Error(), "priority") {
+		t.Fatalf("relay with a priority the rule does not allow: %v", err)
+	}
+	if n := len(e.ses.calls()); n != 0 {
+		t.Fatalf("SES calls = %d, want 0", n)
+	}
+}

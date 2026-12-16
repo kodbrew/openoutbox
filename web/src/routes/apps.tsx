@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { AppWindow, AtSign, Globe, KeyRound, Lock, Pencil, Plus, RotateCcw, ShieldAlert, Trash2 } from 'lucide-react'
+import { AppWindow, AtSign, Gauge, Globe, KeyRound, Lock, Pencil, Plus, RotateCcw, ShieldAlert, Trash2 } from 'lucide-react'
 import { ApiError, errorMessage, patch, post, del, put, seg } from '@/lib/api'
 import { AdminOnly, useIsAdmin } from '@/lib/session'
 import { domainOf, useApp, useApps, useDomains, useReputation, useTokens } from '@/lib/queries'
@@ -16,6 +16,7 @@ import { RateMeter } from '@/components/meter'
 import { resumeRule, stopReason } from '@/lib/reputation'
 import { defaultFromWarning, describeRule, reservedOverlaps, ruleError, shadowedRules } from '@/lib/senders'
 import { OverlapNote } from '@/components/sender-overlaps'
+import { RulePrioritiesDialog, RulePriorityBadge } from '@/components/rule-priorities'
 import { ReplyToDialog, ReplyToView, SendingDefaultsView, SendingDialog } from '@/components/app-sending'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -335,6 +336,7 @@ function ValueList({
   removeLabel,
   icon,
   describe,
+  aside,
 }: {
   values: string[]
   empty: string
@@ -342,6 +344,8 @@ function ValueList({
   removeLabel: string
   icon: React.ReactNode
   describe?: (v: string) => string
+  /** Shown between the value and its remove button. */
+  aside?: (v: string) => React.ReactNode
 }) {
   if (values.length === 0) return <p className="px-4 py-3 text-[13px] text-muted">{empty}</p>
   return (
@@ -353,6 +357,7 @@ function ValueList({
             <Mono className="break-all text-ink">{v}</Mono>
             {describe && <span className="block text-[12px] text-muted">{describe(v)}</span>}
           </span>
+          {aside?.(v)}
           {onRemove && (
             <Button size="icon" variant="ghost" aria-label={`${removeLabel} ${v}`} onClick={() => onRemove(v)}>
               <Trash2 />
@@ -388,6 +393,7 @@ export function AppPage() {
   const [replyToOpen, setReplyToOpen] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [removing, setRemoving] = useState<{ kind: 'rule' | 'reserved'; value: string } | null>(null)
+  const [prioRule, setPrioRule] = useState<string | null>(null)
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['apps'] })
 
@@ -530,6 +536,18 @@ export function AppPage() {
             icon={<AtSign />}
             removeLabel="Remove rule"
             describe={describeRule}
+            aside={(v) =>
+              a && (
+                <span className="flex items-center gap-1">
+                  <RulePriorityBadge app={a} rule={v} />
+                  <AdminOnly>
+                    <Button size="icon" variant="ghost" aria-label={`Priorities of ${v}`} title="Priorities" onClick={() => setPrioRule(v)}>
+                      <Gauge />
+                    </Button>
+                  </AdminOnly>
+                </span>
+              )
+            }
             onRemove={isAdmin ? (v) => setRemoving({ kind: 'rule', value: v }) : undefined}
           />
           {a && <OverlapNote overlaps={shadowedRules(a.slug, a.overlaps)} side="rules" />}
@@ -691,6 +709,9 @@ export function AppPage() {
       {a && <AppDialog open={editing} onOpenChange={setEditing} app={a} apps={all.data ?? []} />}
       {a && <SendingDialog open={sendingOpen} onOpenChange={setSendingOpen} app={a} />}
       {a && <ReplyToDialog open={replyToOpen} onOpenChange={setReplyToOpen} app={a} />}
+      {a && prioRule && (
+        <RulePrioritiesDialog app={a} rule={prioRule} open={!!prioRule} onOpenChange={(o) => !o && setPrioRule(null)} />
+      )}
       <Confirm
         open={resetting}
         onOpenChange={setResetting}

@@ -160,6 +160,20 @@ func (s *Store) AddSenderRule(ctx context.Context, appID uuid.UUID, rule string)
 	return err
 }
 
+// SetRulePriorities sets the priorities one of the application's sender rules allows (policy.NormalizePriorities).
+func (s *Store) SetRulePriorities(ctx context.Context, appID uuid.UUID, rule string, priorities []int) error {
+	ps, err := policy.NormalizePriorities(priorities)
+	if err != nil {
+		return err
+	}
+	tag, err := s.db.Exec(ctx, `UPDATE sender_rules SET priorities = $3 WHERE app_id = $1 AND rule = $2`, appID,
+		strings.ToLower(strings.TrimSpace(rule)), ps)
+	if err == nil && tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return err
+}
+
 func (s *Store) ReserveSender(ctx context.Context, appID uuid.UUID, address string) error {
 	a, err := policy.NormalizeAddress(address)
 	if err != nil {
@@ -267,19 +281,21 @@ func (s *Store) SenderPolicy(ctx context.Context, appSlug string) (policy.Sender
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return pol, err
 	}
-	rows, err := s.db.Query(ctx, `SELECT r.rule FROM sender_rules r JOIN apps a ON a.id = r.app_id WHERE a.slug = $1`, appSlug)
+	rows, err := s.db.Query(ctx, `SELECT r.rule, r.priorities FROM sender_rules r JOIN apps a ON a.id = r.app_id WHERE a.slug = $1`, appSlug)
 	if err != nil {
 		return pol, err
 	}
 	for rows.Next() {
 		var raw string
-		if err := rows.Scan(&raw); err != nil {
+		var prios []int
+		if err := rows.Scan(&raw, &prios); err != nil {
 			return pol, err
 		}
 		r, err := policy.ParseRule(raw)
 		if err != nil {
 			return pol, fmt.Errorf("store: bad stored rule %q: %w", raw, err)
 		}
+		r.Priorities = prios
 		pol.Rules = append(pol.Rules, r)
 	}
 	if err := rows.Err(); err != nil {

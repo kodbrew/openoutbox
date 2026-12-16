@@ -214,3 +214,46 @@ func TestReplyToPolicy(t *testing.T) {
 		t.Fatalf("invalid reply-to: %v %s", code, r)
 	}
 }
+
+func (e *env) rulePriorities(t *testing.T, app, rule string, prios ...int) {
+	t.Helper()
+	a, err := e.st.AppBySlug(context.Background(), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetRulePriorities(context.Background(), a.ID, rule, prios); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A sender rule may limit the priorities: the most specific rule matching the From address decides, against the
+// priority the message gets (after the application's ceiling lowered it).
+func TestRulePriorities(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.rule(t, "globex", "news-*@globex.example")
+	e.rulePriorities(t, "globex", "news-*@globex.example", 3)
+	e.rulePriorities(t, "globex", "*@globex.example", 2)
+	cases := []struct {
+		from   string
+		prio   mailv1.Priority
+		reason string
+	}{
+		{"news-weekly@globex.example", mailv1.Priority_PRIORITY_UNSPECIFIED, ""}, // the default, bulk
+		{"news-weekly@globex.example", mailv1.Priority_PRIORITY_BULK, ""},
+		{"news-weekly@globex.example", mailv1.Priority_PRIORITY_TRANSACTIONAL, "priority_not_allowed_for_sender"},
+		{"info@globex.example", mailv1.Priority_PRIORITY_TRANSACTIONAL, ""},
+		{"info@globex.example", mailv1.Priority_PRIORITY_CRITICAL, ""}, // lowered to transactional, the ceiling
+		{"info@globex.example", mailv1.Priority_PRIORITY_BULK, "priority_not_allowed_for_sender"},
+		{"info@globex.example", mailv1.Priority_PRIORITY_UNSPECIFIED, "priority_not_allowed_for_sender"}, // the default, bulk
+	}
+	for i, c := range cases {
+		req := send("rp"+string(rune('a'+i)), c.from, "a@example.com")
+		req.Priority = c.prio
+		_, err := e.client("globex").Send(ctx, connect.NewRequest(req))
+		code, r := codeReason(err)
+		if r != c.reason || (r != "" && code != connect.CodePermissionDenied) {
+			t.Errorf("from %s priority %v: %v, want %q", c.from, c.prio, err, c.reason)
+		}
+	}
+}

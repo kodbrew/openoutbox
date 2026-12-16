@@ -216,6 +216,7 @@ func (s *Server) routes() []route {
 		{"GET", a + "/apps/{slug}", viewer, s.getApp},
 		{"PATCH", a + "/apps/{slug}", admin, s.updateApp},
 		{"POST", a + "/apps/{slug}/rules", admin, s.addRule},
+		{"PATCH", a + "/apps/{slug}/rules/{rule}", admin, s.setRulePriorities},
 		{"DELETE", a + "/apps/{slug}/rules/{rule}", admin, s.removeRule},
 		{"POST", a + "/apps/{slug}/reserved", admin, s.reserve},
 		{"DELETE", a + "/apps/{slug}/reserved/{address}", admin, s.unreserve},

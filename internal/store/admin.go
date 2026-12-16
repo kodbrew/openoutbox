@@ -31,19 +31,23 @@ type AppInfo struct {
 	// DefaultFromIssue says why the sender rules no longer allow the default From ("sender_not_allowed" or
 	// "sender_reserved"); "" when they do, or there is none. A request relying on it is refused then.
 	DefaultFromIssue string
+	// RulePriorities are the priorities each sender rule allows (rule → sorted priorities).
+	RulePriorities map[string][]int
 }
 
 const appInfoCols = `a.id, a.slug, a.name, a.max_priority, a.default_priority, a.weight, a.hourly_limit, a.daily_limit,
 	a.acts_for, a.default_from, a.default_from_name, a.reply_to_mode, a.reply_to_domains, a.reputation_paused, a.sender_zones, a.reputation_reason, a.reputation_paused_at,
 	a.reputation_auto_resumed_at, a.created_at,
 	coalesce((SELECT array_agg(r.rule ORDER BY r.rule) FROM sender_rules r WHERE r.app_id = a.id), '{}'),
-	coalesce((SELECT array_agg(v.address ORDER BY v.address) FROM reserved_senders v WHERE v.app_id = a.id), '{}')`
+	coalesce((SELECT array_agg(v.address ORDER BY v.address) FROM reserved_senders v WHERE v.app_id = a.id), '{}'),
+	coalesce((SELECT jsonb_object_agg(r.rule, (SELECT jsonb_agg(p ORDER BY p) FROM unnest(r.priorities) p))
+		FROM sender_rules r WHERE r.app_id = a.id), '{}')`
 
 func scanAppInfo(r pgx.Row) (AppInfo, error) {
 	var a AppInfo
 	err := r.Scan(&a.ID, &a.Slug, &a.Name, &a.MaxPriority, &a.DefaultPriority, &a.Weight, &a.HourlyLimit, &a.DailyLimit,
 		&a.ActsFor, &a.DefaultFrom, &a.DefaultFromName, &a.ReplyToMode, &a.ReplyToDomains, &a.ReputationPaused, &a.SenderZones, &a.ReputationReason, &a.ReputationPausedAt,
-		&a.ReputationAutoResume, &a.CreatedAt, &a.Rules, &a.Reserved)
+		&a.ReputationAutoResume, &a.CreatedAt, &a.Rules, &a.Reserved, &a.RulePriorities)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
 	}
