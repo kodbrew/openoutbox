@@ -26,15 +26,16 @@ Merged branches are deleted automatically.
 
 ## Release tags
 
-A second ruleset (`release tags`) covers `v*`, `sdk/**` and `sdk-*`. Only admins can create these tags, and nobody can move or delete them. A `v*` tag starts the image release; see [Migrations and upgrading](/operations/upgrading/).
+A second ruleset (`release tags`) covers `v*`, `sdk/**` and `sdk-*`. Only admins can create these tags, and nobody can move or delete them. Each tag starts its release workflow: `v*` the image, `sdk/openoutbox/v*` the Go SDK and `sdk-ts-v*` the npm package. See [Releasing](/development/releasing/) and [Migrations and upgrading](/operations/upgrading/).
 
 The publishing jobs run in GitHub environments that accept only their own refs:
 
 | Environment | Accepts | Used by |
 |---|---|---|
 | `ghcr` | tags `v*` | `release-image.yml` (the server image) |
+| `npm` | tags `sdk-ts-v*`, and `master` for a manual rerun of a failed release | `release-npm.yml` (`@openoutbox/node`) |
 
-There is no required reviewer on the environments: the admin-only tags are the gate. The image is pushed with the workflow's own token, so no long-lived registry token is stored.
+There is no required reviewer on the environments: the admin-only tags are the gate. npm publishing uses trusted publishing (OIDC) and the image is pushed with the workflow's own token, so no long-lived registry token is stored. The Go SDK release needs no secret.
 
 ## GitHub Actions
 
@@ -47,9 +48,9 @@ There is no required reviewer on the environments: the admin-only tags are the g
 
 | Check | Workflow | What it does |
 |---|---|---|
-| Go (lint, test) | `ci.yml` | Generated code current, `make lint`, `make test`, `make build` |
+| Go (lint, test) | `ci.yml` | Generated code current for the server and the Go SDK, the SDK's `go.mod` tidy, `make lint`, `make test`, `make build` |
 | Go vulnerabilities and staticcheck | `ci.yml` | `make security`; govulncheck fails only on a vulnerability the code calls |
-| TypeScript SDK | `ci.yml` | Tests and build of `sdk/ts` |
+| TypeScript SDK | `ci.yml` | Tests and build of `sdk/ts` (`@openoutbox/node`) |
 | Secret scan (gitleaks) | `ci.yml` | Scans the commits of a pull request or push, and the full history weekly |
 | CI result | `ci.yml` | The one required check: fails when any job above failed |
 | Workflow audit (zizmor) | `security.yml` | Audits the workflows when they change, and weekly |
