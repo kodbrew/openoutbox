@@ -710,7 +710,7 @@ export function AppPage() {
                       </Td>
                       <Td>{row ? <DomainStatusBadge status={row.status} /> : doms.data ? <Badge>not set up</Badge> : null}</Td>
                       <Td className="text-[13px] text-muted">
-                        {row ? (row.dns_mode === 'auto' ? 'Cloudflare (automatic)' : row.dns_mode === 'manual' ? 'Manual' : 'Decided at first check') : '—'}
+                        {row ? (row.dns_mode === 'auto' ? 'Cloudflare (automatic)' : row.dns_mode === 'manual' ? 'Manual' : 'Not decided') : '—'}
                       </Td>
                       <Td className="text-right">
                         {row ? (

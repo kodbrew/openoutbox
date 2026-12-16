@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { DnsCardView } from '@/components/dns-card'
+import { explainMode } from '@/routes/domains'
 import type { DnsRecord, DomainDns } from '@/lib/types'
 
 const rec = (r: Partial<DnsRecord> & Pick<DnsRecord, 'type' | 'name' | 'value' | 'status'>): DnsRecord => ({
@@ -169,5 +170,15 @@ describe('DNS setup card', () => {
     const ok = [rec({ type: 'CNAME', name: 'a._domainkey.mail.example', value: 'a.dkim.amazonses.com', status: 'ok' })]
     expect(render({ data: dns({ status: 'ready', detail: 'set by admin' }, ok) })).toContain('This domain is ready')
     expect(render({ data: dns({ status: 'ready', detail: '' }, ok) })).not.toContain('data-status-by-admin')
+  })
+})
+
+describe('the DNS mode line of the domain page', () => {
+  it('does not promise a first check on a server that runs none', () => {
+    expect(explainMode('', false)).toContain('Decided at the first check')
+    expect(explainMode('', true)).not.toContain('first check')
+    expect(explainMode('', true)).toContain('runs no domain checks')
+    expect(explainMode('manual', true)).not.toContain('OpenOutbox checks them')
+    expect(explainMode('auto', true)).toContain('writes no records')
   })
 })

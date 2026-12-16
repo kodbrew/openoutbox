@@ -10,7 +10,7 @@ import type { Domain, DomainDns, DomainStatus } from '@/lib/types'
 import { dateTime, relative } from '@/lib/format'
 import { BackLink, PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
-import { DnsCard, dnsKey } from '@/components/dns-card'
+import { DnsCard, dnsKey, useDomainDns } from '@/components/dns-card'
 import { MailFromDialog, MailFromInfo, MailFromRetryDialog } from '@/components/mail-from'
 import { DomainRatesPanel, PurposeAdvice, PurposeDialog } from '@/components/domain-purpose'
 import { purposeLabel } from '@/lib/purpose'
@@ -47,6 +47,19 @@ export function explainDetail(detail: string): string {
     default:
       return detail
   }
+}
+
+/** What the DNS mode means here; checksOff: this server runs no domain checks (no SES sending), whatever the mode. */
+export function explainMode(m: Domain['dns_mode'], checksOff: boolean): string {
+  if (checksOff) {
+    const off = 'This server runs no domain checks (they run with OPENOUTBOX_SENDER=ses)'
+    if (m === 'auto') return `${off}: it writes no records in the Cloudflare zone, and the status stays as an admin sets it.`
+    if (m === 'manual') return `You publish the records. ${off}, so the status stays as an admin sets it.`
+    return `${off}: nothing decides the mode or writes records, and the status stays as an admin sets it.`
+  }
+  if (m === 'auto') return 'OpenOutbox writes the records in the Cloudflare zone.'
+  if (m === 'manual') return 'You publish the records; OpenOutbox checks them.'
+  return 'Decided at the first check: Cloudflare when the zone is in the account, manual otherwise.'
 }
 
 const modeLabel = (m: Domain['dns_mode']) => (m === 'auto' ? 'Cloudflare' : m === 'manual' ? 'Manual' : 'Not decided')
@@ -226,6 +239,8 @@ export function DomainPage() {
   const [retryOpen, setRetryOpen] = useState(false)
   const [purposeOpen, setPurposeOpen] = useState(false)
   const [testing, setTesting] = useState(false)
+  // false: this server runs no domain checks (no SES sending), so nothing decides the DNS mode or creates the identity.
+  const checksOff = useDomainDns(domain).data?.automation === false
   const isAdmin = useIsAdmin()
   const [status, setStatus] = useState<DomainStatus>('pending')
   const d = q.data?.find((x) => x.domain === domain)
@@ -264,7 +279,9 @@ export function DomainPage() {
         <Note icon={<Globe />} className="mb-5" title={`${domain} was added`}>
           {d.dns_mode === 'auto'
             ? 'Its zone is on Cloudflare: OpenOutbox writes the records itself. Watch the status below.'
-            : 'Publish the records below at your DNS provider. The DKIM records appear after the first check, usually within a minute.'}
+            : checksOff
+              ? 'This server runs no domain checks, so it creates no SES identity and no DKIM records for it. Set the domain up from a server that sends through SES, or set its status by hand.'
+              : 'Publish the records below at your DNS provider. The DKIM records appear after the first check, usually within a minute.'}
         </Note>
       )}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
@@ -280,13 +297,9 @@ export function DomainPage() {
               <div>
                 <dt className="text-xs text-muted">DNS mode</dt>
                 <dd>
-                  {modeLabel(d.dns_mode)}
+                  {checksOff && !d.dns_mode ? 'None' : modeLabel(d.dns_mode)}
                   <p className="text-[12.5px] text-muted">
-                    {d.dns_mode === 'auto'
-                      ? 'OpenOutbox writes the records in the Cloudflare zone.'
-                      : d.dns_mode === 'manual'
-                        ? 'You publish the records; OpenOutbox checks them.'
-                        : 'Decided at the first check: Cloudflare when the zone is in the account, manual otherwise.'}
+                    {explainMode(d.dns_mode, checksOff)}
                   </p>
                 </dd>
               </div>

@@ -14,14 +14,9 @@ import { Badge, ErrorNote, Note, Panel, PanelHeader, Skeleton } from './ui/misc'
 
 export const dnsKey = (domain: string) => ['domain-dns', domain] as const
 
-/**
- * The DNS setup card of one domain: every record it needs, with copy buttons and what public DNS has now.
- * The lookup is live DNS on the server, so it runs when the card opens and on "Check now" only (no polling).
- */
-export function DnsCard({ domain, highlight }: { domain: string; highlight?: boolean }) {
-  const isAdmin = useIsAdmin()
-  const qc = useQueryClient()
-  const q = useQuery({
+/** The domain's DNS lookup (records, and whether this server runs the domain checks). Shared by the card and the page. */
+export const useDomainDns = (domain: string) =>
+  useQuery({
     queryKey: dnsKey(domain),
     queryFn: () => get<DomainDns>(`/domains/${seg(domain)}/dns`),
     staleTime: Infinity,
@@ -30,6 +25,15 @@ export function DnsCard({ domain, highlight }: { domain: string; highlight?: boo
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
+
+/**
+ * The DNS setup card of one domain: every record it needs, with copy buttons and what public DNS has now.
+ * The lookup is live DNS on the server, so it runs when the card opens and on "Check now" only (no polling).
+ */
+export function DnsCard({ domain, highlight }: { domain: string; highlight?: boolean }) {
+  const isAdmin = useIsAdmin()
+  const qc = useQueryClient()
+  const q = useDomainDns(domain)
   const [checking, setChecking] = useState(false)
   const [checkError, setCheckError] = useState<unknown>(null)
   const [automationOff, setAutomationOff] = useState(false)
