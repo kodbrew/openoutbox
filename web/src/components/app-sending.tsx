@@ -1,13 +1,16 @@
 import { useState, type FormEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { ShieldAlert } from 'lucide-react'
 import { patch, seg } from '@/lib/api'
 import type { App } from '@/lib/types'
 import { defaultFromWarning } from '@/lib/senders'
+import { describeReplyTo, parseDomains, replyToDomains, replyToModes, type ReplyToMode } from '@/lib/replyto'
 import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
-import { Field, Input } from './ui/field'
-import { ErrorNote, Mono } from './ui/misc'
+import { Field, Input, Textarea } from './ui/field'
+import { Select } from './ui/select'
+import { Badge, ErrorNote, Mono, Note } from './ui/misc'
 
 function Row({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -107,6 +110,134 @@ export function SendingDialog({ app, open, onOpenChange }: { app: App; open: boo
             />
           )}
         </Field>
+      </form>
+    </Dialog>
+  )
+}
+
+/** The Reply-To policy of an application, with a warning while it accepts any address. */
+export function ReplyToView({ app, onChange }: { app: App; onChange?: () => void }) {
+  const mode = replyToModes.find((m) => m.value === app.reply_to_mode)
+  const ds = replyToDomains(app)
+  return (
+    <div className="space-y-3 px-4 py-4">
+      {app.reply_to_mode === 'any' && (
+        <Note
+          tone="amber"
+          icon={<ShieldAlert />}
+          title="Any Reply-To address is accepted"
+          action={
+            onChange && (
+              <Button size="sm" onClick={onChange}>
+                Choose a stricter mode
+              </Button>
+            )
+          }
+        >
+          A leaked API key could send mail whose replies go to anyone. Applications that existed before this setting start
+          here; sender domains suits most of them.
+        </Note>
+      )}
+      <dl className="space-y-3">
+        <div>
+          <dt className="text-xs text-muted">Mode</dt>
+          <dd className="mt-0.5 text-[13.5px]" data-reply-to-mode={app.reply_to_mode}>
+            {mode?.label ?? app.reply_to_mode}
+            <p className="text-[12.5px] text-muted">{describeReplyTo(app)}</p>
+          </dd>
+        </div>
+        {ds && ds.length > 0 && (
+          <div>
+            <dt className="text-xs text-muted">{app.reply_to_mode === 'domains' ? 'Allowed domains' : 'Sender domains'}</dt>
+            <dd className="mt-1 flex flex-wrap gap-1.5">
+              {ds.map((d) => (
+                <Badge key={d}>
+                  <Mono>{d}</Mono>
+                </Badge>
+              ))}
+            </dd>
+          </div>
+        )}
+      </dl>
+      {app.reply_to_mode !== 'any' && (
+        <p className="text-[12.5px] text-muted">
+          A request that breaks it is refused with <Mono>reply_to_not_allowed</Mono> (SMTP: 550).
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** Edits an application's Reply-To policy (admins). */
+export function ReplyToDialog({ app, open, onOpenChange }: { app: App; open: boolean; onOpenChange: (o: boolean) => void }) {
+  const qc = useQueryClient()
+  const init = () => ({ mode: app.reply_to_mode, domains: (app.reply_to_domains ?? []).join('\n') })
+  const [f, setF] = useState(init)
+  const [err, setErr] = useState<unknown>(null)
+  const [busy, setBusy] = useState(false)
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setErr(null)
+    try {
+      await patch(`/apps/${seg(app.slug)}`, {
+        reply_to_mode: f.mode,
+        reply_to_domains: f.mode === 'domains' ? parseDomains(f.domains) : [],
+      })
+      await qc.invalidateQueries({ queryKey: ['apps'] })
+      toast.success('Reply-To policy saved')
+      onOpenChange(false)
+    } catch (e) {
+      setErr(e)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => {
+        if (o) setF(init())
+        onOpenChange(o)
+      }}
+      onClose={() => setErr(null)}
+      title={`Reply-To of ${app.name || app.slug}`}
+      description="Which Reply-To addresses this application may set, over the API and SMTP."
+      footer={
+        <>
+          <Button onClick={() => onOpenChange(false)}>Cancel</Button>
+          <Button variant="primary" type="submit" form="reply-to-form" loading={busy}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form id="reply-to-form" onSubmit={submit} className="space-y-4">
+        <ErrorNote error={err} />
+        <Field label="Mode" hint={replyToModes.find((m) => m.value === f.mode)?.hint}>
+          {(id) => (
+            <Select<ReplyToMode>
+              id={id}
+              value={f.mode}
+              onChange={(mode) => setF((x) => ({ ...x, mode }))}
+              options={replyToModes.map((m) => ({ value: m.value, label: m.label, hint: m.hint }))}
+            />
+          )}
+        </Field>
+        {f.mode === 'domains' && (
+          <Field label="Allowed domains" hint="One per line. Exact domains: a subdomain must be listed on its own.">
+            {(id) => (
+              <Textarea
+                id={id}
+                required
+                value={f.domains}
+                onChange={(e) => setF((x) => ({ ...x, domains: e.target.value }))}
+                placeholder={'support.example.com\nexample.com'}
+                className="font-mono text-[13px]"
+              />
+            )}
+          </Field>
+        )}
       </form>
     </Dialog>
   )

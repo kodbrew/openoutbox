@@ -16,7 +16,7 @@ import { RateMeter } from '@/components/meter'
 import { resumeRule, stopReason } from '@/lib/reputation'
 import { describeRule, reservedOverlaps, ruleError, shadowedRules } from '@/lib/senders'
 import { OverlapNote } from '@/components/sender-overlaps'
-import { SendingDefaultsView, SendingDialog } from '@/components/app-sending'
+import { ReplyToDialog, ReplyToView, SendingDefaultsView, SendingDialog } from '@/components/app-sending'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
@@ -91,8 +91,13 @@ export function AppsPage() {
                       <Link to="/apps/$slug" params={{ slug: a.slug }} className="font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
                         {a.name || a.slug}
                       </Link>
-                      <div>
+                      <div className="flex flex-wrap items-center gap-2">
                         <Mono className="text-[12px] text-muted">{a.slug}</Mono>
+                        {a.reply_to_mode === 'any' && (
+                          <span title="Any Reply-To address is accepted. Open the application to choose a stricter mode.">
+                            <Badge tone="amber">Reply-To: any</Badge>
+                          </span>
+                        )}
                       </div>
                     </Td>
                     <Td className="max-w-72">
@@ -375,6 +380,7 @@ export function AppPage() {
   const navigate = useNavigate()
   const [editing, setEditing] = useState(false)
   const [sendingOpen, setSendingOpen] = useState(false)
+  const [replyToOpen, setReplyToOpen] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [removing, setRemoving] = useState<{ kind: 'rule' | 'reserved'; value: string } | null>(null)
 
@@ -559,7 +565,7 @@ export function AppPage() {
           </AdminOnly>
         </Panel>
 
-        <Panel className="lg:col-span-2">
+        <Panel>
           <PanelHeader
             title="Sending defaults"
             description="What a request leaves out."
@@ -573,6 +579,27 @@ export function AppPage() {
           />
           {a ? (
             <SendingDefaultsView app={a} />
+          ) : (
+            <div className="p-4">
+              <Skeleton className="h-16" />
+            </div>
+          )}
+        </Panel>
+
+        <Panel>
+          <PanelHeader
+            title="Reply-To"
+            description="Which Reply-To addresses requests may set."
+            actions={
+              <AdminOnly>
+                <Button size="sm" variant="ghost" onClick={() => setReplyToOpen(true)} disabled={!a}>
+                  <Pencil /> Edit
+                </Button>
+              </AdminOnly>
+            }
+          />
+          {a ? (
+            <ReplyToView app={a} onChange={isAdmin ? () => setReplyToOpen(true) : undefined} />
           ) : (
             <div className="p-4">
               <Skeleton className="h-16" />
@@ -658,6 +685,7 @@ export function AppPage() {
 
       {a && <AppDialog open={editing} onOpenChange={setEditing} app={a} apps={all.data ?? []} />}
       {a && <SendingDialog open={sendingOpen} onOpenChange={setSendingOpen} app={a} />}
+      {a && <ReplyToDialog open={replyToOpen} onOpenChange={setReplyToOpen} app={a} />}
       <Confirm
         open={resetting}
         onOpenChange={setResetting}

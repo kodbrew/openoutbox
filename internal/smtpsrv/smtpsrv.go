@@ -12,7 +12,8 @@
 // or rebuilt: it goes to SES byte for byte, to the envelope recipients (Bcc works), during the DATA command, and the
 // answer is SES's: 250 sent, 554 refused (the client returns it to the sender), 451 try later. Nothing is queued or
 // stored. The envelope sender (or, for a null reverse-path, the From header) and the From header must be addresses the
-// application's sender rules allow; a recipient with a permanent suppression is refused at RCPT TO (550 5.1.1).
+// application's sender rules allow, and each Reply-To, Mail-Reply-To and Mail-Followup-To address one its Reply-To
+// policy allows; a recipient with a permanent suppression is refused at RCPT TO (550 5.1.1).
 package smtpsrv
 
 import (
@@ -57,7 +58,9 @@ type Backend struct {
 	Metrics obs.Metrics // zero value: no-op
 
 	// Relay entry points (api.Server); nil turns the relay off (a relay token is then refused at MAIL FROM).
-	RelaySender  func(ctx context.Context, p store.Principal, addr string) error
+	RelaySender func(ctx context.Context, p store.Principal, addr string) error
+	// RelayReplyTo checks each Reply-To address against the application's Reply-To policy; nil skips the check.
+	RelayReplyTo func(ctx context.Context, p store.Principal, addr string) error
 	RelayBlocked func(ctx context.Context, from, rcpt string) (bool, error)
 	Relay        func(ctx context.Context, p store.Principal, m api.RelayMessage) (api.RelayResult, error)
 	// RelayMaxRcpts caps the recipients of one relay transaction (default RelayMaxRcpts): one SES call is one burst of
@@ -198,6 +201,8 @@ func reply(reason string) *smtp.SMTPError {
 		return smtpErr(451, smtp.EnhancedCode{4, 7, 1}, "Sending limit reached, try again later")
 	case reason == "domain_not_ready":
 		return smtpErr(451, smtp.EnhancedCode{4, 3, 0}, "Sender domain not ready, try again later")
+	case reason == "reply_to_not_allowed":
+		return smtpErr(550, smtp.EnhancedCode{5, 7, 1}, "Reply-To address not allowed for this application")
 	case reason == "sender_not_allowed" || reason == "sender_reserved" || reason == "on_behalf_of_not_allowed" ||
 		strings.HasPrefix(reason, "missing_scope"):
 		return smtpErr(550, smtp.EnhancedCode{5, 7, 1}, "Sender not allowed for this token")
@@ -350,6 +355,21 @@ func (s *session) relaySender(addr string) error {
 	return nil
 }
 
+func (s *session) relayReplyTo(addr string) error {
+	ctx, cancel := s.ctx()
+	defer cancel()
+	if err := s.b.RelayReplyTo(ctx, *s.p, addr); err != nil {
+		r := "unavailable"
+		var ce *connect.Error
+		if errors.As(err, &ce) && ce.Code() != connect.CodeUnavailable {
+			r = ce.Message()
+		}
+		s.log("smtp message refused", r, "")
+		return reply(r)
+	}
+	return nil
+}
+
 func (s *session) relayRcpt(rcpt string) error {
 	ctx, cancel := s.ctx()
 	defer cancel()
@@ -365,6 +385,9 @@ func (s *session) relayRcpt(rcpt string) error {
 	}
 	return nil
 }
+
+// replyFields are the header fields that direct replies, in their canonical spelling (net/textproto).
+var replyFields = []string{"Reply-To", "Mail-Reply-To", "Mail-Followup-To"}
 
 // relayData reads the message as it is, checks its From header and hands it to the relay.
 func (s *session) relayData(r io.Reader) error {
@@ -413,6 +436,24 @@ func (s *session) relayData(r io.Reader) error {
 				}
 				if n != s.from && n != headerFrom {
 					if err := s.relaySender(n); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+	// Every address replies may be directed to (Reply-To, and the Mail-Reply-To and Mail-Followup-To fields mail
+	// readers also honour) must pass the application's Reply-To policy, as in a submitted message.
+	if s.b.RelayReplyTo != nil {
+		for _, field := range replyFields {
+			for _, v := range hdr.Header[field] {
+				list, err := mail.ParseAddressList(v)
+				if err != nil || len(list) == 0 {
+					s.log("smtp message refused", "invalid_"+strings.ReplaceAll(strings.ToLower(field), "-", "_"), "")
+					return smtpErr(554, smtp.EnhancedCode{5, 6, 0}, "Message refused: invalid "+field+" header")
+				}
+				for _, a := range list {
+					if err := s.relayReplyTo(a.Address); err != nil {
 						return err
 					}
 				}

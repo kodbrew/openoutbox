@@ -128,3 +128,71 @@ func hasReason(err error, want string) bool {
 	_, r := codeReason(err)
 	return r == want
 }
+
+func (e *env) replyTo(t *testing.T, app, mode string, domains ...string) {
+	t.Helper()
+	a, err := e.st.AppBySlug(context.Background(), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ReplyToMode, a.ReplyToDomains = mode, domains
+	if err := e.st.UpdateApp(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The four Reply-To modes over the API; a violation is permission_denied reply_to_not_allowed. New applications start
+// on sender_domains.
+func TestReplyToPolicy(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.client("platform") // rules: *@acme.example
+	n := 0
+	try := func(replyTo string) error {
+		n++
+		m := send("rt"+string(rune('a'+n)), "hello@acme.example", "a@example.com")
+		if replyTo != "" {
+			m.ReplyTo = &mailv1.Address{Email: replyTo}
+		}
+		_, err := c.Send(ctx, connect.NewRequest(m))
+		return err
+	}
+	cases := []struct {
+		mode    string
+		domains []string
+		ok, bad []string
+	}{
+		{"sender_domains", nil, []string{"", "support@acme.example"}, []string{"me@gmail.example", "x@sub.acme.example"}},
+		{"domains", []string{"help.example"}, []string{"", "desk@help.example"}, []string{"support@acme.example"}},
+		{"none", nil, []string{""}, []string{"support@acme.example"}},
+		{"any", nil, []string{"", "me@gmail.example", "support@acme.example"}, nil},
+	}
+	for i, tc := range cases {
+		if i > 0 { // the first case is the new application's default
+			e.replyTo(t, "platform", tc.mode, tc.domains...)
+		}
+		for _, a := range tc.ok {
+			if err := try(a); err != nil {
+				t.Errorf("%s: reply-to %q refused: %v", tc.mode, a, err)
+			}
+		}
+		for _, a := range tc.bad {
+			code, r := codeReason(try(a))
+			if code != connect.CodePermissionDenied || r != "reply_to_not_allowed" {
+				t.Errorf("%s: reply-to %q = %v %s, want permission_denied reply_to_not_allowed", tc.mode, a, code, r)
+			}
+		}
+	}
+	// Headers that direct replies cannot come in as extra headers, so they cannot route around the policy.
+	for _, h := range []string{"Reply-To", "Mail-Reply-To", "mail-followup-to"} {
+		m := send("rth"+h, "hello@acme.example", "a@example.com")
+		m.Headers = map[string]string{h: "me@gmail.example"}
+		if code, r := codeReason(func() error { _, err := c.Send(ctx, connect.NewRequest(m)); return err }()); code != connect.CodeInvalidArgument || r != "header_not_allowed" {
+			t.Errorf("extra header %s: %v %s, want header_not_allowed", h, code, r)
+		}
+	}
+	// An invalid address is still invalid_reply_to, whatever the mode.
+	if code, r := codeReason(try("not an address")); code != connect.CodeInvalidArgument || r != "invalid_reply_to" {
+		t.Fatalf("invalid reply-to: %v %s", code, r)
+	}
+}

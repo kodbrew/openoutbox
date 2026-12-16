@@ -129,7 +129,8 @@ func newEnv(t *testing.T) *env {
 			return st.Authenticate(ctx, secret, id)
 		},
 		Submit: apiSrv.Submit, Log: log,
-		RelaySender: apiSrv.RelaySender, RelayBlocked: apiSrv.RelayRecipientBlocked, Relay: apiSrv.Relay,
+		RelaySender: apiSrv.RelaySender, RelayReplyTo: apiSrv.RelayReplyTo, RelayBlocked: apiSrv.RelayRecipientBlocked,
+		Relay: apiSrv.Relay,
 	}
 	srv := smtpsrv.NewServer("127.0.0.1:0", host, b, certs.GetCertificate)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

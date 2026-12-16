@@ -31,7 +31,7 @@ type AppInfo struct {
 }
 
 const appInfoCols = `a.id, a.slug, a.name, a.max_priority, a.default_priority, a.weight, a.hourly_limit, a.daily_limit,
-	a.acts_for, a.default_from, a.default_from_name, a.reputation_paused, a.sender_zones, a.reputation_reason, a.reputation_paused_at,
+	a.acts_for, a.default_from, a.default_from_name, a.reply_to_mode, a.reply_to_domains, a.reputation_paused, a.sender_zones, a.reputation_reason, a.reputation_paused_at,
 	a.reputation_auto_resumed_at, a.created_at,
 	coalesce((SELECT array_agg(r.rule ORDER BY r.rule) FROM sender_rules r WHERE r.app_id = a.id), '{}'),
 	coalesce((SELECT array_agg(v.address ORDER BY v.address) FROM reserved_senders v WHERE v.app_id = a.id), '{}')`
@@ -39,7 +39,7 @@ const appInfoCols = `a.id, a.slug, a.name, a.max_priority, a.default_priority, a
 func scanAppInfo(r pgx.Row) (AppInfo, error) {
 	var a AppInfo
 	err := r.Scan(&a.ID, &a.Slug, &a.Name, &a.MaxPriority, &a.DefaultPriority, &a.Weight, &a.HourlyLimit, &a.DailyLimit,
-		&a.ActsFor, &a.DefaultFrom, &a.DefaultFromName, &a.ReputationPaused, &a.SenderZones, &a.ReputationReason, &a.ReputationPausedAt,
+		&a.ActsFor, &a.DefaultFrom, &a.DefaultFromName, &a.ReplyToMode, &a.ReplyToDomains, &a.ReputationPaused, &a.SenderZones, &a.ReputationReason, &a.ReputationPausedAt,
 		&a.ReputationAutoResume, &a.CreatedAt, &a.Rules, &a.Reserved)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
@@ -143,15 +143,21 @@ func (s *Store) ReservedOwner(ctx context.Context, address string) (string, erro
 	return owner, err
 }
 
-// UpdateApp changes an application's name, priorities, weight, limits, acts-for list and default sender (by slug).
+// UpdateApp changes an application's name, priorities, weight, limits, acts-for list, default sender and Reply-To
+// policy (by slug). An empty ReplyToMode keeps the current one.
 func (s *Store) UpdateApp(ctx context.Context, a App) error {
 	if a.ActsFor == nil {
 		a.ActsFor = []string{}
 	}
+	if a.ReplyToDomains == nil {
+		a.ReplyToDomains = []string{}
+	}
 	tag, err := s.db.Exec(ctx, `UPDATE apps SET name = $2, max_priority = $3, default_priority = $4, weight = $5,
-		hourly_limit = $6, daily_limit = $7, acts_for = $8, default_from = $9, default_from_name = $10 WHERE slug = $1`,
+		hourly_limit = $6, daily_limit = $7, acts_for = $8, default_from = $9, default_from_name = $10,
+		reply_to_mode = coalesce(NULLIF($11, ''), reply_to_mode),
+		reply_to_domains = CASE WHEN $11 = '' THEN reply_to_domains ELSE $12 END WHERE slug = $1`,
 		a.Slug, a.Name, a.MaxPriority, a.DefaultPriority, a.Weight, a.HourlyLimit, a.DailyLimit, a.ActsFor,
-		a.DefaultFrom, a.DefaultFromName)
+		a.DefaultFrom, a.DefaultFromName, a.ReplyToMode, a.ReplyToDomains)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}

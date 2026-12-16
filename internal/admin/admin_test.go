@@ -1301,3 +1301,57 @@ func TestDefaultFromSetting(t *testing.T) {
 		t.Fatalf("cleared = %+v", res.App)
 	}
 }
+
+// The Reply-To policy in the panel: new applications start on sender_domains, the modes and the domain list are
+// validated, and a change is audited.
+func TestReplyToSetting(t *testing.T) {
+	e := newEnv(t)
+	adminS := e.login("root@example.org")
+	var res struct {
+		App appView `json:"app"`
+	}
+	w := e.do(adminS, "POST", "/admin/api/apps", map[string]any{"slug": "beta", "name": "Beta"})
+	decodeBody(t, w, &res)
+	if w.Code != 201 || res.App.ReplyToMode != "sender_domains" || len(res.App.ReplyToDomains) != 0 {
+		t.Fatalf("new application: %d %s", w.Code, w.Body)
+	}
+	w = e.do(adminS, "POST", "/admin/api/apps", map[string]any{"slug": "gamma", "reply_to_mode": "none"})
+	decodeBody(t, w, &res)
+	if w.Code != 201 || res.App.ReplyToMode != "none" {
+		t.Fatalf("created with a mode: %d %s", w.Code, w.Body)
+	}
+	patch := func(body map[string]any) *httptest.ResponseRecorder {
+		return e.do(adminS, "PATCH", "/admin/api/apps/beta", body)
+	}
+	for _, c := range []struct {
+		body map[string]any
+		code string
+	}{
+		{map[string]any{"reply_to_mode": "everything"}, "invalid_reply_to_mode"},
+		{map[string]any{"reply_to_mode": "domains"}, "invalid_reply_to_domains"},
+		{map[string]any{"reply_to_mode": "domains", "reply_to_domains": []string{"not a domain"}}, "invalid_reply_to_domains"},
+		{map[string]any{"reply_to_mode": "domains", "reply_to_domains": []string{"localhost"}}, "invalid_reply_to_domains"},
+	} {
+		if w := patch(c.body); w.Code != 400 || errCode(t, w) != c.code {
+			t.Errorf("%v: %d %s", c.body, w.Code, w.Body)
+		}
+	}
+	before := len(e.auditActions())
+	w = patch(map[string]any{"reply_to_mode": "domains", "reply_to_domains": []string{" Help.Example ", "help.example", "desk.example"}})
+	decodeBody(t, w, &res)
+	if w.Code != 200 || res.App.ReplyToMode != "domains" || strings.Join(res.App.ReplyToDomains, ",") != "help.example,desk.example" {
+		t.Fatalf("domains: %d %s", w.Code, w.Body)
+	}
+	if got := e.auditActions(); len(got) != before+1 || got[len(got)-1] != "app.update" {
+		t.Fatalf("audit = %v", got)
+	}
+	// Another edit keeps the policy; another mode empties the list.
+	decodeBody(t, patch(map[string]any{"weight": 4}), &res)
+	if res.App.ReplyToMode != "domains" || len(res.App.ReplyToDomains) != 2 {
+		t.Fatalf("kept = %+v", res.App)
+	}
+	decodeBody(t, patch(map[string]any{"reply_to_mode": "any"}), &res)
+	if res.App.ReplyToMode != "any" || len(res.App.ReplyToDomains) != 0 {
+		t.Fatalf("any = %+v", res.App)
+	}
+}

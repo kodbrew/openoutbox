@@ -281,6 +281,10 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 			return nil, reason(connect.CodePermissionDenied, "sender_not_allowed")
 		}
 	}
+	// The application's Reply-To policy (any, its sender domains, its own list, none).
+	if err := pol.CheckReplyTo(replyTo); err != nil {
+		return nil, reason(connect.CodePermissionDenied, "reply_to_not_allowed")
+	}
 
 	prio := int(m.GetPriority())
 	if prio == 0 {

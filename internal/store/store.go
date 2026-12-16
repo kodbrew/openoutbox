@@ -80,6 +80,10 @@ type App struct {
 	// ("" = no default). DefaultFrom must still pass the sender rules when a message uses it.
 	DefaultFrom     string
 	DefaultFromName string
+	// ReplyToMode is a policy.ReplyTo* mode (CreateApp: policy.ReplyToSenderDomains when empty); ReplyToDomains is
+	// the list of the policy.ReplyToDomains mode.
+	ReplyToMode    string
+	ReplyToDomains []string
 	// ReputationPaused is set by the reputation gate (read only; AppBySlug fills it).
 	ReputationPaused bool
 }
@@ -103,20 +107,26 @@ func (s *Store) CreateApp(ctx context.Context, a App) (App, error) {
 	if a.ActsFor == nil {
 		a.ActsFor = []string{}
 	}
+	if a.ReplyToMode == "" {
+		a.ReplyToMode = policy.ReplyToSenderDomains
+	}
+	if a.ReplyToDomains == nil {
+		a.ReplyToDomains = []string{}
+	}
 	err := s.db.QueryRow(ctx, `INSERT INTO apps (slug, name, max_priority, default_priority, weight, hourly_limit, daily_limit, acts_for,
-			default_from, default_from_name)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+			default_from, default_from_name, reply_to_mode, reply_to_domains)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
 		a.Slug, a.Name, a.MaxPriority, a.DefaultPriority, a.Weight, a.HourlyLimit, a.DailyLimit, a.ActsFor,
-		a.DefaultFrom, a.DefaultFromName).Scan(&a.ID)
+		a.DefaultFrom, a.DefaultFromName, a.ReplyToMode, a.ReplyToDomains).Scan(&a.ID)
 	return a, err
 }
 
 func (s *Store) AppBySlug(ctx context.Context, slug string) (App, error) {
 	var a App
 	err := s.db.QueryRow(ctx, `SELECT id, slug, name, max_priority, default_priority, weight, hourly_limit, daily_limit, acts_for,
-		default_from, default_from_name, reputation_paused FROM apps WHERE slug = $1`, slug).Scan(&a.ID, &a.Slug, &a.Name,
-		&a.MaxPriority, &a.DefaultPriority, &a.Weight, &a.HourlyLimit, &a.DailyLimit, &a.ActsFor, &a.DefaultFrom, &a.DefaultFromName,
-		&a.ReputationPaused)
+		default_from, default_from_name, reply_to_mode, reply_to_domains, reputation_paused FROM apps WHERE slug = $1`, slug).
+		Scan(&a.ID, &a.Slug, &a.Name, &a.MaxPriority, &a.DefaultPriority, &a.Weight, &a.HourlyLimit, &a.DailyLimit, &a.ActsFor,
+			&a.DefaultFrom, &a.DefaultFromName, &a.ReplyToMode, &a.ReplyToDomains, &a.ReputationPaused)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
 	}
@@ -249,11 +259,11 @@ func (s *Store) Authenticate(ctx context.Context, secret, wantID string) (Princi
 }
 
 // SenderPolicy returns the sending policy of an application (by slug): its rules, the reserved addresses, the ready
-// domains and its default sender.
+// domains, its default sender and its Reply-To policy. An unknown application gets no rules and no Reply-To.
 func (s *Store) SenderPolicy(ctx context.Context, appSlug string) (policy.Sender, error) {
-	pol := policy.Sender{App: appSlug, Reserved: map[string]string{}}
-	err := s.db.QueryRow(ctx, `SELECT default_from, default_from_name FROM apps WHERE slug = $1`, appSlug).
-		Scan(&pol.DefaultFrom, &pol.DefaultFromName)
+	pol := policy.Sender{App: appSlug, Reserved: map[string]string{}, ReplyToMode: policy.ReplyToNone}
+	err := s.db.QueryRow(ctx, `SELECT default_from, default_from_name, reply_to_mode, reply_to_domains FROM apps WHERE slug = $1`,
+		appSlug).Scan(&pol.DefaultFrom, &pol.DefaultFromName, &pol.ReplyToMode, &pol.ReplyToDomains)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return pol, err
 	}

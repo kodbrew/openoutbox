@@ -2,6 +2,7 @@ package smtpsrv_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/kodbrew/openoutbox/internal/store"
@@ -76,6 +77,102 @@ func TestSubmitDefaultFromName(t *testing.T) {
 		}
 		if o.FromName != c.want {
 			t.Errorf("%s: queued name %q, want %q", c.header, o.FromName, c.want)
+		}
+	}
+}
+
+// The Reply-To policy over SMTP: a submitted message with a Reply-To the policy refuses gets a 550, as does a relayed
+// one; an allowed one passes.
+func TestSubmitAndRelayReplyTo(t *testing.T) {
+	e := newEnv(t) // sso: rule noreply@example.org, a new application: sender_domains
+	ctx := context.Background()
+	if got := e.submit(t, "noreply@example.org", plainMsg("noreply@example.org", "destek@example.org", "r1")); got != "ok" {
+		t.Fatalf("reply-to on a sender domain: %s", got)
+	}
+	if got := e.submit(t, "noreply@example.org", plainMsg("noreply@example.org", "someone@gmail.example", "r2")); got != "550" {
+		t.Fatalf("reply-to elsewhere: %s", got)
+	}
+	if !strings.Contains(e.logs.String(), `"reason":"reply_to_not_allowed"`) {
+		t.Error("no smtp.refused line with reply_to_not_allowed")
+	}
+	a := e.auth
+	a.ReplyToMode = "none"
+	if err := e.st.UpdateApp(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.submit(t, "noreply@example.org", plainMsg("noreply@example.org", "destek@example.org", "r3")); got != "550" {
+		t.Fatalf("mode none: %s", got)
+	}
+
+	// Relay: the mail host's application (rule *@example.org) on sender_domains.
+	id, secret := relayToken(t, e)
+	data := func(replyTo, msgID string) string {
+		return "From: Ada <ada@example.org>\r\nTo: ali@example.com\r\nReply-To: " + replyTo + "\r\nSubject: x\r\nMessage-ID: <" +
+			msgID + "@r>\r\n\r\nx\r\n"
+	}
+	if err := relayDeliver(t, e, id, secret, "ada@example.org", []string{"ali@example.com"}, data("ekip@example.org", "m1")); err != nil {
+		t.Fatalf("relay, allowed reply-to: %v", err)
+	}
+	err := relayDeliver(t, e, id, secret, "ada@example.org", []string{"ali@example.com"}, data("Ada <ada@gmail.example>, ekip@example.org", "m2"))
+	if code(err) != "550" {
+		t.Fatalf("relay, reply-to elsewhere: %v", err)
+	}
+	if n := len(e.ses.calls()); n != 1 {
+		t.Fatalf("SES calls = %d, want 1", n)
+	}
+}
+
+// Mail-Reply-To and Mail-Followup-To direct replies too. A relayed message carries them as they are, so each of their
+// addresses must pass the Reply-To policy; a submitted message is rebuilt without them, so they never reach a reader.
+func TestReplyFieldsFollowTheReplyToPolicy(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	id, secret := relayToken(t, e) // the mail host's application: rule *@example.org, sender_domains
+	data := func(field, value, msgID string) string {
+		return "From: Ada <ada@example.org>\r\nTo: ali@example.com\r\n" + field + ": " + value +
+			"\r\nSubject: x\r\nMessage-ID: <" + msgID + "@r>\r\n\r\nx\r\n"
+	}
+	sent := 0
+	for i, c := range []struct{ field, value, want string }{
+		{"Mail-Reply-To", "ekip@example.org", "ok"},
+		{"Mail-Reply-To", "ada@gmail.example", "550"},
+		{"Mail-Followup-To", "liste@example.org, ali@example.com", "550"},
+		{"Mail-Followup-To", "liste@example.org", "ok"},
+		{"mail-followup-to", "x@gmail.example", "550"}, // any spelling of the field name
+		{"Mail-Reply-To", "not an address", "554"},
+	} {
+		err := relayDeliver(t, e, id, secret, "ada@example.org", []string{"ali@example.com"}, data(c.field, c.value, "f"+string(rune('0'+i))))
+		got := "ok"
+		if err != nil {
+			got = code(err)
+		} else {
+			sent++
+		}
+		if got != c.want {
+			t.Errorf("%s: %s = %s (%v), want %s", c.field, c.value, got, err, c.want)
+		}
+	}
+	if n := len(e.ses.calls()); n != sent {
+		t.Fatalf("SES calls = %d, want %d", n, sent)
+	}
+
+	// Submission: the fields are dropped, the Reply-To alone is checked and kept.
+	msg := "From: noreply@example.org\r\nTo: kisi@example.com\r\nReply-To: destek@example.org\r\n" +
+		"Mail-Reply-To: ada@gmail.example\r\nMail-Followup-To: ada@gmail.example\r\nSubject: x\r\nMessage-ID: <s1>\r\n" +
+		"Content-Type: text/plain; charset=utf-8\r\n\r\nx\r\n"
+	if got := e.submit(t, "noreply@example.org", msg); got != "ok" {
+		t.Fatalf("submit: %s", got)
+	}
+	o, err := e.st.Claim(ctx, 1, e.auth.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.ReplyTo != "destek@example.org" {
+		t.Errorf("queued Reply-To %q", o.ReplyTo)
+	}
+	for k := range o.Headers {
+		if strings.HasPrefix(strings.ToLower(k), "mail-") {
+			t.Errorf("queued header %s", k)
 		}
 	}
 }

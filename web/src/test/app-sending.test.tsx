@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { SendingDefaultsView } from '@/components/app-sending'
+import { ReplyToView, SendingDefaultsView } from '@/components/app-sending'
 import { defaultFromWarning, ruleMatches } from '@/lib/senders'
+import { describeReplyTo, parseDomains, replyToDomains, replyToModes } from '@/lib/replyto'
 import type { App } from '@/lib/types'
 
-export const app = (over: Partial<App> = {}): App => ({
+const app = (over: Partial<App> = {}): App => ({
   slug: 'acme',
   name: 'Acme',
   max_priority: 2,
@@ -15,6 +16,8 @@ export const app = (over: Partial<App> = {}): App => ({
   acts_for: [],
   default_from: '',
   default_from_name: '',
+  reply_to_mode: 'sender_domains',
+  reply_to_domains: [],
   sender_zones: [],
   sender_rules: ['noreply-*@acme.example', 'billing@acme.example'],
   reserved_addresses: [],
@@ -57,5 +60,37 @@ describe('sending defaults', () => {
     expect(defaultFromWarning(reserved)).toContain('reserved for another application')
     expect(renderToStaticMarkup(<SendingDefaultsView app={reserved} />)).toContain('data-default-from-warning')
     expect(defaultFromWarning(app({ default_from: 'billing@acme.example' }))).toBe('')
+  })
+})
+
+describe('Reply-To policy', () => {
+  it('describes each mode and the domains it allows', () => {
+    expect(replyToDomains(app())).toEqual(['acme.example'])
+    expect(describeReplyTo(app())).toBe('A Reply-To must be on a sender domain: acme.example.')
+    expect(describeReplyTo(app({ sender_rules: [] }))).toContain('every Reply-To is refused')
+    expect(describeReplyTo(app({ reply_to_mode: 'domains', reply_to_domains: ['help.example'] }))).toBe('A Reply-To must be on help.example.')
+    expect(describeReplyTo(app({ reply_to_mode: 'none' }))).toBe('A request may not set a Reply-To.')
+    expect(replyToDomains(app({ reply_to_mode: 'any' }))).toBeNull()
+    expect(replyToModes.map((m) => m.value)).toEqual(['sender_domains', 'domains', 'none', 'any'])
+  })
+
+  it('warns on an application that accepts any Reply-To and offers a stricter mode', () => {
+    const html = renderToStaticMarkup(<ReplyToView app={app({ reply_to_mode: 'any' })} onChange={() => {}} />)
+    expect(html).toContain('Any Reply-To address is accepted')
+    expect(html).toContain('Choose a stricter mode')
+    expect(html).toContain('data-reply-to-mode="any"')
+    expect(html).not.toContain('reply_to_not_allowed')
+  })
+
+  it('shows no warning on a stricter mode, and the error code', () => {
+    const html = renderToStaticMarkup(<ReplyToView app={app()} />)
+    expect(html).not.toContain('Any Reply-To address is accepted')
+    expect(html).toContain('reply_to_not_allowed')
+    expect(html).toContain('acme.example')
+  })
+
+  it('reads a typed list of domains', () => {
+    expect(parseDomains(' Help.Example.\nhelp.example, desk.example;x.example ')).toEqual(['help.example', 'desk.example', 'x.example'])
+    expect(parseDomains('')).toEqual([])
   })
 })

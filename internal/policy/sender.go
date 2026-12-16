@@ -10,11 +10,42 @@ import (
 )
 
 var (
-	ErrInvalidAddress   = errors.New("policy: invalid address")
-	ErrSenderNotAllowed = errors.New("policy: sender not allowed")
-	ErrSenderReserved   = errors.New("policy: sender reserved for another application")
-	ErrDomainNotReady   = errors.New("policy: sender domain not ready")
+	ErrInvalidAddress    = errors.New("policy: invalid address")
+	ErrSenderNotAllowed  = errors.New("policy: sender not allowed")
+	ErrSenderReserved    = errors.New("policy: sender reserved for another application")
+	ErrDomainNotReady    = errors.New("policy: sender domain not ready")
+	ErrReplyToNotAllowed = errors.New("policy: reply-to not allowed")
 )
+
+// Reply-To modes: which Reply-To addresses an application may set.
+const (
+	ReplyToAny           = "any"            // any address
+	ReplyToSenderDomains = "sender_domains" // addresses on the domains of its sender rules
+	ReplyToDomains       = "domains"        // addresses on its own list of domains
+	ReplyToNone          = "none"           // no Reply-To
+)
+
+// ReplyToModes are the modes in the order the panel offers them.
+var ReplyToModes = []string{ReplyToSenderDomains, ReplyToDomains, ReplyToNone, ReplyToAny}
+
+// MaxReplyToDomains bounds an application's list of Reply-To domains.
+const MaxReplyToDomains = 50
+
+// NormalizeDomains returns the domains in lower case, without duplicates, or ErrInvalidAddress for one that is not a
+// valid domain name.
+func NormalizeDomains(in []string) ([]string, error) {
+	out := []string{}
+	for _, d := range in {
+		d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(d)), ".")
+		if !validDomain(d) {
+			return nil, ErrInvalidAddress
+		}
+		if !slices.Contains(out, d) {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
 
 // Rule allows one exact address (Address), every address of one domain (Domain; not its subdomains), or the addresses
 // of one domain whose local part starts with Prefix (Domain and Prefix). Address is set alone, or Domain is.
@@ -140,6 +171,38 @@ type Sender struct {
 	// DefaultFrom and DefaultFromName stand in for a request's missing From address or display name ("" = none).
 	DefaultFrom     string
 	DefaultFromName string
+	// ReplyToMode decides which Reply-To addresses App may set ("" acts as ReplyToAny); ReplyToDomains is the list
+	// of the ReplyToDomains mode.
+	ReplyToMode    string
+	ReplyToDomains []string
+}
+
+// CheckReplyTo returns nil when App may set addr as the Reply-To ("" = none: always allowed), or
+// ErrReplyToNotAllowed. Domains match exactly (a subdomain is another domain), as sender rules do.
+func (p Sender) CheckReplyTo(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	a, err := NormalizeAddress(addr)
+	if err != nil {
+		return err
+	}
+	domain := DomainOf(a)
+	switch p.ReplyToMode {
+	case ReplyToAny, "":
+		return nil
+	case ReplyToSenderDomains:
+		for _, r := range p.Rules {
+			if r.RuleDomain() == domain {
+				return nil
+			}
+		}
+	case ReplyToDomains:
+		if slices.Contains(p.ReplyToDomains, domain) {
+			return nil
+		}
+	}
+	return ErrReplyToNotAllowed
 }
 
 // Allows returns nil when App's rules allow addr and no other application reserved it; the domain's readiness is not

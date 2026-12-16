@@ -299,7 +299,8 @@ func serve(ctx context.Context) error {
 				return st.Authenticate(ctx, secret, id)
 			},
 			Submit: apiSrv.Submit, Log: log, Metrics: metrics,
-			RelaySender: apiSrv.RelaySender, RelayBlocked: apiSrv.RelayRecipientBlocked, Relay: apiSrv.Relay,
+			RelaySender: apiSrv.RelaySender, RelayReplyTo: apiSrv.RelayReplyTo, RelayBlocked: apiSrv.RelayRecipientBlocked,
+			Relay: apiSrv.Relay,
 		}, getCert)
 		go func() {
 			if err := smtpSrv.ListenAndServe(); err != nil && !errors.Is(err, smtp.ErrServerClosed) {

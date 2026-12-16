@@ -64,6 +64,19 @@ func (s *Server) RelaySender(ctx context.Context, p store.Principal, addr string
 	return nil
 }
 
+// RelayReplyTo checks a Reply-To address of a relay message against the application's Reply-To policy, as the API
+// does (reply_to_not_allowed).
+func (s *Server) RelayReplyTo(ctx context.Context, p store.Principal, addr string) error {
+	pol, err := s.Store.SenderPolicy(ctx, p.AppSlug)
+	if err != nil {
+		return connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
+	}
+	if err := pol.CheckReplyTo(addr); err != nil {
+		return reason(connect.CodePermissionDenied, "reply_to_not_allowed")
+	}
+	return nil
+}
+
 // RelayRecipientBlocked reports whether rcpt has a permanent suppression (hard bounce, complaint) for the sender's
 // domain. Transient suppressions do not stop human mail.
 func (s *Server) RelayRecipientBlocked(ctx context.Context, from, rcpt string) (bool, error) {

@@ -104,3 +104,39 @@ func TestDefaultFromStored(t *testing.T) {
 		t.Fatal("a display name over 100 characters was stored")
 	}
 }
+
+// New applications get the sender_domains Reply-To mode; UpdateApp keeps the mode when it is left empty; the policy
+// carries it to the send path.
+func TestReplyToPolicyStored(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	a, err := f.s.AppBySlug(ctx, "acme")
+	if err != nil || a.ReplyToMode != policy.ReplyToSenderDomains || len(a.ReplyToDomains) != 0 {
+		t.Fatalf("new application = %+v, %v", a, err)
+	}
+	a.ReplyToMode, a.ReplyToDomains = policy.ReplyToDomains, []string{"support.example"}
+	if err := f.s.UpdateApp(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	a.ReplyToMode, a.ReplyToDomains = "", nil // keeps the policy
+	a.Weight = 3
+	if err := f.s.UpdateApp(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.s.AppInfoBySlug(ctx, "acme")
+	if err != nil || info.ReplyToMode != policy.ReplyToDomains || len(info.ReplyToDomains) != 1 || info.Weight != 3 {
+		t.Fatalf("info = %+v, %v", info, err)
+	}
+	pol, err := f.s.SenderPolicy(ctx, "acme")
+	if err != nil || pol.CheckReplyTo("help@support.example") != nil || pol.CheckReplyTo("help@acme.example") == nil {
+		t.Fatalf("policy = %+v, %v", pol, err)
+	}
+	a.ReplyToMode = "everything"
+	if err := f.s.UpdateApp(ctx, a); err == nil {
+		t.Fatal("an unknown mode was stored")
+	}
+	// An unknown application allows no Reply-To.
+	if pol, err := f.s.SenderPolicy(ctx, "nobody"); err != nil || pol.CheckReplyTo("x@acme.example") == nil {
+		t.Fatalf("unknown application = %+v, %v", pol, err)
+	}
+}

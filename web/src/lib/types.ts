@@ -1,6 +1,7 @@
 // JSON shapes of the admin API (internal/admin). Times are RFC 3339 strings.
 
 import type { Overlap } from './senders'
+import type { ReplyToMode } from './replyto'
 
 export type Role = 'admin' | 'viewer'
 
@@ -44,6 +45,9 @@ export interface App {
   default_from: string
   /** Used when a request's From has no display name. */
   default_from_name: string
+  reply_to_mode: ReplyToMode
+  /** The allowed domains of the 'domains' mode. */
+  reply_to_domains: string[] | null
   sender_zones: string[] | null
   sender_rules: string[] | null
   reserved_addresses: string[] | null

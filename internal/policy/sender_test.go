@@ -180,3 +180,54 @@ func TestReservedOverlaps(t *testing.T) {
 		t.Errorf("owner refused: %v", err)
 	}
 }
+
+func TestReplyToModes(t *testing.T) {
+	base := Sender{App: "acme", Rules: rules(t, "*@acme.example", "noreply-*@mail.acme.example", "billing@globex.example"),
+		ReplyToDomains: []string{"support.example"}}
+	cases := []struct {
+		mode string
+		ok   []string
+		bad  []string
+	}{
+		{ReplyToAny, []string{"anyone@gmail.example", "x@acme.example"}, nil},
+		{"", []string{"anyone@gmail.example"}, nil}, // zero value: any
+		{ReplyToSenderDomains, []string{"help@acme.example", "x@mail.acme.example", "ar@globex.example"},
+			[]string{"anyone@gmail.example", "x@sub.acme.example", "x@support.example"}},
+		{ReplyToDomains, []string{"help@support.example", "HELP@Support.example"}, []string{"help@acme.example", "x@sub.support.example"}},
+		{ReplyToNone, nil, []string{"help@acme.example", "x@support.example"}},
+	}
+	for _, c := range cases {
+		p := base
+		p.ReplyToMode = c.mode
+		if err := p.CheckReplyTo(""); err != nil {
+			t.Errorf("%s: no Reply-To refused: %v", c.mode, err)
+		}
+		for _, a := range c.ok {
+			if err := p.CheckReplyTo(a); err != nil {
+				t.Errorf("%s: %s refused: %v", c.mode, a, err)
+			}
+		}
+		for _, a := range c.bad {
+			if err := p.CheckReplyTo(a); !errors.Is(err, ErrReplyToNotAllowed) {
+				t.Errorf("%s: %s = %v, want not allowed", c.mode, a, err)
+			}
+		}
+	}
+	p := base
+	p.ReplyToMode = ReplyToSenderDomains
+	if err := p.CheckReplyTo("Name <x@acme.example>"); !errors.Is(err, ErrInvalidAddress) {
+		t.Errorf("a display name: %v", err)
+	}
+}
+
+func TestNormalizeDomains(t *testing.T) {
+	got, err := NormalizeDomains([]string{" Support.Example. ", "support.example", "help.example"})
+	if err != nil || strings.Join(got, ",") != "support.example,help.example" {
+		t.Fatalf("NormalizeDomains = %v, %v", got, err)
+	}
+	for _, bad := range []string{"localhost", "*.example.com", "a@b.example", "-x.example", ""} {
+		if _, err := NormalizeDomains([]string{bad}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

@@ -30,6 +30,8 @@ type appView struct {
 	ActsFor            []string   `json:"acts_for"`
 	DefaultFrom        string     `json:"default_from"`
 	DefaultFromName    string     `json:"default_from_name"`
+	ReplyToMode        string     `json:"reply_to_mode"`
+	ReplyToDomains     []string   `json:"reply_to_domains"`
 	SenderZones        []string   `json:"sender_zones"`
 	SenderRules        []string   `json:"sender_rules"`
 	Reserved           []string   `json:"reserved_addresses"`
@@ -49,7 +51,7 @@ func viewApp(a store.AppInfo) appView {
 	}
 	return appView{Slug: a.Slug, Name: a.Name, MaxPriority: a.MaxPriority, DefaultPriority: a.DefaultPriority, Weight: a.Weight,
 		HourlyLimit: a.HourlyLimit, DailyLimit: a.DailyLimit, ActsFor: a.ActsFor, DefaultFrom: a.DefaultFrom,
-		DefaultFromName: a.DefaultFromName, SenderZones: a.SenderZones,
+		DefaultFromName: a.DefaultFromName, ReplyToMode: a.ReplyToMode, ReplyToDomains: a.ReplyToDomains, SenderZones: a.SenderZones,
 		SenderRules: a.Rules, Reserved: a.Reserved, ReputationPaused: a.ReputationPaused, ReputationReason: a.ReputationReason,
 		ReputationPausedAt: a.ReputationPausedAt, CreatedAt: a.CreatedAt, Overlaps: ov}
 }
@@ -89,6 +91,8 @@ type appBody struct {
 	ActsFor         *[]string `json:"acts_for"`
 	DefaultFrom     *string   `json:"default_from"`
 	DefaultFromName *string   `json:"default_from_name"`
+	ReplyToMode     *string   `json:"reply_to_mode"`
+	ReplyToDomains  *[]string `json:"reply_to_domains"`
 }
 
 func (b appBody) apply(a *store.App) {
@@ -114,6 +118,39 @@ func (b appBody) apply(a *store.App) {
 	if b.DefaultFromName != nil {
 		a.DefaultFromName = strings.TrimSpace(*b.DefaultFromName)
 	}
+	if b.ReplyToMode != nil {
+		a.ReplyToMode = *b.ReplyToMode
+	}
+	if b.ReplyToDomains != nil {
+		a.ReplyToDomains = *b.ReplyToDomains
+	}
+}
+
+// checkReplyTo validates the Reply-To policy and normalizes its domains. The list belongs to the "domains" mode
+// (at least one domain there); with any other mode it is emptied.
+func checkReplyTo(a *store.App) error {
+	if a.ReplyToMode == "" {
+		a.ReplyToMode = policy.ReplyToSenderDomains
+	}
+	if !slices.Contains(policy.ReplyToModes, a.ReplyToMode) {
+		return newErr(http.StatusBadRequest, "invalid_reply_to_mode", "reply_to_mode must be one of %s",
+			strings.Join(policy.ReplyToModes, ", "))
+	}
+	if a.ReplyToMode != policy.ReplyToDomains {
+		a.ReplyToDomains = []string{}
+		return nil
+	}
+	ds, err := policy.NormalizeDomains(a.ReplyToDomains)
+	switch {
+	case err != nil:
+		return newErr(http.StatusBadRequest, "invalid_reply_to_domains", "every Reply-To domain must be a domain name, like example.com")
+	case len(ds) == 0:
+		return newErr(http.StatusBadRequest, "invalid_reply_to_domains", "list at least one Reply-To domain")
+	case len(ds) > policy.MaxReplyToDomains:
+		return newErr(http.StatusBadRequest, "invalid_reply_to_domains", "at most %d Reply-To domains", policy.MaxReplyToDomains)
+	}
+	a.ReplyToDomains = ds
+	return nil
 }
 
 // maxFromName is the longest display name, as the send API allows.
@@ -178,6 +215,9 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) error {
 		if err := checkDefaultFrom(r, tx, store.App{Slug: a.Slug}, a); err != nil {
 			return audit{}, err
 		}
+		if err := checkReplyTo(&a); err != nil { // new applications: sender_domains unless the body says otherwise
+			return audit{}, err
+		}
 		if _, err := tx.CreateApp(r.Context(), a); err != nil {
 			return audit{}, err
 		}
@@ -212,6 +252,9 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) error {
 			return audit{}, err
 		}
 		if err := checkDefaultFrom(r, tx, before.App, a); err != nil {
+			return audit{}, err
+		}
+		if err := checkReplyTo(&a); err != nil {
 			return audit{}, err
 		}
 		if err := tx.UpdateApp(r.Context(), a); err != nil {
