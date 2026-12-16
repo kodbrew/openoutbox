@@ -94,7 +94,7 @@ func HashRequest(parts ...[]byte) []byte {
 // Enqueue stores a message (queued, test or suppressed) with its first event. A repeated idempotency key returns the
 // first message; with a different request it returns ErrIdempotencyConflict.
 func (s *Store) Enqueue(ctx context.Context, m NewMessage) (Enqueued, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return Enqueued{}, err
 	}
@@ -195,7 +195,7 @@ func (s *Store) Enqueue(ctx context.Context, m NewMessage) (Enqueued, error) {
 	}
 	if tag.RowsAffected() == 0 { // a concurrent request with the same key won
 		_ = tx.Rollback(ctx)
-		e, ok, err := s.existing(ctx, s.pool, m)
+		e, ok, err := s.existing(ctx, s.db, m)
 		if err == nil && !ok {
 			err = errors.New("store: idempotent insert lost and no row found")
 		}
@@ -273,7 +273,7 @@ type Head struct {
 
 // Heads lists, per class and owner application, the oldest message that is due.
 func (s *Store) Heads(ctx context.Context) ([]Head, error) {
-	rows, err := s.pool.Query(ctx, `SELECT DISTINCT ON (m.priority, m.for_app_id) m.priority, m.for_app_id, a.slug, m.created_at
+	rows, err := s.db.Query(ctx, `SELECT DISTINCT ON (m.priority, m.for_app_id) m.priority, m.for_app_id, a.slug, m.created_at
 		FROM messages m JOIN apps a ON a.id = m.for_app_id
 		WHERE m.status = 'queued' AND m.next_attempt_at <= now()
 			AND (m.priority = 1 OR NOT a.reputation_paused) -- a reputation stop holds everything but CRITICAL
@@ -319,7 +319,7 @@ type Outgoing struct {
 func (s *Store) Claim(ctx context.Context, priority int, forAppID uuid.UUID) (Outgoing, error) {
 	var o Outgoing
 	var tags, carrier, headers []byte
-	err := s.pool.QueryRow(ctx, `UPDATE messages m SET status = 'sending', attempts = attempts + 1, updated_at = now()
+	err := s.db.QueryRow(ctx, `UPDATE messages m SET status = 'sending', attempts = attempts + 1, updated_at = now()
 		FROM apps a
 		WHERE a.id = m.for_app_id AND m.id = (
 			SELECT id FROM messages WHERE status = 'queued' AND priority = $1 AND for_app_id = $2 AND next_attempt_at <= now()
@@ -343,7 +343,7 @@ func (s *Store) Claim(ctx context.Context, priority int, forAppID uuid.UUID) (Ou
 	if err := json.Unmarshal(headers, &o.Headers); err != nil {
 		return o, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT filename, content_type, content FROM message_attachments WHERE message_id = $1 ORDER BY idx`, o.ID)
+	rows, err := s.db.Query(ctx, `SELECT filename, content_type, content FROM message_attachments WHERE message_id = $1 ORDER BY idx`, o.ID)
 	if err != nil {
 		return o, err
 	}
@@ -359,7 +359,7 @@ func (s *Store) Claim(ctx context.Context, priority int, forAppID uuid.UUID) (Ou
 }
 
 func (s *Store) finish(ctx context.Context, id uuid.UUID, set string, event, detail string, args ...any) error {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -388,7 +388,7 @@ func (s *Store) MarkSent(ctx context.Context, id uuid.UUID, sesID string) error 
 // AbortRelay removes a relay message that SES did not take (throttled, transient error): nothing was sent, and the
 // SMTP client retries the transaction later under the same idempotency key.
 func (s *Store) AbortRelay(ctx context.Context, id uuid.UUID) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM messages WHERE id = $1 AND kind = 'relay' AND status = 'sending'`, id)
+	_, err := s.db.Exec(ctx, `DELETE FROM messages WHERE id = $1 AND kind = 'relay' AND status = 'sending'`, id)
 	return err
 }
 
@@ -415,7 +415,7 @@ func (s *Store) Fail(ctx context.Context, id uuid.UUID, status, errText string) 
 func (s *Store) SentInWindow(ctx context.Context, now time.Time) (int, time.Time, error) {
 	var n int
 	var oldest *time.Time
-	err := s.pool.QueryRow(ctx, `SELECT coalesce(sum(recipient_count), 0), min(sent_at) FROM messages
+	err := s.db.QueryRow(ctx, `SELECT coalesce(sum(recipient_count), 0), min(sent_at) FROM messages
 		WHERE sent_at > $1::timestamptz - interval '24 hours'`, now).Scan(&n, &oldest)
 	if err != nil || oldest == nil {
 		return n, time.Time{}, err
@@ -426,7 +426,7 @@ func (s *Store) SentInWindow(ctx context.Context, now time.Time) (int, time.Time
 // BulkInWindow counts the queue's BULK recipients sent in the last 24 hours (relay mail has its own share).
 func (s *Store) BulkInWindow(ctx context.Context, now time.Time) (int, error) {
 	var n int
-	err := s.pool.QueryRow(ctx, `SELECT coalesce(sum(recipient_count), 0) FROM messages
+	err := s.db.QueryRow(ctx, `SELECT coalesce(sum(recipient_count), 0) FROM messages
 		WHERE kind = 'app' AND priority = 3 AND sent_at > $1::timestamptz - interval '24 hours'`, now).Scan(&n)
 	return n, err
 }
@@ -434,7 +434,7 @@ func (s *Store) BulkInWindow(ctx context.Context, now time.Time) (int, error) {
 // SweepStuck fails messages left in "sending" (the leader died mid-call). Their outcome is unknown, so they are not
 // sent again: a lost message is preferred to a duplicate.
 func (s *Store) SweepStuck(ctx context.Context, olderThan time.Duration) (int, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -490,7 +490,7 @@ type MessageView struct {
 func (s *Store) GetMessage(ctx context.Context, appID, id uuid.UUID) (MessageView, error) {
 	var v MessageView
 	var tags []byte
-	err := s.pool.QueryRow(ctx, `SELECT m.id, m.status, m.priority, m.from_addr, m.recipient_domain, a.slug, m.tags, m.created_at,
+	err := s.db.QueryRow(ctx, `SELECT m.id, m.status, m.priority, m.from_addr, m.recipient_domain, a.slug, m.tags, m.created_at,
 			m.sent_at, m.ses_message_id
 		FROM messages m JOIN apps a ON a.id = m.for_app_id WHERE m.id = $1 AND m.app_id = $2`, id, appID).
 		Scan(&v.ID, &v.Status, &v.Priority, &v.FromAddr, &v.RecipientDomain, &v.ForAppSlug, &tags, &v.CreatedAt, &v.SentAt, &v.SESMessageID)
@@ -503,7 +503,7 @@ func (s *Store) GetMessage(ctx context.Context, appID, id uuid.UUID) (MessageVie
 	if err := json.Unmarshal(tags, &v.Tags); err != nil {
 		return v, err
 	}
-	rows, err := s.pool.Query(ctx, `SELECT id, message_id, type, detail, occurred_at FROM events WHERE message_id = $1 ORDER BY id`, id)
+	rows, err := s.db.Query(ctx, `SELECT id, message_id, type, detail, occurred_at FROM events WHERE message_id = $1 ORDER BY id`, id)
 	if err != nil {
 		return v, err
 	}
@@ -520,7 +520,7 @@ func (s *Store) GetMessage(ctx context.Context, appID, id uuid.UUID) (MessageVie
 
 // ListEvents returns the caller's events with id > after, oldest first.
 func (s *Store) ListEvents(ctx context.Context, appID uuid.UUID, after int64, limit int) ([]Event, error) {
-	rows, err := s.pool.Query(ctx, `SELECT id, message_id, type, detail, occurred_at FROM events WHERE app_id = $1 AND id > $2
+	rows, err := s.db.Query(ctx, `SELECT id, message_id, type, detail, occurred_at FROM events WHERE app_id = $1 AND id > $2
 		ORDER BY id LIMIT $3`, appID, after, limit)
 	if err != nil {
 		return nil, err
@@ -542,7 +542,7 @@ func (s *Store) ListEvents(ctx context.Context, appID uuid.UUID, after int64, li
 // TryLease takes or renews the named lease for holder. It returns true while holder owns it.
 func (s *Store) TryLease(ctx context.Context, name, holder string, ttl time.Duration) (bool, error) {
 	var got string
-	err := s.pool.QueryRow(ctx, `INSERT INTO leases (name, holder, expires_at) VALUES ($1, $2, now() + $3::interval)
+	err := s.db.QueryRow(ctx, `INSERT INTO leases (name, holder, expires_at) VALUES ($1, $2, now() + $3::interval)
 		ON CONFLICT (name) DO UPDATE SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
 		WHERE leases.holder = EXCLUDED.holder OR leases.expires_at < now()
 		RETURNING holder`, name, holder, ttl.String()).Scan(&got)
@@ -554,13 +554,13 @@ func (s *Store) TryLease(ctx context.Context, name, holder string, ttl time.Dura
 
 // ReleaseLease gives the lease up (clean shutdown) so another replica takes over at once.
 func (s *Store) ReleaseLease(ctx context.Context, name, holder string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM leases WHERE name = $1 AND holder = $2`, name, holder)
+	_, err := s.db.Exec(ctx, `DELETE FROM leases WHERE name = $1 AND holder = $2`, name, holder)
 	return err
 }
 
 // QueueDepth counts queued messages (due or not) per priority class.
 func (s *Store) QueueDepth(ctx context.Context) (map[int]int, error) {
-	rows, err := s.pool.Query(ctx, `SELECT priority, count(*) FROM messages WHERE status = 'queued' GROUP BY priority`)
+	rows, err := s.db.Query(ctx, `SELECT priority, count(*) FROM messages WHERE status = 'queued' GROUP BY priority`)
 	if err != nil {
 		return nil, err
 	}

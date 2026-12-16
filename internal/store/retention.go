@@ -48,7 +48,7 @@ func (s *Store) Retention(ctx context.Context, now time.Time, dryRun bool) (Rete
 	contentBefore, addrBefore, msgBefore := now.Add(-ContentRetention), now.Add(-AddressRetention), now.Add(-MessageRetention)
 	staleBefore := now.Add(-TransientStaleAge)
 
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return c, err
 	}

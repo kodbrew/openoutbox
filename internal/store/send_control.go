@@ -52,14 +52,14 @@ func nullTime(t time.Time) *time.Time {
 
 // ReadSendControl reads the row without locking it.
 func (s *Store) ReadSendControl(ctx context.Context) (SendControl, error) {
-	return scanSendControl(s.pool.QueryRow(ctx, `SELECT `+sendControlCols+` FROM send_control WHERE id = 1`))
+	return scanSendControl(s.db.QueryRow(ctx, `SELECT `+sendControlCols+` FROM send_control WHERE id = 1`))
 }
 
 // UpdateSendControl locks the row, lets fn change it and writes it back, in one short transaction. lockTimeout bounds
 // the wait for another replica's lock (SET LOCAL: transaction scoped, safe under PgBouncer transaction pooling); a wait
 // past it is an error, and the caller fails closed. changed_at moves only when the state does.
 func (s *Store) UpdateSendControl(ctx context.Context, lockTimeout time.Duration, fn func(*SendControl) error) (SendControl, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return SendControl{}, err
 	}
@@ -92,7 +92,7 @@ func (s *Store) UpdateSendControl(ctx context.Context, lockTimeout time.Duration
 func (s *Store) SentInWindowKind(ctx context.Context, now time.Time, kind string) (int, time.Time, error) {
 	var n int
 	var oldest *time.Time
-	err := s.pool.QueryRow(ctx, `SELECT coalesce(sum(recipient_count), 0), min(sent_at) FROM messages
+	err := s.db.QueryRow(ctx, `SELECT coalesce(sum(recipient_count), 0), min(sent_at) FROM messages
 		WHERE kind = $2 AND sent_at > $1::timestamptz - interval '24 hours'`, now, kind).Scan(&n, &oldest)
 	if err != nil || oldest == nil {
 		return n, time.Time{}, err

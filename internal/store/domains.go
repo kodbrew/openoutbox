@@ -44,7 +44,7 @@ func (s *Store) AllowZone(ctx context.Context, appSlug, zone string) error {
 	if policy.DomainOf("x@"+zone) == "" {
 		return policy.ErrInvalidAddress
 	}
-	tag, err := s.pool.Exec(ctx, `UPDATE apps SET sender_zones = array_append(sender_zones, $2)
+	tag, err := s.db.Exec(ctx, `UPDATE apps SET sender_zones = array_append(sender_zones, $2)
 		WHERE slug = $1 AND NOT ($2 = ANY(sender_zones))`, appSlug, zone)
 	if err == nil && tag.RowsAffected() == 0 {
 		if _, err := s.AppBySlug(ctx, appSlug); err != nil {
@@ -71,7 +71,7 @@ func (s *Store) RegisterSender(ctx context.Context, appSlug, address string) (Se
 		return SenderView{}, err
 	}
 	domain := policy.DomainOf(a)
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return SenderView{}, err
 	}
@@ -118,7 +118,7 @@ func (s *Store) GetSender(ctx context.Context, appSlug, address string) (SenderV
 		return SenderView{}, err
 	}
 	v := SenderView{Address: a}
-	err = scanDomain(s.pool.QueryRow(ctx, `SELECT d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since
+	err = scanDomain(s.db.QueryRow(ctx, `SELECT d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since
 		FROM sender_rules r JOIN apps a ON a.id = r.app_id JOIN domains d ON d.domain = split_part(r.rule, '@', 2)
 		WHERE a.slug = $1 AND r.rule = $2`, appSlug, a), &v.Domain)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -129,7 +129,7 @@ func (s *Store) GetSender(ctx context.Context, appSlug, address string) (SenderV
 
 // ListSenders returns the application's exact-address senders.
 func (s *Store) ListSenders(ctx context.Context, appSlug string) ([]SenderView, error) {
-	rows, err := s.pool.Query(ctx, `SELECT r.rule, d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since
+	rows, err := s.db.Query(ctx, `SELECT r.rule, d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since
 		FROM sender_rules r JOIN apps a ON a.id = r.app_id JOIN domains d ON d.domain = split_part(r.rule, '@', 2)
 		WHERE a.slug = $1 AND r.rule NOT LIKE '*@%' ORDER BY r.rule`, appSlug)
 	if err != nil {
@@ -149,7 +149,7 @@ func (s *Store) ListSenders(ctx context.Context, appSlug string) ([]SenderView, 
 
 // DueDomains returns the domains whose next check is due.
 func (s *Store) DueDomains(ctx context.Context, limit int) ([]Domain, error) {
-	rows, err := s.pool.Query(ctx, `SELECT domain, status, detail, dkim_tokens, checked_at, ready_since FROM domains
+	rows, err := s.db.Query(ctx, `SELECT domain, status, detail, dkim_tokens, checked_at, ready_since FROM domains
 		WHERE next_check_at <= now() ORDER BY next_check_at LIMIT $1`, limit)
 	if err != nil {
 		return nil, err
@@ -168,7 +168,7 @@ func (s *Store) DueDomains(ctx context.Context, limit int) ([]Domain, error) {
 
 // SaveDomainCheck records a check's result and when to look again.
 func (s *Store) SaveDomainCheck(ctx context.Context, d Domain, next time.Duration) error {
-	_, err := s.pool.Exec(ctx, `UPDATE domains SET status = $2, detail = $3, dkim_tokens = $4, checked_at = now(),
+	_, err := s.db.Exec(ctx, `UPDATE domains SET status = $2, detail = $3, dkim_tokens = $4, checked_at = now(),
 		ready_since = CASE WHEN $2 = 'ready' THEN coalesce(ready_since, now()) ELSE NULL END,
 		next_check_at = now() + $5::interval WHERE domain = $1`, d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String())
 	return err

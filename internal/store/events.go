@@ -48,7 +48,7 @@ var eventTypes = map[string]string{
 }
 
 func (s *Store) ApplySESEvent(ctx context.Context, e sesevents.Event) (EventResult, error) {
-	tx, err := s.pool.Begin(ctx)
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return EventResult{}, err
 	}
@@ -172,7 +172,7 @@ func (s *Store) suppressTx(ctx context.Context, tx pgx.Tx, addr, senderDomain, r
 
 // PruneSeenEvents forgets deduplication ids older than the SQS retention.
 func (s *Store) PruneSeenEvents(ctx context.Context, olderThan time.Duration) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM ses_events_seen WHERE seen_at < now() - $1::interval`, olderThan.String())
+	_, err := s.db.Exec(ctx, `DELETE FROM ses_events_seen WHERE seen_at < now() - $1::interval`, olderThan.String())
 	return err
 }
 
@@ -243,7 +243,7 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 	if every == 0 {
 		every = 7 * 24 * time.Hour
 	}
-	rows, err := s.pool.Query(ctx, `SELECT a.slug, a.reputation_paused, a.reputation_reason, coalesce(a.reputation_paused_at < now() - $1::interval, false),
+	rows, err := s.db.Query(ctx, `SELECT a.slug, a.reputation_paused, a.reputation_reason, coalesce(a.reputation_paused_at < now() - $1::interval, false),
 			coalesce(a.reputation_auto_resumed_at > now() - $2::interval, false),
 			count(m.id) FILTER (WHERE m.sent_at IS NOT NULL),
 			count(m.id) FILTER (WHERE m.status = 'bounced'),
@@ -291,7 +291,7 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 				if r.recentAuto {
 					reason += "_repeat" // stopped again within AutoResumeEvery of an automatic resume: an operator decides
 				}
-				if _, err := s.pool.Exec(ctx, `UPDATE apps SET reputation_paused = true, reputation_reason = $2, reputation_paused_at = now()
+				if _, err := s.db.Exec(ctx, `UPDATE apps SET reputation_paused = true, reputation_reason = $2, reputation_paused_at = now()
 					WHERE slug = $1 AND NOT reputation_paused`, r.App, reason); err != nil {
 					return nil, nil, nil, err
 				}
@@ -300,7 +300,7 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 			}
 		case r.Paused && r.longEnough && !r.recentAuto && !strings.HasSuffix(r.reason, "_repeat") && p.over(r.Sent, r.Bounced, r.Complained) == "" &&
 			p.clean(r.h1s, r.h1b, r.h1c) && p.clean(r.h2s, r.h2b, r.h2c):
-			if _, err := s.pool.Exec(ctx, `UPDATE apps SET reputation_paused = false, reputation_reason = '', reputation_paused_at = NULL,
+			if _, err := s.db.Exec(ctx, `UPDATE apps SET reputation_paused = false, reputation_reason = '', reputation_paused_at = NULL,
 				reputation_auto_resumed_at = now() WHERE slug = $1 AND reputation_paused`, r.App); err != nil {
 				return nil, nil, nil, err
 			}
@@ -314,7 +314,7 @@ func (s *Store) Reputation(ctx context.Context, p ReputationPolicy) ([]AppRate, 
 
 // ResetReputation lifts an application's reputation pause.
 func (s *Store) ResetReputation(ctx context.Context, slug string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE apps SET reputation_paused = false, reputation_reason = '', reputation_paused_at = NULL WHERE slug = $1`, slug)
+	tag, err := s.db.Exec(ctx, `UPDATE apps SET reputation_paused = false, reputation_reason = '', reputation_paused_at = NULL WHERE slug = $1`, slug)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}

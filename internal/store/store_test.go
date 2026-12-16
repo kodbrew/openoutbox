@@ -454,3 +454,34 @@ func TestTakeTokens(t *testing.T) {
 		t.Fatal("refill is not capped at the burst")
 	}
 }
+
+func TestInTxRollsBackStoreCalls(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	boom := errors.New("boom")
+	err := f.s.InTx(ctx, func(tx *store.Store) error {
+		if _, err := tx.CreateApp(ctx, store.App{Slug: "rolled", Name: "Rolled"}); err != nil {
+			return err
+		}
+		// A store function with its own transaction runs as a savepoint inside this one.
+		if _, err := tx.RegisterSender(ctx, "rolled", "a@rolled.example"); !errors.Is(err, store.ErrZoneNotAllowed) {
+			t.Errorf("RegisterSender in tx = %v", err)
+		}
+		return boom
+	})
+	if !errors.Is(err, boom) {
+		t.Fatalf("InTx = %v", err)
+	}
+	if _, err := f.s.AppBySlug(ctx, "rolled"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("app survived the rollback: %v", err)
+	}
+	if err := f.s.InTx(ctx, func(tx *store.Store) error {
+		_, err := tx.CreateApp(ctx, store.App{Slug: "kept", Name: "Kept"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.AppBySlug(ctx, "kept"); err != nil {
+		t.Fatalf("committed app missing: %v", err)
+	}
+}
