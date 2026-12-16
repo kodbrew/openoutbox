@@ -117,9 +117,10 @@ services:
     environment:
       <<: *openoutbox-env
       OPENOUTBOX_LISTEN: ":8080"
-      # The admin UI is always on, on its own listener (default :8081). Create the first user with
-      #   docker compose run --rm openoutbox user create -email you@example.com -admin -password-link
-      # and open the printed /admin/setup#... path on http://127.0.0.1:8081. To open it by the server's address,
+      # The admin UI is always on, on its own listener (default :8081). Within 15 minutes of the start, open
+      # http://127.0.0.1:8081/admin/ and create the first admin on its setup screen (restart the service to open the
+      # screen again). Until that admin exists anyone who reaches 8081 can create it: keep it on 127.0.0.1 (as below)
+      # until then. To open it by the server's address,
       # publish "8081:8081" below instead (plain http sends the password unencrypted: only on a trusted network), or
       # put a reverse proxy with TLS in front and list it in OPENOUTBOX_ADMIN_TRUSTED_PROXIES. List the proxy's exact
       # address (give it a fixed address on its network), not a private range: any other host or container in a
@@ -135,7 +136,9 @@ services:
       # OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     ports:
       - "127.0.0.1:8080:8080"
-      - "127.0.0.1:8081:8081"     # admin UI; "8081:8081" to open it by the server's address
+      # Admin UI. Keep 8081 private until the first admin exists: until then anyone who reaches it can create that
+      # admin. Use "8081:8081" (open by the server's address) or route a proxy to it only after setup.
+      - "127.0.0.1:8081:8081"
       # - "587:587"
     depends_on:
       migrate:
