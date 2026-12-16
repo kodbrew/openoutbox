@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils'
 import { BackLink, PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { MessageStatusBadge, ModeBadge } from '@/components/status'
+import { SubjectCell, SubjectHeader, messagesIntro } from '@/components/subject'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
@@ -33,6 +34,7 @@ export function MessagesPage() {
   const search = useSearch({ from: '/app/messages' })
   const navigate = useNavigate()
   const apps = useApps()
+  const isAdmin = useIsAdmin()
   // The recipient stays out of the URL (and so out of history and access logs): it is personal data.
   const [recipient, setRecipient] = useState('')
   const [form, setForm] = useState({
@@ -79,7 +81,7 @@ export function MessagesPage() {
 
   return (
     <>
-      <PageHeader title="Messages" description="Every message with its status and events, newest first. Subjects, addresses and bodies are not listed." />
+      <PageHeader title="Messages" description={messagesIntro(isAdmin)} />
       <Panel className="mb-4">
         <form onSubmit={submit} className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto]" aria-label="Search messages">
           <Field label="Recipient" hint="One exact address.">
@@ -155,6 +157,7 @@ export function MessagesPage() {
             columns={[
               { label: 'Created', bar: 'w-24' },
               { label: 'Application', bar: 'w-16' },
+              ...(isAdmin ? [{ label: 'Subject', bar: 'w-44' }] : []),
               { label: 'From', bar: 'w-40' },
               { label: 'To', bar: 'w-28' },
               { label: 'Status', shape: 'badge' },
@@ -172,6 +175,7 @@ export function MessagesPage() {
                 <tr>
                   <Th>Created</Th>
                   <Th>Application</Th>
+                  <SubjectHeader />
                   <Th>From</Th>
                   <Th>To</Th>
                   <Th>Status</Th>
@@ -190,6 +194,7 @@ export function MessagesPage() {
                       {m.app}
                       {m.caller_app !== m.app && <div className="text-[12px] text-muted">via {m.caller_app}</div>}
                     </Td>
+                    <SubjectCell m={m} />
                     <Td className="max-w-64 truncate font-mono text-[12.5px]">{m.from}</Td>
                     <Td className="font-mono text-[12.5px] whitespace-nowrap">
                       *@{m.recipient_domain}

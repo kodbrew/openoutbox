@@ -1,13 +1,11 @@
 import { cn } from '@/lib/utils'
 
-/** The OpenOutbox mark: an open envelope (the site's favicon), in the OpenOutbox blue. */
+// The brand mark is one asset: web/public/favicon.svg is both the browser tab icon (index.html) and the mark in the
+// sidebar and on the sign-in page. To change the logo, replace that file; the accent colour is --accent in index.css.
+export const MARK_URL = `${import.meta.env.BASE_URL}favicon.svg`
+
 export function Mark({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 32 32" className={cn('size-5 shrink-0', className)} aria-hidden="true">
-      <rect width="32" height="32" rx="7" fill="var(--accent)" />
-      <path d="M6 11l10 7 10-7v10H6z" fill="none" stroke="var(--on-accent)" strokeWidth="2.2" strokeLinejoin="round" />
-    </svg>
-  )
+  return <img src={MARK_URL} alt="" className={cn('size-5 shrink-0', className)} draggable={false} />
 }
 
 export function Logo({ compact, suffix }: { compact?: boolean; suffix?: string }) {

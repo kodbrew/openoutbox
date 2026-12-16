@@ -224,17 +224,22 @@ export function DnsCardView({
                     Add each record at your DNS provider. Some providers want the host only (for example{' '}
                     <code className="font-mono">send</code>) instead of the full name.
                   </li>
-                  <li>
-                    {automationOff
-                      ? 'This server does not run domain checks (it does not send through SES), so an admin sets the status by hand.'
-                      : 'OpenOutbox looks the records up and asks SES about the domain about once a minute while it is pending.'}
-                  </li>
-                  <li>
-                    When every required record shows <strong className="font-medium">ok</strong> and SES has verified the
-                    domain, the status turns from <strong className="font-medium">pending</strong> to{' '}
-                    <strong className="font-medium">ready</strong> by itself. DNS changes can take minutes to a few hours
-                    to show.
-                  </li>
+                  {automationOff ? (
+                    <li data-step="manual">
+                      This server does not run domain checks (it does not send through SES). When every required record
+                      shows <strong className="font-medium">ok</strong> here, an admin sets the status to{' '}
+                      <strong className="font-medium">ready</strong> with <strong className="font-medium">Set status</strong>.
+                      DNS changes can take minutes to a few hours to show; use <strong className="font-medium">Look up again</strong>.
+                    </li>
+                  ) : (
+                    <li data-step="auto">
+                      OpenOutbox looks the records up and asks SES about the domain about once a minute while it is
+                      pending. When every required record shows <strong className="font-medium">ok</strong> and SES has
+                      verified the domain, the status turns from <strong className="font-medium">pending</strong> to{' '}
+                      <strong className="font-medium">ready</strong> by itself. DNS changes can take minutes to a few hours
+                      to show.
+                    </li>
+                  )}
                 </ol>
               </div>
             )}

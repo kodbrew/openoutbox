@@ -181,7 +181,8 @@ function Quota() {
             </div>
           ))}
           <p className="text-[12.5px] text-muted">
-            The relay gets {percent(s.quota.relay_share)} of the account quota; {percent(s.quota.margin)} is kept back as a safety margin.
+            The relay has a fixed daily share of {number(s.quota.relay_daily)} recipients (OPENOUTBOX_RELAY_DAILY). API and SMTP
+            submission get the account quota less that share and a {percent(s.quota.margin)} safety margin.
           </p>
         </div>
       )}

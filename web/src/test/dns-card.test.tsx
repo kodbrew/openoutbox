@@ -87,10 +87,19 @@ describe('DNS setup card', () => {
     expect(viewer).toContain('Look up again')
   })
 
-  it('without domain checks (409), offers a lookup and says the status is set by hand', () => {
+  it('without domain checks (log sender), says an admin sets the status, not that it turns ready by itself', () => {
     const html = render({ automationOff: true })
     expect(html).not.toContain('Check now')
-    expect(html).toContain('sets the status by hand')
+    expect(html).toContain('data-step="manual"')
+    expect(html).not.toContain('data-step="auto"')
+    expect(html).not.toContain('by itself')
+  })
+
+  it('with domain checks (SES), says the status turns ready by itself', () => {
+    const html = render()
+    expect(html).toContain('data-step="auto"')
+    expect(html).not.toContain('data-step="manual"')
+    expect(html).not.toContain('does not run domain checks')
   })
 
   it('notes an identity that already existed in SES', () => {
