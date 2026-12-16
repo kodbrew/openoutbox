@@ -10,9 +10,11 @@ import ReputationGate from './diagrams/ReputationGate.vue'
 import RetentionTimeline from './diagrams/RetentionTimeline.vue'
 import DomainSetup from './diagrams/DomainSetup.vue'
 import Screenshot from './Screenshot.vue'
+import Layout from './Layout.vue'
 
 export default {
   extends: DefaultTheme,
+  Layout,
   enhanceApp({ app }) {
     app.component('SystemContext', SystemContext)
     app.component('FeedbackPath', FeedbackPath)
