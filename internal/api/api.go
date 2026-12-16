@@ -169,6 +169,12 @@ func (s *Server) Send(ctx context.Context, req *connect.Request[mailv1.SendReque
 // Submit validates and queues a message for an authenticated caller. The SMTP submission endpoint uses it too, so both
 // entry points apply the same rules. Errors are *connect.Error whose message is the machine-readable reason.
 func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRequest) (*mailv1.SendResponse, error) {
+	return s.SubmitWith(ctx, s.Store, p, m)
+}
+
+// SubmitWith is Submit on st: the admin panel's test send passes a store bound to its transaction, so the message and
+// the audit row of the send commit together.
+func (s *Server) SubmitWith(ctx context.Context, st *store.Store, p store.Principal, m *mailv1.SendRequest) (*mailv1.SendResponse, error) {
 	if !p.Has("send") {
 		return nil, reason(connect.CodePermissionDenied, "missing_scope_send")
 	}
@@ -178,7 +184,7 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 	}
 	// The caller's sending policy: its sender rules and its default sender (also with on_behalf_of: the rules are the
 	// token's application's).
-	pol, err := s.Store.SenderPolicy(ctx, p.AppSlug)
+	pol, err := st.SenderPolicy(ctx, p.AppSlug)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
 	}
@@ -265,10 +271,10 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 		if !allowed {
 			return nil, reason(connect.CodePermissionDenied, "on_behalf_of_not_allowed")
 		}
-		if owner, err = s.Store.AppBySlug(ctx, obo); err != nil {
+		if owner, err = st.AppBySlug(ctx, obo); err != nil {
 			return nil, reason(connect.CodePermissionDenied, "on_behalf_of_not_allowed")
 		}
-	} else if owner, err = s.Store.AppBySlug(ctx, p.AppSlug); err != nil {
+	} else if owner, err = st.AppBySlug(ctx, p.AppSlug); err != nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
 	}
 
@@ -329,7 +335,7 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, errors.New("marshal"))
 	}
-	res, err := s.Store.Enqueue(ctx, store.NewMessage{
+	res, err := st.Enqueue(ctx, store.NewMessage{
 		AppID: p.AppID, ForAppID: owner.ID, TokenID: p.TokenID, Mode: string(p.Mode), IdempotencyKey: m.GetIdempotencyKey(),
 		RequestHash: store.HashRequest(fingerprint), Priority: prio, RecordOnly: recordOnly, TraceCarrier: obs.Inject(ctx),
 		FromAddr: from, FromName: fromName, ReplyTo: replyTo, Recipients: to, Subject: m.GetSubject(),

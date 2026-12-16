@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { Globe, Pencil, Plus, SlidersHorizontal, TriangleAlert } from 'lucide-react'
+import { Globe, Pencil, Plus, Send, SlidersHorizontal, TriangleAlert } from 'lucide-react'
 import { put, seg } from '@/lib/api'
 import { AdminOnly, useIsAdmin } from '@/lib/session'
 import { useApps, useDomains, domainOf } from '@/lib/queries'
@@ -14,6 +14,7 @@ import { DnsCard, dnsKey } from '@/components/dns-card'
 import { MailFromDialog, MailFromInfo, MailFromRetryDialog } from '@/components/mail-from'
 import { DomainRatesPanel, PurposeAdvice, PurposeDialog } from '@/components/domain-purpose'
 import { purposeLabel } from '@/lib/purpose'
+import { TestSendDialog } from '@/components/test-send'
 import { DomainStatusBadge } from '@/components/status'
 import { Confirm } from '@/components/confirm'
 import { Button } from '@/components/ui/button'
@@ -224,6 +225,7 @@ export function DomainPage() {
   const [mailFromOpen, setMailFromOpen] = useState(false)
   const [retryOpen, setRetryOpen] = useState(false)
   const [purposeOpen, setPurposeOpen] = useState(false)
+  const [testing, setTesting] = useState(false)
   const isAdmin = useIsAdmin()
   const [status, setStatus] = useState<DomainStatus>('pending')
   const d = q.data?.find((x) => x.domain === domain)
@@ -240,6 +242,9 @@ export function DomainPage() {
           <>
             {d && <DomainStatusBadge status={d.status} />}
             <AdminOnly>
+              <Button disabled={!d || !apps.data} onClick={() => setTesting(true)}>
+                <Send /> Send test email
+              </Button>
               <Button
                 disabled={!d}
                 onClick={() => {
@@ -346,6 +351,7 @@ export function DomainPage() {
       </div>
       {d && <MailFromRetryDialog d={d} open={retryOpen} onOpenChange={setRetryOpen} />}
       {d && <PurposeDialog d={d} open={purposeOpen} onOpenChange={setPurposeOpen} />}
+      {d && apps.data && <TestSendDialog apps={users} domain={domain} open={testing} onOpenChange={setTesting} />}
       {d && (
         <MailFromDialog
           d={d}

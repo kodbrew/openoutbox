@@ -337,6 +337,22 @@ func (s *Store) Audit(ctx context.Context, e AuditEntry) error {
 	return err
 }
 
+// RecentActions counts the user's audit rows of action within window, oldest first: how many and when the oldest was
+// written. It first takes a transaction-scoped lock on (user, action), so in a transaction that then writes such a row
+// two requests cannot both pass a limit the count enforces (call it inside InTx). The audit log is shared, so the
+// count holds across every replica.
+func (s *Store) RecentActions(ctx context.Context, userID uuid.UUID, action string, window time.Duration) (int, *time.Time, error) {
+	if _, err := s.db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('openoutbox:' || $1 || ':' || $2::text, 0))`,
+		action, userID); err != nil {
+		return 0, nil, err
+	}
+	var n int
+	var oldest *time.Time
+	err := s.db.QueryRow(ctx, `SELECT count(*), min(at) FROM audit_log WHERE action = $1 AND user_id = $2
+		AND at > now() - $3::interval`, action, userID, window.String()).Scan(&n, &oldest)
+	return n, oldest, err
+}
+
 // AuditFilter selects audit rows; zero fields match everything. BeforeID pages backwards (newest first).
 type AuditFilter struct {
 	Action   string // exact, or a prefix ending in "." ("app.")

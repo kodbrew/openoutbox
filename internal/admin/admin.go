@@ -169,6 +169,7 @@ type Server struct {
 	Resolver   domains.Resolver       // public DNS for the record list (net.DefaultResolver when nil)
 	Region     string                 // SES region (the MX record's value)
 	Retention  retention.Config       // the environment's retention settings (the defaults the table overrides)
+	TestSend   TestSender             // the send path of a test email (api.Server.SubmitWith); nil: test sends are off
 	Now        func() time.Time       // tests
 	limiter    *limiter
 	searches   *rateLimit // searches by address, per user
@@ -221,6 +222,7 @@ func (s *Server) routes() []route {
 		{"POST", a + "/apps/{slug}/reserved", admin, s.reserve},
 		{"DELETE", a + "/apps/{slug}/reserved/{address}", admin, s.unreserve},
 		{"POST", a + "/apps/{slug}/reputation/reset", admin, s.resetReputation},
+		{"POST", a + "/apps/{slug}/test-send", admin, s.testSend},
 
 		{"GET", a + "/domains", viewer, s.listDomains},
 		{"PUT", a + "/domains/{domain}/status", admin, s.setDomainStatus},

@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { AppWindow, AtSign, Gauge, Globe, KeyRound, Lock, Pencil, Plus, RotateCcw, ShieldAlert, Trash2 } from 'lucide-react'
+import { AppWindow, AtSign, Gauge, Globe, KeyRound, Lock, Pencil, Plus, RotateCcw, Send, ShieldAlert, Trash2 } from 'lucide-react'
 import { ApiError, errorMessage, patch, post, del, put, seg } from '@/lib/api'
 import { AdminOnly, useIsAdmin } from '@/lib/session'
 import { domainOf, useApp, useApps, useDomains, useReputation, useTokens } from '@/lib/queries'
@@ -17,6 +17,7 @@ import { isRepeat, resumeRule, snapshotRate, snapshotStopLine, stopReason } from
 import { defaultFromWarning, describeRule, reservedOverlaps, ruleError, shadowedRules } from '@/lib/senders'
 import { OverlapNote } from '@/components/sender-overlaps'
 import { RulePrioritiesDialog, RulePriorityBadge } from '@/components/rule-priorities'
+import { TestSendDialog } from '@/components/test-send'
 import { ReplyToDialog, ReplyToView, SendingDefaultsView, SendingDialog } from '@/components/app-sending'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
@@ -422,6 +423,7 @@ export function AppPage() {
   const [resetting, setResetting] = useState(false)
   const [removing, setRemoving] = useState<{ kind: 'rule' | 'reserved'; value: string } | null>(null)
   const [prioRule, setPrioRule] = useState<string | null>(null)
+  const [testing, setTesting] = useState(false)
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['apps'] })
 
@@ -448,6 +450,9 @@ export function AppPage() {
         description={a && <Mono>{a.slug}</Mono>}
         actions={
           <AdminOnly>
+            <Button onClick={() => setTesting(true)} disabled={!a}>
+              <Send /> Send test email
+            </Button>
             <Button onClick={() => setEditing(true)} disabled={!a}>
               <Pencil /> Edit
             </Button>
@@ -746,6 +751,7 @@ export function AppPage() {
       {a && <AppDialog open={editing} onOpenChange={setEditing} app={a} apps={all.data ?? []} />}
       {a && <SendingDialog open={sendingOpen} onOpenChange={setSendingOpen} app={a} />}
       {a && <ReplyToDialog open={replyToOpen} onOpenChange={setReplyToOpen} app={a} />}
+      {a && <TestSendDialog apps={[a]} open={testing} onOpenChange={setTesting} />}
       {a && prioRule && (
         <RulePrioritiesDialog app={a} rule={prioRule} open={!!prioRule} onOpenChange={(o) => !o && setPrioRule(null)} />
       )}

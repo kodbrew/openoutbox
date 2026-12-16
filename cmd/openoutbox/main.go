@@ -383,7 +383,7 @@ func serve(ctx context.Context) error {
 	}
 	region, _ := env.String("SES_REGION", "eu-central-1")
 	adm := &admin.Server{Store: st, Log: log, Cfg: adminCfg, Control: ctl, Thresholds: feedback.Thresholds{}.Policy(),
-		Domains: prov, Region: region, Retention: retCfg}
+		Domains: prov, Region: region, Retention: retCfg, TestSend: apiSrv.SubmitWith}
 	if adminCfg.OIDC.Issuer != "" {
 		adm.OIDC = auth.NewOIDC(adminCfg.OIDC)
 	}
