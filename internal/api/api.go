@@ -176,11 +176,25 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 	if !idemRe.MatchString(m.GetIdempotencyKey()) {
 		return nil, reason(connect.CodeInvalidArgument, "invalid_idempotency_key")
 	}
-	from, err := policy.NormalizeAddress(m.GetFrom().GetEmail())
+	// The caller's sending policy: its sender rules and its default sender (also with on_behalf_of: the rules are the
+	// token's application's).
+	pol, err := s.Store.SenderPolicy(ctx, p.AppSlug)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
+	}
+	// No From address: the application's default one. No display name: the default one.
+	fromAddr, fromName := m.GetFrom().GetEmail(), m.GetFrom().GetName()
+	if strings.TrimSpace(fromAddr) == "" {
+		fromAddr = pol.DefaultFrom
+	}
+	if fromName == "" {
+		fromName = pol.DefaultFromName
+	}
+	from, err := policy.NormalizeAddress(fromAddr)
 	if err != nil {
 		return nil, reason(connect.CodeInvalidArgument, "invalid_from")
 	}
-	if !cleanText(m.GetFrom().GetName(), maxNameRunes) {
+	if !cleanText(fromName, maxNameRunes) {
 		return nil, reason(connect.CodeInvalidArgument, "invalid_from_name")
 	}
 	if len(m.GetTo()) == 0 || len(m.GetTo()) > maxRecipients {
@@ -257,10 +271,6 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
 	}
 
-	pol, err := s.Store.SenderPolicy(ctx, p.AppSlug)
-	if err != nil {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
-	}
 	if err := pol.Check(from); err != nil {
 		switch {
 		case errors.Is(err, policy.ErrSenderReserved):
@@ -309,7 +319,7 @@ func (s *Server) Submit(ctx context.Context, p store.Principal, m *mailv1.SendRe
 	res, err := s.Store.Enqueue(ctx, store.NewMessage{
 		AppID: p.AppID, ForAppID: owner.ID, TokenID: p.TokenID, Mode: string(p.Mode), IdempotencyKey: m.GetIdempotencyKey(),
 		RequestHash: store.HashRequest(fingerprint), Priority: prio, RecordOnly: recordOnly, TraceCarrier: obs.Inject(ctx),
-		FromAddr: from, FromName: m.GetFrom().GetName(), ReplyTo: replyTo, Recipients: to, Subject: m.GetSubject(),
+		FromAddr: from, FromName: fromName, ReplyTo: replyTo, Recipients: to, Subject: m.GetSubject(),
 		HTML: m.GetHtml(), Text: m.GetText(), Tags: tags, Attachments: atts, Headers: headers,
 		BypassSuppression: m.GetBypassSuppression(), HourlyLimit: owner.HourlyLimit, DailyLimit: owner.DailyLimit,
 	})

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kodbrew/openoutbox/internal/domains"
 	"github.com/kodbrew/openoutbox/internal/obs"
@@ -27,6 +28,8 @@ type appView struct {
 	HourlyLimit        int        `json:"hourly_limit"`
 	DailyLimit         int        `json:"daily_limit"`
 	ActsFor            []string   `json:"acts_for"`
+	DefaultFrom        string     `json:"default_from"`
+	DefaultFromName    string     `json:"default_from_name"`
 	SenderZones        []string   `json:"sender_zones"`
 	SenderRules        []string   `json:"sender_rules"`
 	Reserved           []string   `json:"reserved_addresses"`
@@ -45,7 +48,8 @@ func viewApp(a store.AppInfo) appView {
 		ov = []policy.Overlap{}
 	}
 	return appView{Slug: a.Slug, Name: a.Name, MaxPriority: a.MaxPriority, DefaultPriority: a.DefaultPriority, Weight: a.Weight,
-		HourlyLimit: a.HourlyLimit, DailyLimit: a.DailyLimit, ActsFor: a.ActsFor, SenderZones: a.SenderZones,
+		HourlyLimit: a.HourlyLimit, DailyLimit: a.DailyLimit, ActsFor: a.ActsFor, DefaultFrom: a.DefaultFrom,
+		DefaultFromName: a.DefaultFromName, SenderZones: a.SenderZones,
 		SenderRules: a.Rules, Reserved: a.Reserved, ReputationPaused: a.ReputationPaused, ReputationReason: a.ReputationReason,
 		ReputationPausedAt: a.ReputationPausedAt, CreatedAt: a.CreatedAt, Overlaps: ov}
 }
@@ -83,6 +87,8 @@ type appBody struct {
 	HourlyLimit     *int      `json:"hourly_limit"`
 	DailyLimit      *int      `json:"daily_limit"`
 	ActsFor         *[]string `json:"acts_for"`
+	DefaultFrom     *string   `json:"default_from"`
+	DefaultFromName *string   `json:"default_from_name"`
 }
 
 func (b appBody) apply(a *store.App) {
@@ -102,6 +108,43 @@ func (b appBody) apply(a *store.App) {
 	if b.ActsFor != nil {
 		a.ActsFor = *b.ActsFor
 	}
+	if b.DefaultFrom != nil {
+		a.DefaultFrom = strings.ToLower(strings.TrimSpace(*b.DefaultFrom))
+	}
+	if b.DefaultFromName != nil {
+		a.DefaultFromName = strings.TrimSpace(*b.DefaultFromName)
+	}
+}
+
+// maxFromName is the longest display name, as the send API allows.
+const maxFromName = 100
+
+// checkDefaultFrom: a default From address is a bare address the application's sender rules allow (not one reserved
+// for another application); the display name is one line of at most 100 characters. Only a changed value is checked,
+// so a rule removed later does not block other edits (sending from the default then fails with sender_not_allowed).
+func checkDefaultFrom(r *http.Request, tx *store.Store, before, a store.App) error {
+	if a.DefaultFromName != before.DefaultFromName &&
+		(!utf8.ValidString(a.DefaultFromName) || strings.ContainsAny(a.DefaultFromName, "\r\n\x00") ||
+			utf8.RuneCountInString(a.DefaultFromName) > maxFromName) {
+		return newErr(http.StatusBadRequest, "invalid_default_from_name", "the display name is one line of at most %d characters", maxFromName)
+	}
+	if a.DefaultFrom == "" || a.DefaultFrom == before.DefaultFrom {
+		return nil
+	}
+	if _, err := policy.NormalizeAddress(a.DefaultFrom); err != nil {
+		return newErr(http.StatusBadRequest, "invalid_default_from", "the default From must be a bare address, like noreply@example.com")
+	}
+	pol, err := tx.SenderPolicy(r.Context(), a.Slug)
+	if err != nil {
+		return err
+	}
+	switch err := pol.Allows(a.DefaultFrom); {
+	case errors.Is(err, policy.ErrSenderReserved):
+		return newErr(http.StatusBadRequest, "default_from_not_allowed", "%s is reserved for another application", a.DefaultFrom)
+	case err != nil:
+		return newErr(http.StatusBadRequest, "default_from_not_allowed", "no sender rule of this application allows %s", a.DefaultFrom)
+	}
+	return nil
 }
 
 // checkActsFor: every application named must exist and not be the application itself.
@@ -130,6 +173,9 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) error {
 		b.apply(&a)
 		a.Slug = b.Slug
 		if err := checkActsFor(r, tx, a.Slug, a.ActsFor); err != nil {
+			return audit{}, err
+		}
+		if err := checkDefaultFrom(r, tx, store.App{Slug: a.Slug}, a); err != nil {
 			return audit{}, err
 		}
 		if _, err := tx.CreateApp(r.Context(), a); err != nil {
@@ -163,6 +209,9 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request) error {
 		a := before.App
 		b.apply(&a)
 		if err := checkActsFor(r, tx, a.Slug, a.ActsFor); err != nil {
+			return audit{}, err
+		}
+		if err := checkDefaultFrom(r, tx, before.App, a); err != nil {
 			return audit{}, err
 		}
 		if err := tx.UpdateApp(r.Context(), a); err != nil {

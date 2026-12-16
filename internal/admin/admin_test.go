@@ -1239,3 +1239,65 @@ func TestSenderRulesAndReservedConflicts(t *testing.T) {
 		t.Fatalf("remove: %d %s", w.Code, w.Body)
 	}
 }
+
+// The default From in the panel: it must be an address the application's rules allow, the name one short line; a
+// change is audited with the rest of the application.
+func TestDefaultFromSetting(t *testing.T) {
+	e := newEnv(t)
+	adminS := e.login("root@example.org")
+	patch := func(body map[string]any) *httptest.ResponseRecorder {
+		return e.do(adminS, "PATCH", "/admin/api/apps/acme", body)
+	}
+	cases := []struct {
+		body map[string]any
+		code string
+	}{
+		{map[string]any{"default_from": "Acme <hello@acme.example>"}, "invalid_default_from"},
+		{map[string]any{"default_from": "hello@globex.example"}, "default_from_not_allowed"},
+		{map[string]any{"default_from_name": "two\nlines"}, "invalid_default_from_name"},
+		{map[string]any{"default_from_name": strings.Repeat("ş", 101)}, "invalid_default_from_name"},
+	}
+	for _, c := range cases {
+		if w := patch(c.body); w.Code != 400 || errCode(t, w) != c.code {
+			t.Errorf("%v: %d %s", c.body, w.Code, w.Body)
+		}
+	}
+	// Reserved for another application.
+	if w := e.do(adminS, "POST", "/admin/api/apps", map[string]any{"slug": "beta", "name": "Beta"}); w.Code != 201 {
+		t.Fatal(w.Body)
+	}
+	if w := e.do(adminS, "POST", "/admin/api/apps/beta/reserved", map[string]any{"address": "noreply@acme.example"}); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	if w := patch(map[string]any{"default_from": "noreply@acme.example"}); w.Code != 400 || errCode(t, w) != "default_from_not_allowed" ||
+		!strings.Contains(w.Body.String(), "reserved") {
+		t.Fatalf("reserved default: %d %s", w.Code, w.Body)
+	}
+	// A new application has no rules yet, so it cannot start with a default From.
+	if w := e.do(adminS, "POST", "/admin/api/apps", map[string]any{"slug": "gamma", "default_from": "a@acme.example"}); w.Code != 400 {
+		t.Fatalf("create with a default From: %d %s", w.Code, w.Body)
+	}
+	before := len(e.auditActions())
+	var res struct {
+		App appView `json:"app"`
+	}
+	w := patch(map[string]any{"default_from": " Hello@Acme.example ", "default_from_name": " Acme Destek "})
+	decodeBody(t, w, &res)
+	if w.Code != 200 || res.App.DefaultFrom != "hello@acme.example" || res.App.DefaultFromName != "Acme Destek" {
+		t.Fatalf("set: %d %s", w.Code, w.Body)
+	}
+	if got := e.auditActions(); len(got) != before+1 || got[len(got)-1] != "app.update" {
+		t.Fatalf("audit = %v", got)
+	}
+	// Removing the rule later does not block other edits; clearing the default works.
+	if w := e.do(adminS, "DELETE", "/admin/api/apps/acme/rules/*@acme.example", nil); w.Code != 200 {
+		t.Fatal(w.Body)
+	}
+	if w := patch(map[string]any{"weight": 2}); w.Code != 200 {
+		t.Fatalf("edit after the rule went: %d %s", w.Code, w.Body)
+	}
+	decodeBody(t, patch(map[string]any{"default_from": "", "default_from_name": ""}), &res)
+	if res.App.DefaultFrom != "" || res.App.DefaultFromName != "" {
+		t.Fatalf("cleared = %+v", res.App)
+	}
+}

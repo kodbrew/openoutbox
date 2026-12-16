@@ -34,7 +34,8 @@ export interface Attachment {
 }
 
 export interface Message {
-  from: AddressInput
+  /** Optional when the application has a default From address; a From without a name gets the default name. */
+  from?: AddressInput
   to: AddressInput | AddressInput[]
   replyTo?: AddressInput
   subject: string
@@ -214,10 +215,10 @@ export class Mail {
     const to = (Array.isArray(m.to) ? m.to : [m.to]).map(parseAddress)
     const body: Record<string, unknown> = {
       idempotencyKey: m.idempotencyKey ?? newKey(),
-      from: parseAddress(m.from),
       to,
       subject: m.subject,
     }
+    if (m.from) body.from = parseAddress(m.from)
     if (m.replyTo) body.replyTo = parseAddress(m.replyTo)
     if (m.html) body.html = m.html
     if (m.text) body.text = m.text

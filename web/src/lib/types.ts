@@ -40,6 +40,10 @@ export interface App {
   hourly_limit: number
   daily_limit: number
   acts_for: string[] | null
+  /** Used when a request has no From address ('' = none); it must pass the sender rules. */
+  default_from: string
+  /** Used when a request's From has no display name. */
+  default_from_name: string
   sender_zones: string[] | null
   sender_rules: string[] | null
   reserved_addresses: string[] | null

@@ -3,9 +3,11 @@ package store_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/kodbrew/openoutbox/internal/policy"
+	"github.com/kodbrew/openoutbox/internal/store"
 )
 
 // Prefix rules are stored and read back like the other rules, allow what they should through SenderPolicy, are not
@@ -68,5 +70,37 @@ func TestPrefixRulesAndOverlaps(t *testing.T) {
 	}
 	if owner, err := f.s.ReservedOwner(ctx, "free@acme.example"); err != nil || owner != "" {
 		t.Fatalf("not reserved = %q, %v", owner, err)
+	}
+}
+
+// The default sender is stored with the application, read back everywhere, and handed to the send path in the policy.
+func TestDefaultFromStored(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if a, _ := f.s.AppBySlug(ctx, "acme"); a.DefaultFrom != "" || a.DefaultFromName != "" {
+		t.Fatalf("a new application has a default: %+v", a)
+	}
+	b, err := f.s.CreateApp(ctx, store.App{Slug: "beta", DefaultFrom: "hello@beta.example", DefaultFromName: "Beta"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.s.AppBySlug(ctx, "beta"); got.DefaultFrom != "hello@beta.example" || got.DefaultFromName != "Beta" {
+		t.Fatalf("created = %+v", got)
+	}
+	b.DefaultFrom, b.DefaultFromName = "news@beta.example", "Beta Haber"
+	if err := f.s.UpdateApp(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	info, err := f.s.AppInfoBySlug(ctx, "beta")
+	if err != nil || info.DefaultFrom != "news@beta.example" || info.DefaultFromName != "Beta Haber" {
+		t.Fatalf("info = %+v, %v", info, err)
+	}
+	pol, err := f.s.SenderPolicy(ctx, "beta")
+	if err != nil || pol.DefaultFrom != "news@beta.example" || pol.DefaultFromName != "Beta Haber" {
+		t.Fatalf("policy = %+v, %v", pol, err)
+	}
+	b.DefaultFromName = strings.Repeat("x", 101)
+	if err := f.s.UpdateApp(ctx, b); err == nil {
+		t.Fatal("a display name over 100 characters was stored")
 	}
 }

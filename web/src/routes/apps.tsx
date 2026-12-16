@@ -16,6 +16,7 @@ import { RateMeter } from '@/components/meter'
 import { resumeRule, stopReason } from '@/lib/reputation'
 import { describeRule, reservedOverlaps, ruleError, shadowedRules } from '@/lib/senders'
 import { OverlapNote } from '@/components/sender-overlaps'
+import { SendingDefaultsView, SendingDialog } from '@/components/app-sending'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
@@ -373,6 +374,7 @@ export function AppPage() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const [editing, setEditing] = useState(false)
+  const [sendingOpen, setSendingOpen] = useState(false)
   const [resetting, setResetting] = useState(false)
   const [removing, setRemoving] = useState<{ kind: 'rule' | 'reserved'; value: string } | null>(null)
 
@@ -559,6 +561,27 @@ export function AppPage() {
 
         <Panel className="lg:col-span-2">
           <PanelHeader
+            title="Sending defaults"
+            description="What a request leaves out."
+            actions={
+              <AdminOnly>
+                <Button size="sm" variant="ghost" onClick={() => setSendingOpen(true)} disabled={!a}>
+                  <Pencil /> Edit
+                </Button>
+              </AdminOnly>
+            }
+          />
+          {a ? (
+            <SendingDefaultsView app={a} />
+          ) : (
+            <div className="p-4">
+              <Skeleton className="h-16" />
+            </div>
+          )}
+        </Panel>
+
+        <Panel className="lg:col-span-2">
+          <PanelHeader
             title="Sender domains"
             description="A domain must be ready before mail can be sent from it."
             actions={
@@ -634,6 +657,7 @@ export function AppPage() {
       </div>
 
       {a && <AppDialog open={editing} onOpenChange={setEditing} app={a} apps={all.data ?? []} />}
+      {a && <SendingDialog open={sendingOpen} onOpenChange={setSendingOpen} app={a} />}
       <Confirm
         open={resetting}
         onOpenChange={setResetting}

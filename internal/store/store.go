@@ -76,6 +76,10 @@ type App struct {
 	HourlyLimit     int
 	DailyLimit      int
 	ActsFor         []string
+	// DefaultFrom and DefaultFromName are used by a request without a From address, or without a display name
+	// ("" = no default). DefaultFrom must still pass the sender rules when a message uses it.
+	DefaultFrom     string
+	DefaultFromName string
 	// ReputationPaused is set by the reputation gate (read only; AppBySlug fills it).
 	ReputationPaused bool
 }
@@ -99,17 +103,20 @@ func (s *Store) CreateApp(ctx context.Context, a App) (App, error) {
 	if a.ActsFor == nil {
 		a.ActsFor = []string{}
 	}
-	err := s.db.QueryRow(ctx, `INSERT INTO apps (slug, name, max_priority, default_priority, weight, hourly_limit, daily_limit, acts_for)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-		a.Slug, a.Name, a.MaxPriority, a.DefaultPriority, a.Weight, a.HourlyLimit, a.DailyLimit, a.ActsFor).Scan(&a.ID)
+	err := s.db.QueryRow(ctx, `INSERT INTO apps (slug, name, max_priority, default_priority, weight, hourly_limit, daily_limit, acts_for,
+			default_from, default_from_name)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`,
+		a.Slug, a.Name, a.MaxPriority, a.DefaultPriority, a.Weight, a.HourlyLimit, a.DailyLimit, a.ActsFor,
+		a.DefaultFrom, a.DefaultFromName).Scan(&a.ID)
 	return a, err
 }
 
 func (s *Store) AppBySlug(ctx context.Context, slug string) (App, error) {
 	var a App
 	err := s.db.QueryRow(ctx, `SELECT id, slug, name, max_priority, default_priority, weight, hourly_limit, daily_limit, acts_for,
-		reputation_paused FROM apps WHERE slug = $1`, slug).Scan(&a.ID, &a.Slug, &a.Name, &a.MaxPriority, &a.DefaultPriority, &a.Weight,
-		&a.HourlyLimit, &a.DailyLimit, &a.ActsFor, &a.ReputationPaused)
+		default_from, default_from_name, reputation_paused FROM apps WHERE slug = $1`, slug).Scan(&a.ID, &a.Slug, &a.Name,
+		&a.MaxPriority, &a.DefaultPriority, &a.Weight, &a.HourlyLimit, &a.DailyLimit, &a.ActsFor, &a.DefaultFrom, &a.DefaultFromName,
+		&a.ReputationPaused)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, ErrNotFound
 	}
@@ -241,9 +248,15 @@ func (s *Store) Authenticate(ctx context.Context, secret, wantID string) (Princi
 	return p, nil
 }
 
-// SenderPolicy returns the sending policy of an application (by slug).
+// SenderPolicy returns the sending policy of an application (by slug): its rules, the reserved addresses, the ready
+// domains and its default sender.
 func (s *Store) SenderPolicy(ctx context.Context, appSlug string) (policy.Sender, error) {
 	pol := policy.Sender{App: appSlug, Reserved: map[string]string{}}
+	err := s.db.QueryRow(ctx, `SELECT default_from, default_from_name FROM apps WHERE slug = $1`, appSlug).
+		Scan(&pol.DefaultFrom, &pol.DefaultFromName)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return pol, err
+	}
 	rows, err := s.db.Query(ctx, `SELECT r.rule FROM sender_rules r JOIN apps a ON a.id = r.app_id WHERE a.slug = $1`, appSlug)
 	if err != nil {
 		return pol, err

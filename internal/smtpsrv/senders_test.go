@@ -45,3 +45,37 @@ func TestSubmitPrefixRule(t *testing.T) {
 		}
 	}
 }
+
+func plainMsg(fromHeader, replyTo, msgID string) string {
+	h := "From: " + fromHeader + "\r\nTo: kisi@example.com\r\nSubject: x\r\nMessage-ID: <" + msgID + ">\r\n"
+	if replyTo != "" {
+		h += "Reply-To: " + replyTo + "\r\n"
+	}
+	return h + "Content-Type: text/plain; charset=utf-8\r\n\r\nx\r\n"
+}
+
+// A From header without a display name gets the application's default name; one with a name keeps it.
+func TestSubmitDefaultFromName(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	a := e.auth
+	a.DefaultFrom, a.DefaultFromName = "noreply@example.org", "SSO Bildirim"
+	if err := e.st.UpdateApp(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range []struct{ header, want string }{
+		{"noreply@example.org", "SSO Bildirim"},
+		{"Acme <noreply@example.org>", "Acme"},
+	} {
+		if got := e.submit(t, "noreply@example.org", plainMsg(c.header, "", "n"+string(rune('0'+i)))); got != "ok" {
+			t.Fatalf("%s: %s", c.header, got)
+		}
+		o, err := e.st.Claim(ctx, 1, e.auth.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.FromName != c.want {
+			t.Errorf("%s: queued name %q, want %q", c.header, o.FromName, c.want)
+		}
+	}
+}

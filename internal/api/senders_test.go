@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"connectrpc.com/connect"
+
+	mailv1 "github.com/kodbrew/openoutbox/gen/openoutbox/v1"
 )
 
 func (e *env) rule(t *testing.T, app, rule string) {
@@ -50,4 +52,79 @@ func TestPrefixSenderRule(t *testing.T) {
 			t.Errorf("from %s: %v, want %q", c.from, err, c.reason)
 		}
 	}
+}
+
+func (e *env) setDefaults(t *testing.T, app, from, name string) {
+	t.Helper()
+	a, err := e.st.AppBySlug(context.Background(), app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.DefaultFrom, a.DefaultFromName = from, name
+	if err := e.st.UpdateApp(context.Background(), a); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// queuedFrom returns the From address and display name a message was queued with.
+func (e *env) queuedFrom(t *testing.T, id string) (string, string) {
+	t.Helper()
+	var addr, name string
+	if err := e.st.Pool().QueryRow(context.Background(), `SELECT from_addr, from_name FROM messages WHERE id = $1`, id).
+		Scan(&addr, &name); err != nil {
+		t.Fatal(err)
+	}
+	return addr, name
+}
+
+// The default From: a request without a From address uses the application's default address and name, one with an
+// address but no name gets the default name, and the default still has to pass the sender rules.
+func TestDefaultFrom(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.client("platform")
+	msg := func(key string, from *mailv1.Address) *mailv1.SendRequest {
+		m := send(key, "", "a@example.com")
+		m.From = from
+		return m
+	}
+	// No default yet: a request without From is invalid, as before.
+	if _, err := c.Send(ctx, connect.NewRequest(msg("d0", nil))); !hasReason(err, "invalid_from") {
+		t.Fatalf("no default: %v", err)
+	}
+	e.setDefaults(t, "platform", "hello@acme.example", "Acme Destek")
+	cases := []struct {
+		name               string
+		from               *mailv1.Address
+		wantAddr, wantName string
+	}{
+		{"no from", nil, "hello@acme.example", "Acme Destek"},
+		{"empty from", &mailv1.Address{}, "hello@acme.example", "Acme Destek"},
+		{"name only", &mailv1.Address{Name: "Kampanya"}, "hello@acme.example", "Kampanya"},
+		{"address only", &mailv1.Address{Email: "orders@acme.example"}, "orders@acme.example", "Acme Destek"},
+		{"both", &mailv1.Address{Email: "orders@acme.example", Name: "Orders"}, "orders@acme.example", "Orders"},
+	}
+	for i, tc := range cases {
+		res, err := c.Send(ctx, connect.NewRequest(msg("d"+string(rune('1'+i)), tc.from)))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if a, n := e.queuedFrom(t, res.Msg.GetMessageId()); a != tc.wantAddr || n != tc.wantName {
+			t.Errorf("%s: queued from %q %q, want %q %q", tc.name, a, n, tc.wantAddr, tc.wantName)
+		}
+	}
+	// A default the rules no longer allow (or another application's reserved address) is refused like any sender.
+	e.setDefaults(t, "platform", "billing@globex.example", "")
+	if _, err := c.Send(ctx, connect.NewRequest(msg("d8", nil))); !hasReason(err, "sender_not_allowed") {
+		t.Fatalf("default not allowed: %v", err)
+	}
+	e.setDefaults(t, "globex", "noreply@example.org", "")
+	if _, err := e.client("globex").Send(ctx, connect.NewRequest(msg("d9", nil))); !hasReason(err, "sender_reserved") {
+		t.Fatalf("default reserved for another application: %v", err)
+	}
+}
+
+func hasReason(err error, want string) bool {
+	_, r := codeReason(err)
+	return r == want
 }

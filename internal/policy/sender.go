@@ -137,6 +137,9 @@ type Sender struct {
 	Rules    []Rule            // allowed senders
 	Reserved map[string]string // address → owning application; nobody else may send from it
 	Ready    func(domain string) bool
+	// DefaultFrom and DefaultFromName stand in for a request's missing From address or display name ("" = none).
+	DefaultFrom     string
+	DefaultFromName string
 }
 
 // Allows returns nil when App's rules allow addr and no other application reserved it; the domain's readiness is not

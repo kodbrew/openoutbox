@@ -55,3 +55,25 @@ export const shadowedRules = (app: string, overlaps: Overlap[] | null | undefine
 
 /** The overlaps where another application's rule matches one of app's reserved addresses. */
 export const reservedOverlaps = (app: string, overlaps: Overlap[] | null | undefined) => (overlaps ?? []).filter((o) => o.owner === app)
+
+/** Whether a normalized address matches a sender rule. */
+export function ruleMatches(rule: string, address: string): boolean {
+  const r = rule.toLowerCase()
+  const a = address.toLowerCase()
+  const at = r.lastIndexOf('@')
+  const [local, domain] = [r.slice(0, at), r.slice(at + 1)]
+  const aAt = a.lastIndexOf('@')
+  if (a.slice(aAt + 1) !== domain) return false
+  if (!local.includes('*')) return a === r
+  return a.slice(0, aAt).startsWith(local.slice(0, -1))
+}
+
+/** A warning when the default From is no longer allowed by the application's rules (sending from it fails), or ''. */
+export function defaultFromWarning(app: { slug: string; default_from: string; sender_rules: string[] | null; overlaps: Overlap[] | null }): string {
+  if (!app.default_from) return ''
+  if (shadowedRules(app.slug, app.overlaps).some((o) => o.address === app.default_from))
+    return 'This address is reserved for another application: requests without a From are refused.'
+  if (!(app.sender_rules ?? []).some((r) => ruleMatches(r, app.default_from)))
+    return 'No sender rule allows this address any more: requests without a From are refused.'
+  return ''
+}
