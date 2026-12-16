@@ -71,8 +71,12 @@ file is an error, not a fall-through to the next name.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OPENOUTBOX_CLOUDFLARE_TOKEN` | none | Enables sender domain automation (SES identity and DNS records) and the ACME DNS challenge. With `OPENOUTBOX_SENDER=ses`, the leader sets up registered domains and checks them again every 30 seconds. Domains outside the token's account are set up in the manual DNS mode (you publish the records). |
-| `OPENOUTBOX_DOMAIN_CHECKS` | none | `1`: run the domain automation in the manual DNS mode without a Cloudflare token (needs `OPENOUTBOX_SENDER=ses`). See [AWS setup](/openoutbox/aws-setup/). |
+| `OPENOUTBOX_CLOUDFLARE_TOKEN` | none | Lets the leader write the DNS records of domains in the token's Cloudflare account (auto DNS mode), and enables the ACME DNS challenge. Other domains, and every domain without a token, are in the manual DNS mode: you publish the records. |
+
+With `OPENOUTBOX_SENDER=ses` the leader checks registered domains (every 30 seconds for due ones) in both modes, with no
+further setting. It creates a missing SES identity; in the manual mode an identity that already exists is only read,
+never changed, and the records it asks for follow that identity's settings. See
+[AWS setup](/openoutbox/aws-setup/#domains-on-another-dns-provider-mixed-mode).
 
 ## Data and secrets
 

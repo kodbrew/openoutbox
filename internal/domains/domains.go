@@ -5,9 +5,10 @@
 //     records there: three DKIM CNAMEs, send.<domain> MX and SPF TXT; _dmarc TXT only at the zone apex and only when none
 //     exists (a subdomain inherits the apex policy and never gets a weaker one). An existing record with other content is
 //     never overwritten: the domain is marked broken (dns_conflict) for a person to look at.
-//   - manual: any other domain (or every domain without a Cloudflare token). The leader still creates the SES identity;
-//     the operator publishes the same records (LookupRecords lists them), and the domain stays pending until public
-//     DNS has them.
+//   - manual: any other domain (or every domain without a Cloudflare token). The leader creates the SES identity only
+//     when it is missing; an identity that already exists is only read, never changed, and the records follow its own
+//     settings (its MAIL FROM domain and DKIM tokens). The operator publishes the records (LookupDomain lists them),
+//     and the domain stays pending until public DNS has them.
 //
 // In both modes the status comes from SES: ready when verified, DKIM and MAIL FROM succeeded (and, manual, the records
 // resolve); a ready domain that stops passing is broken.
@@ -135,7 +136,7 @@ func (p *Provisioner) Check(ctx context.Context, d *store.Domain) (time.Duration
 	}
 	// zoneID == "": a manual domain, or an auto one after the Cloudflare token was removed; both are checked in DNS.
 
-	ident, err := p.ensureIdentity(ctx, d)
+	ident, err := p.ensureIdentity(ctx, d, zoneID == "")
 	if err != nil {
 		return 0, err
 	}
@@ -150,7 +151,7 @@ func (p *Provisioner) Check(ctx context.Context, d *store.Domain) (time.Duration
 			return CheckReady, nil
 		}
 	} else {
-		recs, err := LookupRecords(ctx, p.resolver(), d.Domain, p.Region, d.DKIMTokens)
+		recs, err := LookupDomain(ctx, p.resolver(), *d, p.Region)
 		if err != nil {
 			return 0, fmt.Errorf("dns lookup: %w", err)
 		}
@@ -160,7 +161,9 @@ func (p *Provisioner) Check(ctx context.Context, d *store.Domain) (time.Duration
 	// Status from SES (and, manual, from public DNS).
 	verified := ident.VerifiedForSendingStatus
 	dkimOK := ident.DkimAttributes != nil && ident.DkimAttributes.Status == types.DkimStatusSuccess
-	mfOK := ident.MailFromAttributes != nil && ident.MailFromAttributes.MailFromDomainStatus == types.MailFromDomainStatusSuccess
+	// An existing identity without a custom MAIL FROM sends with SES's own; there is nothing to wait for.
+	mfOK := (d.MailFrom != nil && *d.MailFrom == "") ||
+		(ident.MailFromAttributes != nil && ident.MailFromAttributes.MailFromDomainStatus == types.MailFromDomainStatusSuccess)
 	waiting := store.DomainVerifying
 	if zoneID == "" {
 		waiting = store.DomainPending // manual: the operator still has records to publish
@@ -192,11 +195,17 @@ func firstNonEmpty(a, b string) string {
 	return b
 }
 
-// ensureIdentity creates the SES identity (Easy DKIM RSA-2048) when missing and sets its MAIL FROM to send.<domain>;
-// it fills d's DKIM tokens and returns the identity as SES reports it.
-func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain) (*sesv2.GetEmailIdentityOutput, error) {
+// ensureIdentity creates the SES identity (Easy DKIM RSA-2048, MAIL FROM send.<domain>) when it is missing; it fills
+// d's DKIM tokens, MAIL FROM and identity origin and returns the identity as SES reports it.
+//
+// manual (no Cloudflare zone): an identity that already existed at the domain's first check is only read, never
+// changed, so a hand-managed setup stays as it is. An identity OpenOutbox created gets its MAIL FROM only when it has
+// none (a creation interrupted before that step). auto: the MAIL FROM is set to send.<domain>, the records written
+// on Cloudflare.
+func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain, manual bool) (*sesv2.GetEmailIdentityOutput, error) {
 	ident, err := p.SES.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(d.Domain)})
-	if sesNotFound(err) {
+	switch {
+	case sesNotFound(err):
 		out, cerr := p.SES.CreateEmailIdentity(ctx, &sesv2.CreateEmailIdentityInput{
 			EmailIdentity:         aws.String(d.Domain),
 			DkimSigningAttributes: &types.DkimSigningAttributes{NextSigningKeyLength: types.DkimSigningKeyLengthRsa2048Bit},
@@ -204,11 +213,18 @@ func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain) (*ses
 		if cerr != nil {
 			return nil, fmt.Errorf("create identity: %w", cerr)
 		}
+		d.IdentityOrigin = store.IdentityCreated
 		p.Log.InfoContext(ctx, "ses identity created", slog.String("domain", d.Domain), slog.String("event", "domain.identity_created"))
 		if out.DkimAttributes != nil {
 			d.DKIMTokens = out.DkimAttributes.Tokens
 		}
 		ident, err = p.SES.GetEmailIdentity(ctx, &sesv2.GetEmailIdentityInput{EmailIdentity: aws.String(d.Domain)})
+	case err == nil && d.IdentityOrigin == "":
+		d.IdentityOrigin = store.IdentityExisting
+		if manual {
+			p.Log.InfoContext(ctx, "ses identity exists: it is read, not changed", slog.String("domain", d.Domain),
+				slog.String("event", "domain.identity_existing"))
+		}
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get identity: %w", err)
@@ -216,15 +232,25 @@ func (p *Provisioner) ensureIdentity(ctx context.Context, d *store.Domain) (*ses
 	if ident.DkimAttributes != nil && len(ident.DkimAttributes.Tokens) > 0 {
 		d.DKIMTokens = ident.DkimAttributes.Tokens
 	}
-	mailFrom := MailFrom(d.Domain)
-	if ident.MailFromAttributes == nil || aws.ToString(ident.MailFromAttributes.MailFromDomain) != mailFrom {
+	current := ""
+	if ident.MailFromAttributes != nil {
+		current = aws.ToString(ident.MailFromAttributes.MailFromDomain)
+	}
+	want := MailFrom(d.Domain)
+	set := current != want
+	if manual {
+		set = d.IdentityOrigin == store.IdentityCreated && current == ""
+	}
+	if set {
 		if _, err := p.SES.PutEmailIdentityMailFromAttributes(ctx, &sesv2.PutEmailIdentityMailFromAttributesInput{
-			EmailIdentity: aws.String(d.Domain), MailFromDomain: aws.String(mailFrom),
+			EmailIdentity: aws.String(d.Domain), MailFromDomain: aws.String(want),
 			BehaviorOnMxFailure: types.BehaviorOnMxFailureUseDefaultValue,
 		}); err != nil {
 			return nil, fmt.Errorf("mail from: %w", err)
 		}
+		current = want
 	}
+	d.MailFrom = &current
 	return ident, nil
 }
 

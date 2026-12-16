@@ -49,14 +49,22 @@ func (nxResolver) LookupCNAME(_ context.Context, h string) (string, error) { ret
 func (nxResolver) LookupMX(_ context.Context, n string) ([]*net.MX, error) { return nil, nx(n) }
 func (nxResolver) LookupTXT(_ context.Context, n string) ([]string, error) { return nil, nx(n) }
 
-type fakeSES struct{ created int }
+type fakeSES struct {
+	created  int
+	puts     int
+	mailFrom string // "" = send.acme.example
+}
 
 func (f *fakeSES) GetEmailIdentity(context.Context, *sesv2.GetEmailIdentityInput, ...func(*sesv2.Options)) (*sesv2.GetEmailIdentityOutput, error) {
 	if f.created == 0 {
 		return nil, &types.NotFoundException{Message: aws.String("none")}
 	}
+	mf := f.mailFrom
+	if mf == "" {
+		mf = "send.acme.example"
+	}
 	return &sesv2.GetEmailIdentityOutput{DkimAttributes: &types.DkimAttributes{Status: types.DkimStatusPending, Tokens: []string{"k1", "k2", "k3"}},
-		MailFromAttributes: &types.MailFromAttributes{MailFromDomain: aws.String("send.acme.example")}}, nil
+		MailFromAttributes: &types.MailFromAttributes{MailFromDomain: aws.String(mf)}}, nil
 }
 
 func (f *fakeSES) CreateEmailIdentity(context.Context, *sesv2.CreateEmailIdentityInput, ...func(*sesv2.Options)) (*sesv2.CreateEmailIdentityOutput, error) {
@@ -65,6 +73,7 @@ func (f *fakeSES) CreateEmailIdentity(context.Context, *sesv2.CreateEmailIdentit
 }
 
 func (f *fakeSES) PutEmailIdentityMailFromAttributes(context.Context, *sesv2.PutEmailIdentityMailFromAttributesInput, ...func(*sesv2.Options)) (*sesv2.PutEmailIdentityMailFromAttributesOutput, error) {
+	f.puts++
 	return &sesv2.PutEmailIdentityMailFromAttributesOutput{}, nil
 }
 
@@ -584,6 +593,32 @@ func TestDomainDNSAndCheck(t *testing.T) {
 	decodeBody(t, e.do(viewS, "GET", "/admin/api/domains/acme.example/dns", nil), &res)
 	if len(res.Records) != 6 { // MX, SPF, three DKIM, DMARC
 		t.Fatalf("records after the identity exists: %+v", res.Records)
+	}
+}
+
+// An identity that existed before the first check keeps its own MAIL FROM: the record list (the UI's DNS card) asks
+// for the MX and SPF records of that domain, and the domain says the identity is an existing one.
+func TestDomainDNSExistingIdentity(t *testing.T) {
+	e := newEnv(t)
+	adminS := e.login("root@example.org")
+	ses := &fakeSES{created: 1, mailFrom: "mail.acme.example"} // exists already
+	e.srv.Domains = &domains.Provisioner{SES: ses, Store: e.st, Log: discard(), Resolver: nxResolver{}}
+	if w := e.do(adminS, "POST", "/admin/api/domains/acme.example/dns/check", map[string]any{}); w.Code != 200 {
+		t.Fatalf("check: %d %s", w.Code, w.Body)
+	}
+	if ses.created != 1 || ses.puts != 0 {
+		t.Fatalf("existing identity changed: created %d puts %d", ses.created, ses.puts)
+	}
+	var res struct {
+		Domain  domainView             `json:"domain"`
+		Records []domains.RecordStatus `json:"records"`
+	}
+	decodeBody(t, e.do(adminS, "GET", "/admin/api/domains/acme.example/dns", nil), &res)
+	if !res.Domain.IdentityExisting || res.Domain.MailFrom != "mail.acme.example" {
+		t.Fatalf("domain view: %+v", res.Domain)
+	}
+	if len(res.Records) < 2 || res.Records[0].Name != "mail.acme.example" || res.Records[1].Name != "mail.acme.example" {
+		t.Fatalf("records: %+v", res.Records)
 	}
 }
 

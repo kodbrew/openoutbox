@@ -311,10 +311,10 @@ func serve(ctx context.Context) error {
 	}
 	// Sender domains: with SES, the leader sets up registered domains and checks them again. With a Cloudflare token it
 	// writes the records of domains in the token's account (auto); every other domain is manual (the operator publishes
-	// the records, the leader looks them up). Without a token the checks run only with OPENOUTBOX_DOMAIN_CHECKS=1, so a
-	// deployment that manages its domains by hand (admin domain-set) is not touched.
+	// the records, the leader looks them up). A manual domain's SES identity is created only when missing: one that
+	// exists (a deployment that set up its domains by hand) is only read, never changed.
 	var prov *domains.Provisioner
-	if cfToken, _ := env.String("CLOUDFLARE_TOKEN", ""); sesDomains != nil && (cfToken != "" || env.Get("DOMAIN_CHECKS") == "1") {
+	if cfToken, _ := env.String("CLOUDFLARE_TOKEN", ""); sesDomains != nil {
 		region, _ := env.String("SES_REGION", "eu-central-1")
 		prov = &domains.Provisioner{SES: sesDomains, Store: st, Log: log, Region: region}
 		if cfToken != "" {
@@ -562,7 +562,7 @@ func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 			return fmt.Errorf("domain %q: %w", *domain, err)
 		}
 		region, _ := env.String("SES_REGION", "eu-central-1")
-		recs, err := domains.LookupRecords(ctx, net.DefaultResolver, dom.Domain, region, dom.DKIMTokens)
+		recs, err := domains.LookupDomain(ctx, net.DefaultResolver, dom, region)
 		if err != nil {
 			return err
 		}
@@ -573,6 +573,9 @@ func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 		fmt.Fprintf(out, "%s: status %s %s, dns mode %s\n", dom.Domain, dom.Status, dom.Detail, mode)
 		if len(dom.DKIMTokens) == 0 {
 			fmt.Fprintln(out, "the SES identity is not created yet: the DKIM records appear after the domain's first check")
+		}
+		if dom.IdentityOrigin == store.IdentityExisting {
+			fmt.Fprintln(out, "the SES identity existed already: OpenOutbox uses its current settings and does not change them")
 		}
 		tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "TYPE\tNAME\tVALUE\tSTATUS")

@@ -38,7 +38,19 @@ type Domain struct {
 	CheckedAt  *time.Time
 	ReadySince *time.Time
 	DNSMode    string // DNSAuto, DNSManual or "" (decided at the next check)
+	// MailFrom is the SES identity's MAIL FROM domain as the last check read it: nil before the identity was read
+	// (send.<domain> is expected), "" when the identity has no custom MAIL FROM.
+	MailFrom *string
+	// IdentityOrigin says who made the SES identity: IdentityCreated (OpenOutbox), IdentityExisting (it existed at the
+	// domain's first check) or "" (not read yet). A manual domain's existing identity is never changed.
+	IdentityOrigin string
 }
+
+// SES identity origins (domains.identity_origin).
+const (
+	IdentityCreated  = "created"
+	IdentityExisting = "existing"
+)
 
 type SenderView struct {
 	Address string
@@ -114,10 +126,15 @@ func (s *Store) RegisterSender(ctx context.Context, appSlug, address string) (Se
 	return s.GetSender(ctx, appSlug, a)
 }
 
-const domainCols = `d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since, coalesce(d.dns_mode, '')`
+const domainCols = `d.domain, d.status, d.detail, d.dkim_tokens, d.checked_at, d.ready_since, coalesce(d.dns_mode, ''),
+	d.mail_from, coalesce(d.identity_origin, '')`
+
+func domainDest(d *Domain) []any {
+	return []any{&d.Domain, &d.Status, &d.Detail, &d.DKIMTokens, &d.CheckedAt, &d.ReadySince, &d.DNSMode, &d.MailFrom, &d.IdentityOrigin}
+}
 
 func scanDomain(row pgx.Row, d *Domain) error {
-	return row.Scan(&d.Domain, &d.Status, &d.Detail, &d.DKIMTokens, &d.CheckedAt, &d.ReadySince, &d.DNSMode)
+	return row.Scan(domainDest(d)...)
 }
 
 // DomainByName returns one domain.
@@ -176,7 +193,7 @@ func (s *Store) ListSenders(ctx context.Context, appSlug string) ([]SenderView, 
 	var out []SenderView
 	for rows.Next() {
 		var v SenderView
-		if err := rows.Scan(&v.Address, &v.Domain.Domain, &v.Status, &v.Detail, &v.DKIMTokens, &v.CheckedAt, &v.ReadySince, &v.DNSMode); err != nil {
+		if err := rows.Scan(append([]any{&v.Address}, domainDest(&v.Domain)...)...); err != nil {
 			return nil, err
 		}
 		out = append(out, v)
@@ -203,11 +220,13 @@ func (s *Store) DueDomains(ctx context.Context, limit int) ([]Domain, error) {
 	return out, rows.Err()
 }
 
-// SaveDomainCheck records a check's result (status, detail, DKIM tokens, DNS mode) and when to look again.
+// SaveDomainCheck records a check's result (status, detail, DKIM tokens, DNS mode, the identity's MAIL FROM and
+// origin) and when to look again.
 func (s *Store) SaveDomainCheck(ctx context.Context, d Domain, next time.Duration) error {
 	_, err := s.db.Exec(ctx, `UPDATE domains SET status = $2, detail = $3, dkim_tokens = $4, checked_at = now(),
 		ready_since = CASE WHEN $2 = 'ready' THEN coalesce(ready_since, now()) ELSE NULL END,
-		next_check_at = now() + $5::interval, dns_mode = coalesce(NULLIF($6, ''), dns_mode) WHERE domain = $1`,
-		d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String(), d.DNSMode)
+		next_check_at = now() + $5::interval, dns_mode = coalesce(NULLIF($6, ''), dns_mode),
+		mail_from = coalesce($7, mail_from), identity_origin = coalesce(NULLIF($8, ''), identity_origin) WHERE domain = $1`,
+		d.Domain, d.Status, d.Detail, d.DKIMTokens, next.String(), d.DNSMode, d.MailFrom, d.IdentityOrigin)
 	return err
 }

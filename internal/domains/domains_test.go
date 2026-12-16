@@ -27,6 +27,7 @@ type fakeSES struct {
 	verified bool
 	mailFrom string
 	created  int
+	puts     int // PutEmailIdentityMailFromAttributes calls
 }
 
 func (f *fakeSES) GetEmailIdentity(_ context.Context, in *sesv2.GetEmailIdentityInput, _ ...func(*sesv2.Options)) (*sesv2.GetEmailIdentityOutput, error) {
@@ -59,6 +60,7 @@ func (f *fakeSES) PutEmailIdentityMailFromAttributes(_ context.Context, in *sesv
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mailFrom = aws.ToString(in.MailFromDomain)
+	f.puts++
 	return &sesv2.PutEmailIdentityMailFromAttributesOutput{}, nil
 }
 
@@ -456,5 +458,99 @@ func TestSubdomainGetsNoDMARC(t *testing.T) {
 	}
 	if !dns.has("MX", "send.news.acme.example", "feedback-smtp.eu-central-1.amazonses.com") {
 		t.Fatalf("subdomain MAIL FROM not set up: %+v", dns.records)
+	}
+}
+
+// A manual domain whose SES identity already exists (set up by hand, with another MAIL FROM) is only read: no write
+// call reaches SES, and the records asked for follow the identity's own MAIL FROM.
+func TestManualExistingIdentityIsNotModified(t *testing.T) {
+	st, p, ses, _ := setup(t)
+	ctx := context.Background()
+	p.DNS = nil // no Cloudflare token: every domain is manual, and the checks still run
+	res := newResolver()
+	p.Resolver = res
+	ses.exists, ses.verified, ses.mailFrom = true, true, "bounce.elsewhere.example"
+	if _, err := st.RegisterSender(ctx, "platform", "a@elsewhere.example"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := st.Pool().Exec(ctx, `UPDATE domains SET next_check_at = now()`); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.RunDue(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ses.created != 0 || ses.puts != 0 || ses.mailFrom != "bounce.elsewhere.example" {
+		t.Fatalf("an existing identity was changed: created %d, mail from puts %d, mail from %q", ses.created, ses.puts, ses.mailFrom)
+	}
+	d, err := st.DomainByName(ctx, "elsewhere.example")
+	if err != nil || d.IdentityOrigin != store.IdentityExisting || d.MailFrom == nil || *d.MailFrom != "bounce.elsewhere.example" {
+		t.Fatalf("domain = %+v, %v", d, err)
+	}
+	if d.Status != store.DomainPending || d.Detail != "dns_missing:bounce.elsewhere.example" {
+		t.Fatalf("records missing: %+v", d)
+	}
+	recs := domains.ExpectedRecords(d, "")
+	if recs[0].Type != "MX" || recs[0].Name != "bounce.elsewhere.example" || recs[1].Name != "bounce.elsewhere.example" {
+		t.Fatalf("expected records: %+v", recs)
+	}
+	for _, r := range recs {
+		if r.Name == "send.elsewhere.example" {
+			t.Fatalf("asked for send.<domain> although the identity uses another MAIL FROM: %+v", recs)
+		}
+	}
+	res.publish(recs)
+	got, err := p.CheckNow(ctx, d.Domain)
+	if err != nil || got.Status != store.DomainReady {
+		t.Fatalf("after the records = %+v, %v", got, err)
+	}
+	if ses.created != 0 || ses.puts != 0 {
+		t.Fatalf("an existing identity was changed: created %d, puts %d", ses.created, ses.puts)
+	}
+
+	// An existing identity without a custom MAIL FROM: no MX / SPF records are asked for, and it can be ready.
+	ses.mailFrom = ""
+	if err := st.AllowZone(ctx, "platform", "third.example"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RegisterSender(ctx, "platform", "a@third.example"); err != nil {
+		t.Fatal(err)
+	}
+	third, err := st.DomainByName(ctx, "third.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	third.MailFrom, third.DKIMTokens = new(string), []string{"tok1", "tok2", "tok3"}
+	res.publish(domains.ExpectedRecords(third, ""))
+	if got, err := p.CheckNow(ctx, "third.example"); err != nil || got.Status != store.DomainReady || got.MailFrom == nil || *got.MailFrom != "" {
+		t.Fatalf("no custom MAIL FROM = %+v, %v", got, err)
+	}
+	if ses.created != 0 || ses.puts != 0 {
+		t.Fatalf("an existing identity was changed: created %d, puts %d", ses.created, ses.puts)
+	}
+}
+
+// Without a Cloudflare token a missing identity is created, with Easy DKIM and MAIL FROM send.<domain>, once.
+func TestManualMissingIdentityIsCreated(t *testing.T) {
+	st, p, ses, _ := setup(t)
+	ctx := context.Background()
+	p.DNS = nil
+	p.Resolver = newResolver()
+	if _, err := st.RegisterSender(ctx, "platform", "a@elsewhere.example"); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := st.Pool().Exec(ctx, `UPDATE domains SET next_check_at = now()`); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.RunDue(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, _ := st.DomainByName(ctx, "elsewhere.example")
+	if ses.created != 1 || ses.puts != 1 || ses.mailFrom != "send.elsewhere.example" || d.IdentityOrigin != store.IdentityCreated ||
+		d.MailFrom == nil || *d.MailFrom != "send.elsewhere.example" || len(d.DKIMTokens) != 3 {
+		t.Fatalf("created %d, puts %d, mail from %q, domain %+v", ses.created, ses.puts, ses.mailFrom, d)
 	}
 }

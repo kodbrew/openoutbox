@@ -41,6 +41,11 @@ ways.
    openoutbox admin domain-set -domain <DOMAIN> -status ready
    ```
 
+With `OPENOUTBOX_SENDER=ses` the leader then checks the domain like any manual domain (see mixed mode below). It only
+reads an identity you created, never changes it, and follows its settings: the `MX` and SPF records it looks for are
+those of your MAIL FROM domain, whatever its name, and none when you set no custom MAIL FROM. While SES and public DNS
+agree the domain stays `ready`; when they stop agreeing it becomes `broken`.
+
 With the AWS CLI, steps 1 and 2 are:
 
 ```sh
@@ -72,11 +77,15 @@ its own sender addresses through `DomainService.RegisterSender` (allowed zones a
 
 #### Domains on another DNS provider (mixed mode)
 
-Each domain has a DNS mode, decided at its first check: `auto` when the token can see the domain's Cloudflare zone,
-`manual` otherwise. A manual domain is set up like an automatic one, except for the DNS records:
+Each domain has a DNS mode, decided at its first check: `auto` when a Cloudflare token can see the domain's zone,
+`manual` otherwise (without a token every domain is manual). The checks run whenever `OPENOUTBOX_SENDER=ses`; there is
+no other switch. A manual domain is set up like an automatic one, except for the DNS records:
 
-1. OpenOutbox creates the SES identity (Easy DKIM, RSA 2048-bit) and sets the MAIL FROM domain to `send.<DOMAIN>`;
-2. you publish the records it lists (the same records option B writes on Cloudflare);
+1. when the domain has no SES identity yet, OpenOutbox creates it (Easy DKIM, RSA 2048-bit) and sets the MAIL FROM
+   domain to `send.<DOMAIN>`. An identity that already exists is only read and never changed: no MAIL FROM, DKIM or other
+   attribute is touched, and the records below follow its own settings (its MAIL FROM domain, or no `MX` and SPF records
+   when it has no custom MAIL FROM);
+2. you publish the records it lists (for an identity it created, the same records option B writes on Cloudflare);
 3. the leader looks the records up in public DNS on its usual schedule and marks the domain `ready` once they resolve
    and SES reports the identity verified, with DKIM and MAIL FROM successful. Until then the domain stays `pending`, with
    the first missing record in its detail (for example `dns_missing:send.<DOMAIN>`).
@@ -90,17 +99,16 @@ openoutbox admin domain-dns -domain <DOMAIN>
 | Name | Type | Value |
 |---|---|---|
 | `<token>._domainkey.<DOMAIN>` (three) | CNAME | `<token>.dkim.amazonses.com` |
-| `send.<DOMAIN>` | MX | `10 feedback-smtp.<REGION>.amazonses.com` |
-| `send.<DOMAIN>` | TXT | `v=spf1 include:amazonses.com ~all` |
+| `send.<DOMAIN>` (or the existing identity's MAIL FROM domain) | MX | `10 feedback-smtp.<REGION>.amazonses.com` |
+| `send.<DOMAIN>` (or the existing identity's MAIL FROM domain) | TXT | `v=spf1 include:amazonses.com ~all` |
 | `_dmarc.<DOMAIN>` | TXT | `v=DMARC1; p=none;`, listed only when neither the domain nor a parent domain has a DMARC record; recommended, not required |
 
 The DKIM tokens come from SES, so the CNAME records appear after the domain's first check. The admin API has the same
 list (`GET /admin/api/domains/<DOMAIN>/dns`) and a "check now" (`POST /admin/api/domains/<DOMAIN>/dns/check`).
 
-Without a Cloudflare token every domain is manual. The checks then run only with `OPENOUTBOX_DOMAIN_CHECKS=1` (and
-`OPENOUTBOX_SENDER=ses`); without it, OpenOutbox does not touch SES identities and you mark domains `ready` by hand as in
-option A. There is no switch to use the token only for the SMTP certificate (`OPENOUTBOX_SMTP_ACME=1`): with
-`OPENOUTBOX_SENDER=ses`, setting it turns the domain automation on.
+The admin UI shows the same list on the domain's page, with a copy button for each value. There is no switch to use the
+Cloudflare token only for the SMTP certificate (`OPENOUTBOX_SMTP_ACME=1`): with `OPENOUTBOX_SENDER=ses`, setting it
+turns the Cloudflare automation on.
 
 The Cloudflare API token needs **Zone: Read** and **DNS: Edit**, limited to the zones you send from. OpenOutbox writes
 only these records, and refuses any other name or type before calling Cloudflare:
@@ -270,13 +278,13 @@ What each statement is for:
 | `SendFromOwnIdentities` | SES v2 `SendEmail` (raw MIME) | always, with `OPENOUTBOX_SENDER=ses` |
 | `ReadAccountQuota` | SES v2 `GetAccount` (24-hour quota) | always, with `OPENOUTBOX_SENDER=ses`; this action does not take a resource |
 | `ReadFeedbackQueue` | SQS `ReceiveMessage`, `DeleteMessage` | with `OPENOUTBOX_SQS_QUEUE_URL` |
-| `OptionalDomainAutomation` | SES v2 `GetEmailIdentity`, `CreateEmailIdentity`, `PutEmailIdentityMailFromAttributes` | only with the domain automation (option B, or `OPENOUTBOX_DOMAIN_CHECKS=1`); remove it otherwise |
+| `OptionalDomainAutomation` | SES v2 `GetEmailIdentity`, `CreateEmailIdentity`, `PutEmailIdentityMailFromAttributes` | the domain checks, with `OPENOUTBOX_SENDER=ses`. `GetEmailIdentity` is always used; the other two only when OpenOutbox creates an identity (option B, or a manual domain without one). Without them, domains whose identities you create yourself still work |
 
 Notes:
 
 - OpenOutbox sends with the SES v2 `SendEmail` call and raw content. `ses:SendRawEmail` is listed next to
   `ses:SendEmail` so raw sends are allowed whichever of the two IAM evaluates; remove it only after testing.
-- With the domain automation, new domains are not known in advance. Either use `identity/*` in the first statement
+- When OpenOutbox creates identities, new domains are not known in advance. Either use `identity/*` in the first statement
   too, or add each domain before you register it. With `identity/*`, OpenOutbox may send from every identity in the
   account and region. To keep that small, run OpenOutbox in a dedicated AWS account (or one used only for SES).
 - OpenOutbox makes no SNS calls. The configuration set publishes to SNS, and SNS writes to SQS, under their own

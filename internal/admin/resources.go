@@ -258,11 +258,21 @@ type domainView struct {
 	CheckedAt  *time.Time `json:"checked_at"`
 	ReadySince *time.Time `json:"ready_since"`
 	Identity   bool       `json:"ses_identity"` // DKIM tokens known: the SES identity exists
+	// MailFrom is the MAIL FROM domain the records are for: the identity's own once it was read ("" when it has none),
+	// send.<domain> before.
+	MailFrom string `json:"mail_from"`
+	// IdentityExisting: the SES identity existed before OpenOutbox's first check; a manual domain's is never changed.
+	IdentityExisting bool `json:"identity_existing"`
 }
 
 func viewDomain(d store.Domain) domainView {
+	mf := domains.MailFrom(d.Domain)
+	if d.MailFrom != nil {
+		mf = *d.MailFrom
+	}
 	return domainView{Domain: d.Domain, Status: d.Status, Detail: d.Detail, DNSMode: d.DNSMode, CheckedAt: d.CheckedAt,
-		ReadySince: d.ReadySince, Identity: len(d.DKIMTokens) > 0}
+		ReadySince: d.ReadySince, Identity: len(d.DKIMTokens) > 0, MailFrom: mf,
+		IdentityExisting: d.IdentityOrigin == store.IdentityExisting}
 }
 
 func (s *Server) listDomains(w http.ResponseWriter, r *http.Request) error {
@@ -331,7 +341,7 @@ func (s *Server) domainDNS(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	recs, err := domains.LookupRecords(r.Context(), s.resolver(), d.Domain, s.Region, d.DKIMTokens)
+	recs, err := domains.LookupDomain(r.Context(), s.resolver(), d, s.Region)
 	if err != nil {
 		return newErr(http.StatusBadGateway, "dns_lookup_failed", "the DNS lookup failed; try again")
 	}
@@ -343,7 +353,7 @@ func (s *Server) domainDNS(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) checkDomain(w http.ResponseWriter, r *http.Request) error {
 	if s.Domains == nil {
 		return newErr(http.StatusConflict, "automation_off",
-			"the domain automation is off (it needs OPENOUTBOX_SENDER=ses and a Cloudflare token or OPENOUTBOX_DOMAIN_CHECKS=1)")
+			"the domain checks are off (they run with OPENOUTBOX_SENDER=ses)")
 	}
 	name := strings.ToLower(r.PathValue("domain"))
 	before, err := s.Store.DomainByName(r.Context(), name)

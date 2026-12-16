@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/kodbrew/openoutbox/internal/cloudflare"
+	"github.com/kodbrew/openoutbox/internal/store"
 )
 
 // Record values. The Cloudflare path writes these and the manual path asks the operator for the same ones: both come
@@ -38,9 +39,26 @@ func regionOr(region string) string {
 // Records returns the records every sender domain needs: send.<domain> MX (the region's SES feedback host) and SPF
 // TXT, and one DKIM CNAME per SES Easy DKIM token. DMARC is not here: it is written (or asked for) only when missing.
 func Records(domain, region string, dkimTokens []string) []Record {
-	out := []Record{
-		{Type: "MX", Name: MailFrom(domain), Value: "feedback-smtp." + regionOr(region) + ".amazonses.com", Priority: MXPriority},
-		{Type: "TXT", Name: MailFrom(domain), Value: SPFValue},
+	return recordsFor(domain, MailFrom(domain), region, dkimTokens)
+}
+
+// ExpectedRecords are the records d needs as its SES identity is set up: the MX and SPF records of the identity's
+// own MAIL FROM domain (none when it has no custom MAIL FROM; send.<domain> before the identity was read) and its DKIM
+// CNAMEs. For an identity OpenOutbox created this is Records.
+func ExpectedRecords(d store.Domain, region string) []Record {
+	mailFrom := MailFrom(d.Domain)
+	if d.MailFrom != nil {
+		mailFrom = *d.MailFrom
+	}
+	return recordsFor(d.Domain, mailFrom, region, d.DKIMTokens)
+}
+
+func recordsFor(domain, mailFrom, region string, dkimTokens []string) []Record {
+	var out []Record
+	if mailFrom != "" {
+		out = append(out,
+			Record{Type: "MX", Name: mailFrom, Value: "feedback-smtp." + regionOr(region) + ".amazonses.com", Priority: MXPriority},
+			Record{Type: "TXT", Name: mailFrom, Value: SPFValue})
 	}
 	for _, t := range dkimTokens {
 		out = append(out, Record{Type: "CNAME", Name: t + "._domainkey." + domain, Value: t + ".dkim.amazonses.com"})
@@ -97,11 +115,20 @@ func notFound(err error) (bool, error) {
 	return false, err
 }
 
-// LookupRecords checks the domain's records in public DNS. The DMARC record is listed only when neither the domain
-// nor a parent domain (it inherits that policy) has one.
+// LookupRecords checks the domain's records (Records) in public DNS. The DMARC record is listed only when neither the
+// domain nor a parent domain (it inherits that policy) has one.
 func LookupRecords(ctx context.Context, res Resolver, domain, region string, dkimTokens []string) ([]RecordStatus, error) {
+	return lookup(ctx, res, domain, Records(domain, region, dkimTokens))
+}
+
+// LookupDomain checks d's ExpectedRecords in public DNS, like LookupRecords.
+func LookupDomain(ctx context.Context, res Resolver, d store.Domain, region string) ([]RecordStatus, error) {
+	return lookup(ctx, res, d.Domain, ExpectedRecords(d, region))
+}
+
+func lookup(ctx context.Context, res Resolver, domain string, recs []Record) ([]RecordStatus, error) {
 	var out []RecordStatus
-	for _, r := range Records(domain, region, dkimTokens) {
+	for _, r := range recs {
 		st := RecordStatus{Record: r, Required: true}
 		var err error
 		switch r.Type {
