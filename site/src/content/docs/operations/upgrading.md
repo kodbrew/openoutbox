@@ -46,6 +46,17 @@ Mail queued during the restart waits in PostgreSQL.
 
 Read the release notes before you upgrade: a migration may need to run before the new code starts.
 
+### Upgrading to the release with the admin UI
+
+- `openoutbox serve` now also listens on `:8081` (`OPENOUTBOX_ADMIN_LISTEN`) for the admin UI. Check that nothing
+  else on the host uses that port.
+- The panel is reachable only where you publish that port. The shipped `compose.yaml` publishes it on `127.0.0.1`
+  only; a firewall or your own compose file decides the rest. Publish it beyond the host only behind TLS or on a
+  network you trust (see [Admin UI](/openoutbox/configuration/#admin-ui)).
+- There is no default user and no default password. Make the first admin with
+  `openoutbox user create -email you@example.com -admin -password-link` and open the link it prints.
+- Run `openoutbox migrate` first: the panel's tables (users, sessions, audit log, settings) come with this release.
+
 ## Compatibility
 
 - `OPENOUTBOX_` variables are preferred. `KBMAIL_` ones are still read.

@@ -54,7 +54,7 @@ Field names are `camelCase` in JSON. Enums are written by name (`PRIORITY_CRITIC
 | `html`, `text` | At least one is required. Together up to 1 MiB. |
 | `attachments` | Up to 10, 5 MB in total. Each has `filename`, `content_type`, `content` (base64 in JSON). |
 | `priority` | `PRIORITY_CRITICAL`, `PRIORITY_TRANSACTIONAL`, `PRIORITY_BULK`. Unset uses the token's default. Lowered to the token's ceiling when above it. |
-| `tags` | Up to 10. Keys `[a-z0-9_]`, up to 32 characters. Values up to 128 characters. Shown in events, never sent to the recipient. |
+| `tags` | Up to 10. Keys `[a-z0-9_]`, up to 32 characters. Values up to 128 characters. Shown in events and to every admin UI user (viewers too), never sent to the recipient. Do not put personal data in tags (addresses, names, numbers that identify a person): tags are kept with the message record until it is deleted, longer than the addresses and the subject. |
 | `on_behalf_of` | Platform applications only. The application the message belongs to. |
 | `headers` | Only `List-Unsubscribe`, `List-Unsubscribe-Post` (must be `List-Unsubscribe=One-Click`) and `List-Id`. Others are refused. |
 | `bypass_suppression` | Send even to a suppressed recipient. Only with `PRIORITY_CRITICAL`. |

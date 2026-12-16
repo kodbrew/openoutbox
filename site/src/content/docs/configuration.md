@@ -106,6 +106,11 @@ Over plain `http` the password and the session cookie cross the network unencryp
 on a network you trust (a VPN, an SSH tunnel), or put a reverse proxy with TLS in front of it. Over `https` the session
 cookie is `Secure` with the `__Host-` prefix; over `http` it is a host-only `oob_admin` cookie (`HttpOnly`,
 `SameSite=Strict`).
+
+Browsers do not keep cookies apart by port. Opened by `http://<address>:8081`, the panel's cookie is also sent to
+every other service on that address, on any port: any of them can read the session cookie and act as the signed-in
+user. Use `https` with a name of its own, or keep the panel on a private network that runs nothing else you do not
+trust.
 :::
 
 | Variable | Default | Meaning |
@@ -114,7 +119,7 @@ cookie is `Secure` with the `__Host-` prefix; over `http` it is a host-only `oob
 | `OPENOUTBOX_ADMIN_PUBLIC_URL` | none | The admin UI's origin as the browser sees it, for example `https://outbox.example.com` (no path). Optional; required with single sign-on, for the redirect URL. When set, password links are printed as full URLs instead of a path. |
 | `OPENOUTBOX_ADMIN_SESSION_TTL` | `12h` | Idle timeout of a session (`5m` to `720h`). A session ends 30 days after sign-in at the latest. |
 | `OPENOUTBOX_ADMIN_AUTH_LOCAL` | `true` | Password sign-in. Turn it off to allow single sign-on only. |
-| `OPENOUTBOX_ADMIN_TRUSTED_PROXIES` | none | Comma separated addresses or CIDRs of reverse proxies whose `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` are trusted (the client address for the sign-in rate limit; the host and scheme the browser used). From any other peer these headers are ignored. Set it when a proxy terminates TLS or changes the host. |
+| `OPENOUTBOX_ADMIN_TRUSTED_PROXIES` | none | Comma separated addresses or CIDRs of reverse proxies whose `X-Forwarded-For`, `X-Forwarded-Host` and `X-Forwarded-Proto` are trusted (the client address for the sign-in rate limit; the host and scheme the browser used). From any other peer these headers are ignored, and from a listed one only the right-most value counts (the one the proxy set). Set it when a proxy terminates TLS or changes the host. List the proxy's exact address, not a private range: any other host or container in a listed range could claim a client address or an origin. |
 | `OPENOUTBOX_OIDC_ISSUER` | none | OpenID Connect issuer URL (Authentik, Keycloak, any provider with discovery). Turns single sign-on on. Needs `OPENOUTBOX_ADMIN_PUBLIC_URL`; the redirect URL to register is `<OPENOUTBOX_ADMIN_PUBLIC_URL>/admin/auth/oidc/callback`. |
 | `OPENOUTBOX_OIDC_CLIENT_ID` | none | Required with the issuer. |
 | `OPENOUTBOX_OIDC_CLIENT_SECRET` | none | Required with the issuer. Use the `_FILE` form. |

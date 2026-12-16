@@ -56,6 +56,9 @@ Always set `BaseURL`. The default is plain HTTP and only fits a private containe
 `IdempotencyKey` (optional), `From`, `To`, `ReplyTo`, `Subject`, `HTML`, `Text`, `Attachments`, `Priority`
 (`Default`, `Critical`, `Transactional`, `Bulk`), `Tags`, `OnBehalfOf`.
 
+Do not put personal data in `Tags`: every admin UI user sees them, and they are kept longer than addresses (see
+[the API fields](/openoutbox/sending/api/)).
+
 ## Events
 
 ```go
