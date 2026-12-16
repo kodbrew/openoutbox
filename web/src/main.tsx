@@ -6,7 +6,8 @@ import { Tooltip } from 'radix-ui'
 import { Toaster, toast } from 'sonner'
 import { router } from './router'
 import { ApiError, setForbiddenHandler, setUnauthorizedHandler } from './lib/api'
-import { sessionKey } from './lib/session'
+import { sessionKey, ssoReturnUrl } from './lib/session'
+import type { Session } from './lib/types'
 import { appPath } from './lib/utils'
 import { applyTheme } from './components/shell'
 import './index.css'
@@ -26,7 +27,14 @@ const queryClient = new QueryClient({
 // A session that ended (expired, signed out elsewhere, account changed): back to the sign-in page, then here again.
 setUnauthorizedHandler(() => {
   const here = appPath(window.location.pathname) + window.location.search
+  // A single sign-on session ends 12 hours after sign-in: go back through the identity provider, which usually signs
+  // the user in again without a prompt.
+  const idp = ssoReturnUrl(queryClient.getQueryData<Session>(sessionKey), here)
   queryClient.clear()
+  if (idp) {
+    window.location.assign(idp)
+    return
+  }
   if (!here.startsWith('/login')) void router.navigate({ to: '/login', search: { return: here } })
 })
 // A role refusal: the role may have changed since the page loaded. Reload it, so admin-only actions disappear.

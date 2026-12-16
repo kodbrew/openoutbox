@@ -166,6 +166,34 @@ func (l *limiter) succeeded(ip, account string, real bool) {
 	l.acct(real).forget(account)
 }
 
+// limitSearches is how many searches by address (a recipient, a suppressed address) one user may make per window.
+const limitSearches = 30
+
+// rateLimit counts events per key in a sliding window.
+type rateLimit struct {
+	mu   sync.Mutex
+	span time.Duration
+	max  int
+	hits *window
+	now  func() time.Time
+}
+
+func newRateLimit(span time.Duration, max int) *rateLimit {
+	return &rateLimit{span: span, max: max, hits: newWindow(limiterMaxKeys), now: time.Now}
+}
+
+// allow counts one event for key unless key is at its limit.
+func (l *rateLimit) allow(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	if l.hits.count(key, now.Add(-l.span)) >= l.max {
+		return false
+	}
+	l.hits.add(key, now)
+	return true
+}
+
 // clientIP is the request's client address: the peer, or with a trusted proxy in front the right-most
 // X-Forwarded-For hop that is not a trusted proxy. IPv6 addresses are grouped by /64 (one host cannot mint keys).
 func clientIP(r *http.Request, trusted []netip.Prefix) string {

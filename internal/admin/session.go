@@ -54,17 +54,20 @@ func (s *Server) authConfig(w http.ResponseWriter, _ *http.Request) error {
 func (s *Server) me(w http.ResponseWriter, r *http.Request) error {
 	a := actorOf(r)
 	return ok(w, map[string]any{"user": viewUser(a.user), "csrf_token": a.csrf, "local_auth": s.Cfg.LocalAuth,
-		"oidc": s.OIDC != nil})
+		"oidc": s.OIDC != nil, "session": map[string]any{"method": a.session.Method, "expires_at": a.session.ExpiresAt,
+			"max_expires_at": a.session.MaxExpiresAt}})
 }
 
 // startSession signs u in; u must be the state the credentials were checked against (a change since refuses it).
+// method (store.SessionPassword, SessionSetupLink, SessionOIDC) sets the session's cap: a single sign-on session ends
+// 12 hours after sign-in and goes back through the identity provider.
 func (s *Server) startSession(w http.ResponseWriter, r *http.Request, st *store.Store, u store.User, method string) error {
 	tok := auth.RandomToken(32)
-	if err := st.CreateSession(r.Context(), s.sessionHash(r, tok), u, auth.RandomToken(24), s.Cfg.SessionTTL); err != nil {
+	if err := st.CreateSession(r.Context(), s.sessionHash(r, tok), u, auth.RandomToken(24), s.Cfg.SessionTTL, method); err != nil {
 		return err
 	}
 	_ = st.PurgeSessions(r.Context())
-	http.SetCookie(w, s.sessionCookie(r, tok, int(store.SessionMaxAge.Seconds())))
+	http.SetCookie(w, s.sessionCookie(r, tok, int(store.SessionMaxAgeFor(method).Seconds())))
 	s.Log.InfoContext(r.Context(), "admin user signed in", slog.String("event", "admin.login"),
 		slog.String("user_id", u.ID.String()), slog.String("method", method))
 	return nil
@@ -112,7 +115,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 		return newErr(http.StatusUnauthorized, "bad_credentials", "email or password is incorrect")
 	}
 	s.limiter.succeeded(ip, acct, true)
-	if err := s.startSession(w, r, s.Store, u, "password"); err != nil {
+	if err := s.startSession(w, r, s.Store, u, store.SessionPassword); err != nil {
 		return err
 	}
 	return ok(w, map[string]any{"ok": true})
@@ -183,7 +186,7 @@ func (s *Server) completeSetup(w http.ResponseWriter, r *http.Request) error {
 			Target: u.Email}); err != nil {
 			return err
 		}
-		return s.startSession(w, r, tx, u, "setup_link")
+		return s.startSession(w, r, tx, u, store.SessionSetupLink)
 	})
 	if err != nil {
 		return err
@@ -244,7 +247,7 @@ func (s *Server) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 		}
 		return fail("sso_failed", err)
 	}
-	if err := s.startSession(w, r, s.Store, u, "oidc"); err != nil {
+	if err := s.startSession(w, r, s.Store, u, store.SessionOIDC); err != nil {
 		return fail("sso_failed", err)
 	}
 	http.Redirect(w, r, safeReturn(id.Return), http.StatusFound)

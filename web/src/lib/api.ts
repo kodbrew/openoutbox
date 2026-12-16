@@ -2,6 +2,8 @@
 // POSTs so an address searched for stays out of URLs). Bodies are JSON. Errors come back as ApiError with the
 // server's code ({"error": {"code", "message"}}).
 
+import type { QueryFunctionContext } from '@tanstack/react-query'
+
 export const API_BASE = '/admin/api'
 
 export class ApiError extends Error {
@@ -41,10 +43,16 @@ export type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 // The public routes answer 401 for a wrong password; that is not an expired session.
 const publicPaths = ['/session/login', '/session/setup', '/session/setup/peek', '/auth/config']
 
-export async function api<T = unknown>(method: Method, path: string, body?: unknown): Promise<T> {
+export interface RequestOptions {
+  /** The panel makes this request by itself (a poll): the server does not count it as activity for the idle timeout. */
+  background?: boolean
+}
+
+export async function api<T = unknown>(method: Method, path: string, body?: unknown, opts: RequestOptions = {}): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (method !== 'GET' && csrfToken) headers['X-CSRF-Token'] = csrfToken
+  if (opts.background) headers['X-OO-Background'] = '1'
   let res: Response
   try {
     res = await fetch(API_BASE + path, {
@@ -76,7 +84,16 @@ export async function api<T = unknown>(method: Method, path: string, body?: unkn
   return data as T
 }
 
-export const get = <T,>(p: string) => api<T>('GET', p)
+export const get = <T,>(p: string, opts?: RequestOptions) => api<T>('GET', p, undefined, opts)
+
+/**
+ * A query function for a query that refreshes itself (refetchInterval): its first load is the user's, its refetches
+ * are background requests, so an open but unattended tab still reaches the idle timeout.
+ */
+export const polled =
+  <T,>(path: string | (() => string)) =>
+  ({ client, queryKey }: QueryFunctionContext) =>
+    get<T>(typeof path === 'string' ? path : path(), { background: client.getQueryState(queryKey)?.data !== undefined })
 export const post = <T,>(p: string, b?: unknown) => api<T>('POST', p, b ?? {})
 export const put = <T,>(p: string, b?: unknown) => api<T>('PUT', p, b ?? {})
 export const patch = <T,>(p: string, b?: unknown) => api<T>('PATCH', p, b ?? {})

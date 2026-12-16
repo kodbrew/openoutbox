@@ -575,6 +575,7 @@ type suppressionView struct {
 }
 
 // searchSuppressions lists suppressions; an exact address (in the body, not the URL) is matched through its HMAC.
+// A search by address is limited per user (limitSearches per 10 minutes) and audited.
 func (s *Server) searchSuppressions(w http.ResponseWriter, r *http.Request) error {
 	var b struct {
 		Domain  string `json:"domain"`
@@ -595,8 +596,24 @@ func (s *Server) searchSuppressions(w http.ResponseWriter, r *http.Request) erro
 	}
 	b.Limit = clampLimit(b.Limit, 50, 200)
 	b.Offset = max(0, b.Offset)
-	list, total, err := s.Store.ListSuppressions(r.Context(), store.SuppressionFilter{Domain: b.Domain, Reason: b.Reason,
-		Address: b.Address, Offset: b.Offset, Limit: b.Limit})
+	filter := store.SuppressionFilter{Domain: b.Domain, Reason: b.Reason, Address: b.Address, Offset: b.Offset, Limit: b.Limit}
+	if b.Address != "" && !s.searches.allow(actorOf(r).user.ID.String()) {
+		return errTooManySearches()
+	}
+	var list []store.Suppression
+	var total int
+	err := s.Store.InTx(r.Context(), func(tx *store.Store) error {
+		var err error
+		if list, total, err = tx.ListSuppressions(r.Context(), filter); err != nil || b.Address == "" {
+			return err
+		}
+		// A search by address is audited for every role, in the same transaction as the read, with the fact that an
+		// address was searched for, never the address.
+		return s.changeIn(r, tx, func(*store.Store) (audit, error) {
+			return audit{action: "suppression.search_address", after: map[string]any{"filters": map[string]any{
+				"domain": b.Domain, "reason": b.Reason, "address": true, "offset": b.Offset}, "count": len(list)}}, nil
+		})
+	})
 	if err != nil {
 		return err
 	}

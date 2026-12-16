@@ -171,6 +171,7 @@ type Server struct {
 	Retention  retention.Config       // the environment's retention settings (the defaults the table overrides)
 	Now        func() time.Time       // tests
 	limiter    *limiter
+	searches   *rateLimit // searches by address, per user
 }
 
 func (s *Server) now() time.Time {
@@ -263,6 +264,7 @@ var readOnly = map[string]bool{apiPrefix + "/messages/search": true, apiPrefix +
 // application.
 func (s *Server) Routes(mux *http.ServeMux) {
 	s.limiter = newLimiter(10 * time.Minute)
+	s.searches = newRateLimit(10*time.Minute, limitSearches)
 	for _, rt := range s.routes() {
 		mux.Handle(rt.method+" "+rt.path, s.wrap(rt))
 	}
@@ -316,6 +318,10 @@ func errForbidden(format string, a ...any) *apiError {
 }
 func errRateLimited() *apiError {
 	return newErr(http.StatusTooManyRequests, "rate_limited", "too many attempts; try again in a few minutes")
+}
+
+func errTooManySearches() *apiError {
+	return newErr(http.StatusTooManyRequests, "rate_limited", "too many searches by address; try again in a few minutes")
 }
 
 func errUnauthorized() *apiError {
@@ -397,9 +403,10 @@ const actorKey ctxKey = iota
 
 // actor is the signed-in user of a request and what the route needs.
 type actor struct {
-	user store.User
-	csrf string
-	need string
+	user    store.User
+	session store.Session
+	csrf    string
+	need    string
 }
 
 func actorOf(r *http.Request) actor {
@@ -480,12 +487,18 @@ func (s *Server) sessionCookie(r *http.Request, value string, maxAge int) *http.
 		SameSite: http.SameSiteStrictMode, MaxAge: maxAge}
 }
 
+// backgroundHeader marks a request the panel made by itself, not on a user's action.
+const backgroundHeader = "X-OO-Background"
+
 func (s *Server) loadSession(r *http.Request) (store.User, store.Session, error) {
 	c, err := r.Cookie(s.cookieName(r))
 	if err != nil || c.Value == "" {
 		return store.User{}, store.Session{}, errUnauthorized()
 	}
-	sess, u, err := s.Store.SessionByHash(r.Context(), s.sessionHash(r, c.Value), s.Cfg.SessionTTL)
+	// A request the panel makes by itself (a poll, marked X-OO-Background) is not activity: it does not slide the idle
+	// expiry, so an open but unattended tab still signs out.
+	slide := r.Header.Get(backgroundHeader) == ""
+	sess, u, err := s.Store.SessionByHash(r.Context(), s.sessionHash(r, c.Value), s.Cfg.SessionTTL, slide)
 	if errors.Is(err, store.ErrNotFound) {
 		return u, sess, errUnauthorized()
 	}
@@ -540,7 +553,7 @@ func (s *Server) wrap(rt route) http.Handler {
 			if rt.role == admin && u.Role != store.RoleAdmin {
 				return errForbidden("this needs the admin role")
 			}
-			ctx := context.WithValue(r.Context(), actorKey, actor{user: u, csrf: sess.CSRFToken, need: rt.role})
+			ctx := context.WithValue(r.Context(), actorKey, actor{user: u, session: sess, csrf: sess.CSRFToken, need: rt.role})
 			return rt.h(w, r.WithContext(ctx))
 		}()
 		if err != nil {

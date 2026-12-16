@@ -82,6 +82,10 @@ func decodeCursor(c string) (time.Time, uuid.UUID, error) {
 // An admin also gets the first 40 characters of each subject. That list is read in the same transaction as one audit
 // row per query (who, which filters, how many rows), so no subject leaves without its audit row. The role is the one
 // locked in the transaction, not the session's copy.
+//
+// A search by recipient is limited per user (limitSearches per 10 minutes) and audited for every role with the fact
+// that an address was searched for, never the address: for an admin in the message.list_subjects row, for a viewer
+// in a message.search_recipient row.
 func (s *Server) searchMessages(w http.ResponseWriter, r *http.Request) error {
 	var b struct {
 		App       string    `json:"app"`
@@ -115,17 +119,27 @@ func (s *Server) searchMessages(w http.ResponseWriter, r *http.Request) error {
 	}
 	var ms []store.MessageMeta
 	a := actorOf(r)
+	if b.Recipient != "" && !s.searches.allow(a.user.ID.String()) {
+		return errTooManySearches()
+	}
 	err := s.Store.InTx(r.Context(), func(tx *store.Store) error {
 		role, err := tx.LockActor(r.Context(), a.user.ID, a.user.AuthEpoch)
 		if err != nil {
 			return err
 		}
 		f.WithSubject = role == store.RoleAdmin
-		if ms, err = tx.ListMessages(r.Context(), f); err != nil || !f.WithSubject {
+		if ms, err = tx.ListMessages(r.Context(), f); err != nil {
 			return err
 		}
+		action := "message.list_subjects"
+		if !f.WithSubject {
+			if b.Recipient == "" {
+				return nil
+			}
+			action = "message.search_recipient"
+		}
 		id := a.user.ID
-		return tx.Audit(r.Context(), store.AuditEntry{UserID: &id, Actor: a.user.Email, Action: "message.list_subjects",
+		return tx.Audit(r.Context(), store.AuditEntry{UserID: &id, Actor: a.user.Email, Action: action,
 			After: map[string]any{"filters": map[string]any{"app": b.App, "status": b.Status, "priority": b.Priority,
 				"kind": b.Kind, "from": b.From, "to": b.To, "recipient": b.Recipient != "", "cursor": b.Cursor != ""},
 				"count": len(ms)}})

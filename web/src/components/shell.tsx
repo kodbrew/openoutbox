@@ -20,7 +20,7 @@ import {
   Sun,
   X,
 } from 'lucide-react'
-import { get, post } from '@/lib/api'
+import { polled, post } from '@/lib/api'
 import { SessionContext, useSession } from '@/lib/session'
 import type { Session, Sending } from '@/lib/types'
 import { relative } from '@/lib/format'
@@ -178,7 +178,7 @@ function Sidebar({ me }: { me: Session }) {
 
 /** A band across the top while all sending is paused by hand: the one state an operator must never miss. */
 function PausedBanner() {
-  const q = useQuery({ queryKey: ['sending'], queryFn: () => get<Sending>('/sending'), refetchInterval: 30_000 })
+  const q = useQuery({ queryKey: ['sending'], queryFn: polled<Sending>('/sending'), refetchInterval: 30_000 })
   if (q.data?.state !== 'manual') return null
   return (
     <div role="status" className="flex items-center gap-2 border-b border-rose/30 bg-rose-wash px-4 py-2 text-[13px] text-rose lg:px-8">

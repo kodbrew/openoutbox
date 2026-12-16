@@ -14,6 +14,15 @@ export function startFresh(qc: QueryClient) {
   setCsrf('')
 }
 
+/**
+ * Where to send a user whose session just ended (a 401 on `here`, a path inside the panel): back through the identity
+ * provider when that session was a single sign-on one (they end 12 hours after sign-in), else null (the sign-in page).
+ */
+export function ssoReturnUrl(ended: Session | undefined, here: string): string | null {
+  if (!ended?.oidc || ended.session?.method !== 'oidc' || here.startsWith('/login') || here.startsWith('/setup')) return null
+  return `/admin/auth/oidc/start?return=${encodeURIComponent('/admin' + here)}`
+}
+
 /** The signed-in user and the CSRF token. Its error (401) means: not signed in. */
 export function useSession() {
   return useQuery({

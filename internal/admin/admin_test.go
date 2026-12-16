@@ -974,3 +974,137 @@ func TestOIDCLinkAudited(t *testing.T) {
 		t.Fatalf("new account audit: %v", got)
 	}
 }
+
+// sessionTimes reads a session's idle expiry and cap, and its length from sign-in to the cap.
+func (e *tenv) sessionTimes(s session) (expires, maxExpires time.Time, length time.Duration) {
+	e.t.Helper()
+	h := e.srv.sessionHash(httptest.NewRequest("GET", origin+"/", nil), s.cookie)
+	var secs float64
+	if err := e.st.Pool().QueryRow(context.Background(), `SELECT expires_at, max_expires_at,
+		extract(epoch FROM max_expires_at - created_at) FROM sessions WHERE id_hash = $1`, h).Scan(&expires, &maxExpires, &secs); err != nil {
+		e.t.Fatal(err)
+	}
+	return expires, maxExpires, time.Duration(secs) * time.Second
+}
+
+// TestBackgroundRequestsDoNotSlide: a request marked X-OO-Background (the panel's polls) is served but does not move
+// the idle expiry; any other request does.
+func TestBackgroundRequestsDoNotSlide(t *testing.T) {
+	e := newEnv(t)
+	s := e.login("view@example.org")
+	h := e.srv.sessionHash(httptest.NewRequest("GET", origin+"/", nil), s.cookie)
+	if _, err := e.st.Pool().Exec(context.Background(), `UPDATE sessions SET expires_at = now() + interval '5 minutes' WHERE id_hash = $1`, h); err != nil {
+		t.Fatal(err)
+	}
+	before, _, _ := e.sessionTimes(s)
+	c := &http.Cookie{Name: "__Host-oob_admin", Value: s.cookie}
+	if w := e.raw("GET", origin+"/admin/api/sending", "", map[string]string{"X-OO-Background": "1"}, c, ""); w.Code != 200 {
+		t.Fatalf("background poll: %d %s", w.Code, w.Body)
+	}
+	if after, _, _ := e.sessionTimes(s); !after.Equal(before) {
+		t.Fatalf("a background poll moved the expiry: %v -> %v", before, after)
+	}
+	if w := e.raw("GET", origin+"/admin/api/sending", "", nil, c, ""); w.Code != 200 {
+		t.Fatalf("user request: %d", w.Code)
+	}
+	if after, _, _ := e.sessionTimes(s); after.Sub(before) < 50*time.Minute { // idle timeout 1 h in the test env
+		t.Fatalf("a user request did not slide the expiry: %v -> %v", before, after)
+	}
+}
+
+// TestSSOSessionCap: a single sign-on session ends 12 hours after sign-in however active it is; a password session
+// keeps the 30-day cap. Sliding never passes the cap.
+func TestSSOSessionCap(t *testing.T) {
+	e := newEnv(t)
+	e.srv.Cfg.SessionTTL = 24 * time.Hour
+	ctx := context.Background()
+	u, err := e.st.UserByEmail(ctx, "view@example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	if err := e.srv.startSession(w, httptest.NewRequest("GET", origin+"/admin/auth/oidc/callback", nil), e.st, u, store.SessionOIDC); err != nil {
+		t.Fatal(err)
+	}
+	c := sessionCookieOf(w)
+	if c == nil || c.MaxAge != int((12*time.Hour).Seconds()) {
+		t.Fatalf("sso cookie: %+v", c)
+	}
+	sso := session{cookie: c.Value}
+	exp, maxExp, length := e.sessionTimes(sso)
+	if length != 12*time.Hour || exp.After(maxExp) {
+		t.Fatalf("sso session: expires %v, cap %v, length %v", exp, maxExp, length)
+	}
+	var me struct {
+		Session struct{ Method string } `json:"session"`
+	}
+	decodeBody(t, e.do(sso, "GET", "/admin/api/session", nil), &me)
+	if me.Session.Method != store.SessionOIDC {
+		t.Fatalf("session method: %q", me.Session.Method)
+	}
+	if exp, maxExp, _ := e.sessionTimes(sso); exp.After(maxExp) {
+		t.Fatalf("sliding passed the cap: %v > %v", exp, maxExp)
+	}
+	if _, _, length := e.sessionTimes(e.login("root@example.org")); length != 30*24*time.Hour {
+		t.Fatalf("password session length: %v", length)
+	}
+	// Twelve hours later the session is over, even though it was used a minute ago.
+	h := e.srv.sessionHash(httptest.NewRequest("GET", origin+"/", nil), sso.cookie)
+	if _, err := e.st.Pool().Exec(ctx, `UPDATE sessions SET created_at = created_at - interval '12 hours 1 minute',
+		max_expires_at = max_expires_at - interval '12 hours 1 minute', expires_at = now() + interval '23 hours' WHERE id_hash = $1`, h); err != nil {
+		t.Fatal(err)
+	}
+	if w := e.do(sso, "GET", "/admin/api/session", nil); w.Code != 401 {
+		t.Fatalf("sso session after 12 h: %d", w.Code)
+	}
+}
+
+// TestAddressSearchesAuditedAndLimited: a search by recipient or suppressed address is audited for every role, with
+// the fact and never the address, and limited per user.
+func TestAddressSearchesAuditedAndLimited(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	viewS, adminS := e.login("view@example.org"), e.login("root@example.org")
+	actions := func() string {
+		n := e.auditActions()
+		return strings.Join(n, ",")
+	}
+	if w := e.do(viewS, "POST", "/admin/api/messages/search", map[string]any{}); w.Code != 200 || actions() != "" {
+		t.Fatalf("viewer list without an address: %d %v", w.Code, actions())
+	}
+	if w := e.do(viewS, "POST", "/admin/api/messages/search", map[string]any{"recipient": "ayse@example.net"}); w.Code != 200 {
+		t.Fatalf("viewer recipient search: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(viewS, "POST", "/admin/api/suppressions/search", map[string]any{"address": "ayse@example.net"}); w.Code != 200 {
+		t.Fatalf("viewer suppression search: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(adminS, "POST", "/admin/api/messages/search", map[string]any{"recipient": "ayse@example.net"}); w.Code != 200 {
+		t.Fatalf("admin recipient search: %d %s", w.Code, w.Body)
+	}
+	if got := actions(); got != "message.search_recipient,suppression.search_address,message.list_subjects" {
+		t.Fatalf("audit rows: %s", got)
+	}
+	var all string
+	if err := e.st.Pool().QueryRow(ctx, `SELECT string_agg(actor || ' ' || target || ' ' || coalesce(after::text, ''), ' | ' ORDER BY id) FROM audit_log`).Scan(&all); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(all, "ayse") || strings.Count(all, `"recipient": true`) != 2 || !strings.Contains(all, `"address": true`) ||
+		!strings.HasPrefix(all, "view@example.org") {
+		t.Fatalf("audit content: %s", all)
+	}
+	// Both kinds count against one limit per user; another user has its own.
+	for i := 2; i < limitSearches; i++ { // the viewer has made two
+		if w := e.do(viewS, "POST", "/admin/api/suppressions/search", map[string]any{"address": fmt.Sprintf("a%d@example.net", i)}); w.Code != 200 {
+			t.Fatalf("search %d: %d", i, w.Code)
+		}
+	}
+	if w := e.do(viewS, "POST", "/admin/api/messages/search", map[string]any{"recipient": "b@example.net"}); w.Code != 429 || errCode(t, w) != "rate_limited" {
+		t.Fatalf("over the limit: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(viewS, "POST", "/admin/api/messages/search", map[string]any{}); w.Code != 200 {
+		t.Fatalf("a list without an address over the limit: %d", w.Code)
+	}
+	if w := e.do(adminS, "POST", "/admin/api/suppressions/search", map[string]any{"address": "b@example.net"}); w.Code != 200 {
+		t.Fatalf("another user: %d", w.Code)
+	}
+}

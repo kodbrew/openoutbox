@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { get, seg } from './api'
+import { get, polled, seg } from './api'
 import type { App, Domain, Reputation, Sending, Token } from './types'
 
 export const useApps = () => useQuery({ queryKey: ['apps'], queryFn: () => get<{ apps: App[] }>('/apps').then((r) => r.apps) })
@@ -16,9 +16,9 @@ export const useTokens = (app?: string) =>
     queryFn: () => get<{ tokens: Token[] }>('/tokens' + (app ? `?app=${encodeURIComponent(app)}` : '')).then((r) => r.tokens),
   })
 
-export const useReputation = () => useQuery({ queryKey: ['reputation'], queryFn: () => get<Reputation>('/reputation'), refetchInterval: 60_000 })
+export const useReputation = () => useQuery({ queryKey: ['reputation'], queryFn: polled<Reputation>('/reputation'), refetchInterval: 60_000 })
 
-export const useSending = () => useQuery({ queryKey: ['sending'], queryFn: () => get<Sending>('/sending'), refetchInterval: 30_000 })
+export const useSending = () => useQuery({ queryKey: ['sending'], queryFn: polled<Sending>('/sending'), refetchInterval: 30_000 })
 
 /** The domain part of a sender rule or address (`*@acme.example` → `acme.example`). */
 export const domainOf = (rule: string) => rule.slice(rule.lastIndexOf('@') + 1).toLowerCase()

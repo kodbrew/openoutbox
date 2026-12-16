@@ -198,21 +198,44 @@ func (s *Store) SetPasswordFromLink(ctx context.Context, hash []byte, passwordHa
 
 // ---- sessions ----
 
-// SessionMaxAge caps a session however active it is.
+// How a session signed in.
+const (
+	SessionPassword  = "password"
+	SessionSetupLink = "setup_link"
+	SessionOIDC      = "oidc"
+)
+
+// SessionMaxAge caps a password session however active it is.
 const SessionMaxAge = 30 * 24 * time.Hour
+
+// SSOSessionMaxAge caps a single sign-on session: after it the identity provider is asked again, so an account the
+// provider disabled loses the panel within this time.
+const SSOSessionMaxAge = 12 * time.Hour
+
+// SessionMaxAgeFor is the cap of a session signed in by method.
+func SessionMaxAgeFor(method string) time.Duration {
+	if method == SessionOIDC {
+		return SSOSessionMaxAge
+	}
+	return SessionMaxAge
+}
 
 // Session is a signed-in browser.
 type Session struct {
-	CSRFToken string
-	ExpiresAt time.Time
+	CSRFToken    string
+	Method       string
+	ExpiresAt    time.Time
+	MaxExpiresAt time.Time
 }
 
 // CreateSession stores a session (the SHA-256 of its cookie value) for u, but only while the account is enabled and
 // still in the epoch its credentials were checked against: a sign-in racing a disable or a role change gets none.
-func (s *Store) CreateSession(ctx context.Context, idHash []byte, u User, csrf string, idle time.Duration) error {
-	tag, err := s.db.Exec(ctx, `INSERT INTO sessions (id_hash, user_id, csrf_token, auth_epoch, expires_at)
-		SELECT $1, id, $3, auth_epoch, now() + $5::interval FROM users WHERE id = $2 AND auth_epoch = $4 AND disabled_at IS NULL`,
-		idHash, u.ID, csrf, u.AuthEpoch, idle.String())
+// It ends after idle without use, and SessionMaxAgeFor(method) after sign-in at the latest.
+func (s *Store) CreateSession(ctx context.Context, idHash []byte, u User, csrf string, idle time.Duration, method string) error {
+	tag, err := s.db.Exec(ctx, `INSERT INTO sessions (id_hash, user_id, csrf_token, auth_epoch, method, max_expires_at, expires_at)
+		SELECT $1, id, $3, auth_epoch, $6, now() + $7::interval, now() + LEAST($5::interval, $7::interval)
+		FROM users WHERE id = $2 AND auth_epoch = $4 AND disabled_at IS NULL`,
+		idHash, u.ID, csrf, u.AuthEpoch, idle.String(), method, SessionMaxAgeFor(method).String())
 	if err != nil {
 		return err
 	}
@@ -223,18 +246,25 @@ func (s *Store) CreateSession(ctx context.Context, idHash []byte, u User, csrf s
 	return err
 }
 
-// SessionByHash reads a live session with its user and slides its expiry (idle, at most SessionMaxAge after it
-// began). A session of another epoch or of a disabled user is not found.
-func (s *Store) SessionByHash(ctx context.Context, idHash []byte, idle time.Duration) (Session, User, error) {
+// liveSession selects a session that has not ended (idle or cap) of an enabled user in the session's epoch.
+const liveSession = `sessions.id_hash = $1 AND sessions.expires_at > now() AND sessions.max_expires_at > now()
+	AND u.id = sessions.user_id AND sessions.auth_epoch = u.auth_epoch AND u.disabled_at IS NULL`
+
+const sessionCols = `sessions.csrf_token, sessions.method, sessions.expires_at, sessions.max_expires_at, `
+
+// SessionByHash reads a live session with its user. With slide the read counts as activity: the idle expiry moves on,
+// never past the session's cap. A session of another epoch or of a disabled user is not found.
+func (s *Store) SessionByHash(ctx context.Context, idHash []byte, idle time.Duration, slide bool) (Session, User, error) {
 	var ss Session
 	var u User
-	err := s.db.QueryRow(ctx, `UPDATE sessions SET last_seen_at = now(),
-			expires_at = LEAST(sessions.created_at + $3::interval, now() + $2::interval)
-		FROM users u
-		WHERE sessions.id_hash = $1 AND sessions.expires_at > now()
-			AND u.id = sessions.user_id AND sessions.auth_epoch = u.auth_epoch AND u.disabled_at IS NULL
-		RETURNING sessions.csrf_token, sessions.expires_at, `+userCols, idHash, idle.String(), SessionMaxAge.String()).Scan(
-		&ss.CSRFToken, &ss.ExpiresAt, &u.ID, &u.Email, &u.Name, &u.Role, &u.PasswordHash, &u.OIDCIssuer, &u.OIDCSubject,
+	q, args := `SELECT `+sessionCols+userCols+` FROM sessions, users u WHERE `+liveSession, []any{idHash}
+	if slide {
+		q = `UPDATE sessions SET last_seen_at = now(), expires_at = LEAST(sessions.max_expires_at, now() + $2::interval)
+			FROM users u WHERE ` + liveSession + ` RETURNING ` + sessionCols + userCols
+		args = append(args, idle.String())
+	}
+	err := s.db.QueryRow(ctx, q, args...).Scan(&ss.CSRFToken, &ss.Method, &ss.ExpiresAt, &ss.MaxExpiresAt,
+		&u.ID, &u.Email, &u.Name, &u.Role, &u.PasswordHash, &u.OIDCIssuer, &u.OIDCSubject,
 		&u.DisabledAt, &u.LastLoginAt, &u.CreatedAt, &u.AuthEpoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ss, u, ErrNotFound

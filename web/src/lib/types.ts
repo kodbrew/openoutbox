@@ -19,6 +19,8 @@ export interface Session {
   csrf_token: string
   local_auth: boolean
   oidc: boolean
+  /** How this browser signed in; a single sign-on session ends 12 hours after sign-in. */
+  session?: { method: 'password' | 'setup_link' | 'oidc'; expires_at: string; max_expires_at: string }
 }
 
 export interface AuthConfig {

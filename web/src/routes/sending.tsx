@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Gauge, OctagonPause, Play } from 'lucide-react'
-import { get, post, qs } from '@/lib/api'
+import { polled, post, qs } from '@/lib/api'
 import { AdminOnly } from '@/lib/session'
 import { useApps, useSending } from '@/lib/queries'
 import type { Volume } from '@/lib/types'
@@ -206,7 +206,7 @@ function VolumePanel() {
   }, [range, b, r.hours])
   const q = useQuery({
     queryKey: ['volume', range, app, b],
-    queryFn: () => get<Volume>('/stats/volume' + qs({ from: toRFC3339(from), to: toRFC3339(to), bucket: b, app })),
+    queryFn: polled<Volume>(() => '/stats/volume' + qs({ from: toRFC3339(from), to: toRFC3339(to), bucket: b, app })),
     placeholderData: keepPreviousData,
     refetchInterval: 60_000,
   })
