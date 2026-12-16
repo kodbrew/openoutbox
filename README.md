@@ -25,8 +25,8 @@ It runs as one Go binary with PostgreSQL as its only store. Two or more replicas
 - **Applications and tokens.** Each application has sender rules (`a@domain`, `*@domain`), reserved addresses, and hourly
   and daily limits. Tokens come in live and test modes. A test token sends only to an allowlist and records everything
   else. Tokens carry scopes, and the database stores only HMACs of them.
-- **Idempotency.** The same idempotency key with the same request returns the first message. A different request under
-  the same key is refused.
+- **Idempotency.** For 24 hours, the same idempotency key with the same request returns the first message. A different
+  request under the same key is refused. After 24 hours the key starts a new message.
 - **SMTP submission** for software that cannot use the SDK. STARTTLS is required, followed by AUTH PLAIN, where the user
   name is the token id and the password is the secret. The submission goes through the same rules as the API.
 - **SMTP relay** for a mail server's outgoing human mail (for example Stalwart). The message goes to SES byte for byte,

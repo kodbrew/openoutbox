@@ -9,7 +9,7 @@ option go_package = "github.com/kodbrew/openoutbox/gen/openoutbox/v1;mailv1";
 // queues the message; delivery is asynchronous.
 service MailService {
   // Send validates the message against the token's sender rules and queues it. The same idempotency_key within 24
-  // hours returns the original message instead of queueing a second one.
+  // hours returns the original message instead of queueing a second one; after 24 hours the key starts a new message.
   rpc Send(SendRequest) returns (SendResponse);
   // GetMessage returns the current status and the event history of one message sent with the same application.
   rpc GetMessage(GetMessageRequest) returns (GetMessageResponse);

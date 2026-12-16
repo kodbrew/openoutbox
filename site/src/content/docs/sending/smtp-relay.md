@@ -47,7 +47,8 @@ secret. See [SMTP submission](/openoutbox/sending/smtp-submission/) for how to t
 ## Idempotency
 
 The key is derived from the token, the `Message-ID` and the recipients, so an SMTP retry after a lost reply is sent once.
-A message without a `Message-ID` cannot be recognised and gets a random key.
+Like every idempotency key it is remembered for 24 hours. A message without a `Message-ID` cannot be recognised and gets
+a random key.
 
 ## Bounces after SES accepted the mail
 

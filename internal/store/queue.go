@@ -91,8 +91,13 @@ func HashRequest(parts ...[]byte) []byte {
 	return h.Sum(nil)
 }
 
-// Enqueue stores a message (queued, test or suppressed) with its first event. A repeated idempotency key returns the
-// first message; with a different request it returns ErrIdempotencyConflict.
+// IdempotencyWindow is how long an idempotency key is remembered (per calling application): within it the same key
+// returns the first message (ErrIdempotencyConflict for a different request), after it the key starts a new message.
+const IdempotencyWindow = 24 * time.Hour
+
+// Enqueue stores a message (queued, test or suppressed) with its first event. A key repeated within IdempotencyWindow
+// returns the first message; with a different request it returns ErrIdempotencyConflict. A key last used before the
+// window starts a new message.
 func (s *Store) Enqueue(ctx context.Context, m NewMessage) (Enqueued, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -182,6 +187,12 @@ func (s *Store) Enqueue(ctx context.Context, m NewMessage) (Enqueued, error) {
 	if m.Relay {
 		kind, attempts = KindRelay, 1
 	}
+	// The key is remembered for IdempotencyWindow: an older message holding it lets go of it (its key is cleared), so
+	// this request is a new message rather than a unique-constraint conflict.
+	if _, err := tx.Exec(ctx, `UPDATE messages SET idempotency_key = NULL WHERE app_id = $1 AND idempotency_key = $2
+		AND created_at <= now() - $3::interval`, m.AppID, m.IdempotencyKey, IdempotencyWindow.String()); err != nil {
+		return Enqueued{}, err
+	}
 	tag, err := tx.Exec(ctx, `INSERT INTO messages (id, app_id, for_app_id, token_id, mode, idempotency_key, request_hash, priority,
 			status, from_addr, from_name, reply_to, recipients, recipient_domain, recipient_count, subject, html, body_text, tags,
 			trace_carrier, headers, bypass_suppression, kind, content_purged, attempts)
@@ -228,7 +239,7 @@ func (s *Store) existing(ctx context.Context, q rowQuerier, m NewMessage) (Enque
 	var e Enqueued
 	var hash []byte
 	err := q.QueryRow(ctx, `SELECT id, status, priority, request_hash FROM messages WHERE app_id = $1 AND idempotency_key = $2
-		AND created_at > now() - interval '24 hours'`, m.AppID, m.IdempotencyKey).Scan(&e.ID, &e.Status, &e.Priority, &hash)
+		AND created_at > now() - $3::interval`, m.AppID, m.IdempotencyKey, IdempotencyWindow.String()).Scan(&e.ID, &e.Status, &e.Priority, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return e, false, nil
 	}

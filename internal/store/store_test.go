@@ -188,6 +188,43 @@ func TestEnqueueIdempotency(t *testing.T) {
 	}
 }
 
+// A key is remembered for 24 hours (issue #11): reused after them, with the same request or another one, it starts a
+// new message instead of failing on the unique constraint; the old message keeps its row, without the key.
+func TestEnqueueKeyAfterWindow(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	m := msg(f, "k", 2)
+	first, err := f.s.Enqueue(ctx, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	age := func(id uuid.UUID) {
+		t.Helper()
+		if _, err := f.s.Pool().Exec(ctx, `UPDATE messages SET created_at = created_at - interval '25 hours' WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age(first.ID)
+	second, err := f.s.Enqueue(ctx, m)
+	if err != nil || second.Existing || second.ID == first.ID || second.Status != store.StatusQueued {
+		t.Fatalf("same key and body after 25 hours = %+v, %v (first %v)", second, err, first.ID)
+	}
+	again, err := f.s.Enqueue(ctx, m)
+	if err != nil || !again.Existing || again.ID != second.ID {
+		t.Fatalf("repeat within the window = %+v, %v (want %v)", again, err, second.ID)
+	}
+	var key *string
+	if err := f.s.Pool().QueryRow(ctx, `SELECT idempotency_key FROM messages WHERE id = $1`, first.ID).Scan(&key); err != nil || key != nil {
+		t.Fatalf("old message key = %v, %v; want NULL", key, err)
+	}
+	age(second.ID)
+	other := msg(f, "k", 2, "baska@example.com")
+	third, err := f.s.Enqueue(ctx, other)
+	if err != nil || third.Existing || third.ID == second.ID {
+		t.Fatalf("same key, other body after 25 hours = %+v, %v", third, err)
+	}
+}
+
 func TestEnqueueConcurrentSameKey(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
