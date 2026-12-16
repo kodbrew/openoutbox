@@ -104,6 +104,13 @@ func (s *Store) HasUsers(ctx context.Context) (bool, error) {
 	return exists, err
 }
 
+// HasActiveAdmin reports whether an enabled admin exists.
+func (s *Store) HasActiveAdmin(ctx context.Context) (bool, error) {
+	var exists bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND disabled_at IS NULL)`).Scan(&exists)
+	return exists, err
+}
+
 // CreateFirstAdmin creates the first user, an admin, only while there is no user at all. It takes a
 // transaction-scoped advisory lock and then checks that the users table is still empty, so of two parallel calls one
 // creates the admin and the other gets ErrAlreadySetUp. Call it inside InTx: the lock is held until that transaction

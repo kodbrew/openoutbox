@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kodbrew/openoutbox/internal/auth"
+	"github.com/kodbrew/openoutbox/internal/env"
 	"github.com/kodbrew/openoutbox/internal/store"
 )
 
@@ -75,7 +76,10 @@ func errSetupTimedOut() *apiError {
 // StartFirstRun arms the first-run setup when the users table is empty now, at start; call it once before the admin
 // listener serves. Without it, or with a user present, the setup screen never opens in this process. When it arms,
 // it logs the deadline at WARN.
-
+//
+// With password sign-in off and no OIDC admin group, only an existing admin can make another one; when there is none,
+// nobody can ever become admin, so it logs that at ERROR. The configuration alone does not refuse to start there: the
+// same settings are valid on an instance that already has admins (they promote the SSO viewers in the panel).
 func (s *Server) StartFirstRun(ctx context.Context) error {
 	if s.Started.IsZero() {
 		s.Started = s.now()
@@ -83,6 +87,17 @@ func (s *Server) StartFirstRun(ctx context.Context) error {
 	exists, err := s.Store.HasUsers(ctx)
 	if err != nil {
 		return err
+	}
+	if !s.Cfg.LocalAuth && s.Cfg.OIDCAdminGroup == "" {
+		admins, err := s.Store.HasActiveAdmin(ctx)
+		if err != nil {
+			return err
+		}
+		if !admins {
+			s.Log.ErrorContext(ctx, "no admin can sign in: password sign-in is off, "+env.Name("OIDC_ADMIN_GROUP")+
+				" is unset and no enabled admin exists; set it and sign in as a member of that group",
+				slog.String("event", "admin.no_admin_possible"))
+		}
 	}
 	if exists {
 		s.hasUsers.Store(true)

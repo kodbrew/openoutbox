@@ -403,7 +403,8 @@ func TestFirstRunOriginAndCSRF(t *testing.T) {
 }
 
 // TestFirstRunSSOOnly: with password sign-in off there is no setup screen; the identity provider makes the first admin.
-// The status answers "sso" on any host (the sign-in page needs it to show the SSO button).
+// The status answers "sso" on any host (the sign-in page needs it to show the SSO button), and without an admin group
+// the start-up log says at ERROR that nobody can become admin.
 func TestFirstRunSSOOnly(t *testing.T) {
 	e, _, logs := newFirstRunEnv(t, false)
 	if strings.Contains(logs.String(), "first_run_open") {
@@ -427,6 +428,61 @@ func TestFirstRunSSOOnly(t *testing.T) {
 	decodeBody(t, w, &st)
 	if st.State != "sso" || st.ClosesAt != nil {
 		t.Fatalf("sso by name over http: %+v", st)
+	}
+	if l := logs.String(); !strings.Contains(l, `"level":"ERROR"`) || !strings.Contains(l, `"event":"admin.no_admin_possible"`) ||
+		!strings.Contains(l, "OPENOUTBOX_OIDC_ADMIN_GROUP") {
+		t.Fatalf("no ERROR for an SSO-only instance without an admin group: %s", l)
+	}
+}
+
+// TestFirstRunSSOOnlyAdminPossible: the ERROR is only for an instance where nobody can become admin: not with an admin
+// group, and not when an enabled admin exists already.
+func TestFirstRunSSOOnlyAdminPossible(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		group string
+		seed  []string
+	}{
+		"admin group set":         {group: "outbox-admins"},
+		"an admin exists already": {seed: []string{"root@example.org"}},
+	} {
+		st := store.New(testdb.New(t), []byte("test-pepper-test-pepper-test-pep"))
+		for _, email := range c.seed {
+			if _, err := st.CreateUser(ctx, email, "", store.RoleAdmin, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+		logs := &logBuffer{}
+		srv := &Server{Store: st, Log: slog.New(slog.NewJSONHandler(logs, nil)), Started: firstRunStart,
+			Cfg: Config{PublicURL: origin, SessionTTL: time.Hour, OIDCAdminGroup: c.group}}
+		if err := srv.StartFirstRun(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(logs.String(), "no_admin_possible") {
+			t.Errorf("%s: %s", name, logs)
+		}
+	}
+}
+
+// TestFirstRunSSOOnlyDisabledAdmin: a disabled admin cannot sign in, so it does not count.
+func TestFirstRunSSOOnlyDisabledAdmin(t *testing.T) {
+	ctx := context.Background()
+	st := store.New(testdb.New(t), []byte("test-pepper-test-pepper-test-pep"))
+	u, err := st.CreateUser(ctx, "root@example.org", "", store.RoleAdmin, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetUserDisabled(ctx, u.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	logs := &logBuffer{}
+	srv := &Server{Store: st, Log: slog.New(slog.NewJSONHandler(logs, nil)), Started: firstRunStart,
+		Cfg: Config{PublicURL: origin, SessionTTL: time.Hour}}
+	if err := srv.StartFirstRun(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), `"event":"admin.no_admin_possible"`) {
+		t.Fatalf("disabled admin counted: %s", logs)
 	}
 }
 

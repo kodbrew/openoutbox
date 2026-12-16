@@ -34,6 +34,12 @@ If a user exists, for example an invited one or one created by single sign-on, s
 the next section. With `OPENOUTBOX_ADMIN_AUTH_LOCAL=false` there is no setup screen either: the first admin is a
 member of `OPENOUTBOX_OIDC_ADMIN_GROUP` who signs in through the identity provider.
 
+## Only SSO viewers exist
+
+With `OPENOUTBOX_ADMIN_AUTH_LOCAL=false` and no `OPENOUTBOX_OIDC_ADMIN_GROUP`, only an admin can make another admin;
+when no enabled admin exists, nobody can ever become one, and the server logs `admin.no_admin_possible` at `ERROR` at
+start. Set `OPENOUTBOX_OIDC_ADMIN_GROUP` and sign in as a member of that group.
+
 ## Locked out of the admin UI
 
 When another admin can still sign in, they issue you a new password link under **Settings → Users**.
