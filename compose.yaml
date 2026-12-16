@@ -136,7 +136,9 @@ services:
       # OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     ports:
       - "127.0.0.1:8080:8080"
-      - "127.0.0.1:8081:8081"     # admin UI; "8081:8081" to open it by the server's address
+      # Admin UI. Keep 8081 private until the first admin exists: until then anyone who reaches it can create that
+      # admin. Use "8081:8081" (open by the server's address) or route a proxy to it only after setup.
+      - "127.0.0.1:8081:8081"
       # - "587:587"
     depends_on:
       migrate:

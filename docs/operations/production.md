@@ -36,6 +36,7 @@ Back up the database and the data volume together. A database without its pepper
 ## TLS and the network
 
 - The API (8080) and the admin panel (8081) speak plain HTTP. Put them behind a proxy that terminates TLS, such as Traefik, Caddy or nginx.
+- On a fresh install, create the first admin over `127.0.0.1` or an SSH tunnel before you route the proxy to 8081. Until the first admin exists, anyone who reaches the panel can create it, for 15 minutes after each start (see [Admin UI](/configuration/#admin-ui)).
 - Keep the panel on a private network or behind your single sign-on proxy when you can. Only the API has to be reachable by your applications.
 - SMTP (587) does its own STARTTLS: give it a certificate through ACME or files, see [SMTP submission](/sending/smtp-submission/#turn-it-on).
 - Outgoing calls to AWS honour `HTTPS_PROXY`.
