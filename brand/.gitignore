@@ -1,0 +1,8 @@
+# Copy to <kit>/.gitignore.
+# Generator dependencies (installed with `npm i` in scripts/)
+scripts/node_modules/
+.DS_Store
+# Build outputs: in a git repository the zip and the PDF are rebuilt with `npm run build`, never committed
+# (they are large binaries that change on every build). Everything else the build writes is committed.
+*-brand-kit.zip
+*-brand-kit.pdf

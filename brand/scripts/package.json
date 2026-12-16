@@ -1,0 +1,17 @@
+{
+  "name": "openoutbox-brand-kit",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "fonts": "node fetch-fonts.mjs",
+    "build": "node build.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "opentype.js": "^2.0.2"
+  }
+}
