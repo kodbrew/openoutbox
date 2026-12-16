@@ -27,7 +27,9 @@ secret. See [SMTP submission](/openoutbox/sending/smtp-submission/) for how to t
 - Every address in the `Reply-To`, `Mail-Reply-To` and `Mail-Followup-To` headers must pass the application's
   [Reply-To policy](/openoutbox/concepts/applications/#reply-to-policy), or the message gets
   `550 5.7.1` (`reply_to_not_allowed`). A mail server that carries people's own mail, with replies to any address or
-  mailing-list follow-ups, needs the mode `any`.
+  mailing-list follow-ups, needs the mode `any`. Under `any` these headers are not read at all; under a stricter mode
+  an address the policy cannot read (an IDN domain, a quoted local part) gets `550 5.7.1`, and a header that is not an
+  address list `554 5.6.0`.
 - Up to 10 recipients per transaction; further ones get `452` and the client sends them in a later transaction. The
   announced size limit is 35 MB.
 - A recipient with a **permanent** suppression (hard bounce, complaint) for the sender's domain is refused at

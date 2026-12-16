@@ -2,6 +2,7 @@ package smtpsrv_test
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -199,6 +200,68 @@ func TestReplyFieldsFollowTheReplyToPolicy(t *testing.T) {
 	for k := range o.Headers {
 		if strings.HasPrefix(strings.ToLower(k), "mail-") {
 			t.Errorf("queued header %s", k)
+		}
+	}
+}
+
+// The relay sent reply fields unread before the Reply-To policy existed, and mode any (where the migration put every
+// existing application) keeps it so: an IDN domain, a quoted local part, group syntax, even a value that is no address
+// list go out. A stricter mode judges the same values as before: an address it cannot read is refused (550), a field
+// it cannot parse is 554, and a group of allowed addresses passes.
+func TestRelayReplyToAnyDoesNotParse(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	id, secret := relayToken(t, e) // the mail host's application: rule *@example.org
+	host, err := e.st.AppBySlug(ctx, "mailhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setMode := func(mode string) {
+		host.ReplyToMode = mode
+		if err := e.st.UpdateApp(ctx, host); err != nil {
+			t.Fatal(err)
+		}
+	}
+	values := []struct{ value, strict string }{
+		{"destek@bücher.example", "550"},
+		{`"ekip masasi"@example.org`, "550"},
+		{"Ekip: a@example.org, b@example.org;", "ok"},
+		{"Ekip: a@example.org, x@gmail.example;", "550"},
+		{"undisclosed-recipients:;", "554"},
+		{"not an address", "554"},
+	}
+	n := 0
+	send := func(field, value string) string {
+		n++
+		data := "From: Ada <ada@example.org>\r\nTo: ali@example.com\r\n" + field + ": " + value +
+			"\r\nSubject: x\r\nMessage-ID: <any" + strconv.Itoa(n) + "@r>\r\n\r\nx\r\n"
+		return code(relayDeliver(t, e, id, secret, "ada@example.org", []string{"ali@example.com"}, data))
+	}
+	for _, mode := range []string{"any", "sender_domains"} {
+		setMode(mode)
+		for _, field := range []string{"Reply-To", "Mail-Reply-To", "Mail-Followup-To"} {
+			for _, v := range values {
+				want := "ok"
+				if mode != "any" {
+					want = v.strict
+				}
+				if got := send(field, v.value); got != want {
+					t.Errorf("%s: %s: %s = %s, want %s", mode, field, v.value, got, want)
+				}
+			}
+		}
+	}
+
+	// Submission rebuilds the message and has always taken one plain address as the Reply-To: under any, the others
+	// are still the 554 (invalid_reply_to, malformed) they were before the policy, never reply_to_not_allowed.
+	a := e.auth
+	a.ReplyToMode = "any"
+	if err := e.st.UpdateApp(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range []string{"destek@bücher.example", "Ekip: a@example.org, b@example.org;"} {
+		if got := e.submit(t, "noreply@example.org", plainMsg("noreply@example.org", v, "sa"+strconv.Itoa(i))); got != "554" {
+			t.Errorf("submission, any: %s = %s, want 554", v, got)
 		}
 	}
 }

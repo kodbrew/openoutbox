@@ -221,6 +221,27 @@ func TestReplyToModes(t *testing.T) {
 	}
 }
 
+// Mode any accepts a Reply-To without reading it, so what was accepted before the policy (an IDN domain, a quoted
+// local part, group syntax) still is; a stricter mode judges the same values as before.
+func TestReplyToAnyDoesNotParse(t *testing.T) {
+	odd := []string{"destek@bücher.example", `"a b"@acme.example`, "Ekip: a@acme.example, b@acme.example;"}
+	p := Sender{App: "acme", Rules: rules(t, "*@acme.example")}
+	for _, mode := range []string{ReplyToAny, ""} {
+		p.ReplyToMode = mode
+		for _, a := range odd {
+			if err := p.CheckReplyTo(a); err != nil {
+				t.Errorf("%q: %s refused: %v", mode, a, err)
+			}
+		}
+	}
+	p.ReplyToMode = ReplyToSenderDomains
+	for _, a := range odd {
+		if err := p.CheckReplyTo(a); !errors.Is(err, ErrInvalidAddress) {
+			t.Errorf("sender_domains: %s = %v, want invalid address", a, err)
+		}
+	}
+}
+
 func TestNormalizeDomains(t *testing.T) {
 	got, err := NormalizeDomains([]string{" Support.Example. ", "support.example", "help.example"})
 	if err != nil || strings.Join(got, ",") != "support.example,help.example" {

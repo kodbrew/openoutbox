@@ -59,8 +59,9 @@ type Backend struct {
 
 	// Relay entry points (api.Server); nil turns the relay off (a relay token is then refused at MAIL FROM).
 	RelaySender func(ctx context.Context, p store.Principal, addr string) error
-	// RelayReplyTo checks each Reply-To address against the application's Reply-To policy; nil skips the check.
-	RelayReplyTo func(ctx context.Context, p store.Principal, addr string) error
+	// RelayReplyTo returns the check of each Reply-To address against the application's Reply-To policy, or a nil
+	// check when the policy accepts any (the reply fields are then not parsed); a nil RelayReplyTo skips the check.
+	RelayReplyTo func(ctx context.Context, p store.Principal) (func(addr string) error, error)
 	RelayBlocked func(ctx context.Context, from, rcpt string) (bool, error)
 	Relay        func(ctx context.Context, p store.Principal, m api.RelayMessage) (api.RelayResult, error)
 	// RelayMaxRcpts caps the recipients of one relay transaction (default RelayMaxRcpts): one SES call is one burst of
@@ -360,10 +361,18 @@ func (s *session) relaySender(addr string) error {
 	return nil
 }
 
-func (s *session) relayReplyTo(addr string) error {
+// relayReplyTo checks the addresses of the message's reply fields against the application's Reply-To policy.
+func (s *session) relayReplyTo(h mail.Header) error {
+	present := false
+	for _, field := range replyFields {
+		present = present || len(h[field]) > 0
+	}
+	if !present {
+		return nil
+	}
 	ctx, cancel := s.ctx()
 	defer cancel()
-	if err := s.b.RelayReplyTo(ctx, *s.p, addr); err != nil {
+	refused := func(err error) error {
 		r := "unavailable"
 		var ce *connect.Error
 		if errors.As(err, &ce) && ce.Code() != connect.CodeUnavailable {
@@ -371,6 +380,27 @@ func (s *session) relayReplyTo(addr string) error {
 		}
 		s.log("smtp message refused", r, "")
 		return reply(r)
+	}
+	check, err := s.b.RelayReplyTo(ctx, *s.p)
+	if err != nil {
+		return refused(err)
+	}
+	if check == nil { // mode any: the fields go out unread, as before the policy existed
+		return nil
+	}
+	for _, field := range replyFields {
+		for _, v := range h[field] {
+			list, err := mail.ParseAddressList(v)
+			if err != nil || len(list) == 0 {
+				s.log("smtp message refused", "invalid_"+strings.ReplaceAll(strings.ToLower(field), "-", "_"), "")
+				return smtpErr(554, smtp.EnhancedCode{5, 6, 0}, "Message refused: invalid "+field+" header")
+			}
+			for _, a := range list {
+				if err := check(a.Address); err != nil {
+					return refused(err)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -450,19 +480,8 @@ func (s *session) relayData(r io.Reader) error {
 	// Every address replies may be directed to (Reply-To, and the Mail-Reply-To and Mail-Followup-To fields mail
 	// readers also honour) must pass the application's Reply-To policy, as in a submitted message.
 	if s.b.RelayReplyTo != nil {
-		for _, field := range replyFields {
-			for _, v := range hdr.Header[field] {
-				list, err := mail.ParseAddressList(v)
-				if err != nil || len(list) == 0 {
-					s.log("smtp message refused", "invalid_"+strings.ReplaceAll(strings.ToLower(field), "-", "_"), "")
-					return smtpErr(554, smtp.EnhancedCode{5, 6, 0}, "Message refused: invalid "+field+" header")
-				}
-				for _, a := range list {
-					if err := s.relayReplyTo(a.Address); err != nil {
-						return err
-					}
-				}
-			}
+		if err := s.relayReplyTo(hdr.Header); err != nil {
+			return err
 		}
 	}
 	rcpts := s.rcpts

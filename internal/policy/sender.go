@@ -220,10 +220,15 @@ type Sender struct {
 	ReplyToDomains []string
 }
 
+// AnyReplyTo reports whether App may set any Reply-To address (mode any, or no mode).
+func (p Sender) AnyReplyTo() bool { return p.ReplyToMode == ReplyToAny || p.ReplyToMode == "" }
+
 // CheckReplyTo returns nil when App may set addr as the Reply-To ("" = none: always allowed), or
 // ErrReplyToNotAllowed. Domains match exactly (a subdomain is another domain), as sender rules do.
 func (p Sender) CheckReplyTo(addr string) error {
-	if addr == "" {
+	// Mode any does not read addr: existing applications were migrated to it so that nothing they sent before the
+	// policy (an IDN domain, a quoted local part) is refused now.
+	if addr == "" || p.AnyReplyTo() {
 		return nil
 	}
 	a, err := NormalizeAddress(addr)
@@ -232,8 +237,6 @@ func (p Sender) CheckReplyTo(addr string) error {
 	}
 	domain := DomainOf(a)
 	switch p.ReplyToMode {
-	case ReplyToAny, "":
-		return nil
 	case ReplyToSenderDomains:
 		for _, r := range p.Rules {
 			if r.RuleDomain() == domain {

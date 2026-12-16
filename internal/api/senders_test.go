@@ -215,6 +215,23 @@ func TestReplyToPolicy(t *testing.T) {
 	}
 }
 
+// Under mode any the policy refuses nothing: the API answers an address it cannot take (an IDN domain, a quoted local
+// part) with the invalid_reply_to it gave before the policy existed, never reply_to_not_allowed.
+func TestReplyToAnyRefusesNothing(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.replyTo(t, "platform", "any")
+	c := e.client("platform")
+	for i, a := range []string{"destek@bücher.example", `"a b"@acme.example`} {
+		m := send("rtany"+string(rune('a'+i)), "hello@acme.example", "a@example.com")
+		m.ReplyTo = &mailv1.Address{Email: a}
+		_, err := c.Send(ctx, connect.NewRequest(m))
+		if code, r := codeReason(err); code != connect.CodeInvalidArgument || r != "invalid_reply_to" {
+			t.Errorf("%s: %v %s, want invalid_reply_to", a, code, r)
+		}
+	}
+}
+
 func (e *env) rulePriorities(t *testing.T, app, rule string, prios ...int) {
 	t.Helper()
 	a, err := e.st.AppBySlug(context.Background(), app)
