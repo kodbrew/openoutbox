@@ -263,8 +263,8 @@ func TestScrubSpanAttributes(t *testing.T) {
 		"net.peer": "[ip]", "rcpts": `["[email]","ok"]`, "message_id": "0b8f2c9e-6a1d-4f7e-9c3b-2d5e8a1f7b60",
 	} {
 		v, ok := spanAttr(s, k)
-		if !ok || v.Emit() != want {
-			t.Errorf("%s = %q, want %q", k, v.Emit(), want)
+		if !ok || v.String() != want {
+			t.Errorf("%s = %q, want %q", k, v.String(), want)
 		}
 	}
 	if ev := s.Events[0].Attributes[0]; ev.Value.AsString() != filtered {
@@ -321,11 +321,11 @@ func TestScrubSpanNestedAttributes(t *testing.T) {
 	}
 	for _, k := range []string{"payload.raw", "blob", "password_attempts"} {
 		if v, _ := spanAttr(s, k); v.AsString() != filtered {
-			t.Errorf("%s = %v", k, v.Emit())
+			t.Errorf("%s = %v", k, v.String())
 		}
 	}
 	if v, _ := spanAttr(s, "token_count"); v.AsInt64() != 3 {
-		t.Errorf("token_count = %v", v.Emit())
+		t.Errorf("token_count = %v", v.String())
 	}
 	if _, ok := spanAttr(s, "[email]"); !ok {
 		t.Errorf("e-mail key not masked: %s", out)
@@ -333,14 +333,14 @@ func TestScrubSpanNestedAttributes(t *testing.T) {
 	mixed, _ := spanAttr(s, "mixed")
 	ms := mixed.AsSlice()
 	if len(ms) != 3 || ms[0].AsString() != "[email]" || ms[1].AsInt64() != 4 {
-		t.Fatalf("mixed = %v", mixed.Emit())
+		t.Fatalf("mixed = %v", mixed.String())
 	}
 	inner := map[string]attribute.Value{}
 	for _, kv := range ms[2].AsMap() {
 		inner[string(kv.Key)] = kv.Value
 	}
 	if inner["password"].AsString() != filtered || inner["host"].AsString() != "[ip]" {
-		t.Errorf("mixed map = %v", ms[2].Emit())
+		t.Errorf("mixed map = %v", ms[2].String())
 	}
 	req, _ := spanAttr(s, "req")
 	rm := map[string]attribute.Value{}
@@ -349,14 +349,14 @@ func TestScrubSpanNestedAttributes(t *testing.T) {
 	}
 	if rm["api_key"].AsString() != filtered || rm["[email]"].AsString() != "v" || rm["token_count"].AsInt64() != 3 ||
 		rm["password_attempts"].AsString() != filtered {
-		t.Errorf("req = %v", req.Emit())
+		t.Errorf("req = %v", req.String())
 	}
 	deep := map[string]attribute.Value{}
 	for _, kv := range rm["deep"].AsMap() {
 		deep[string(kv.Key)] = kv.Value
 	}
 	if deep["note"].AsString() != "from [ip]" || !deep["token_valid"].AsBool() {
-		t.Errorf("deep = %v", rm["deep"].Emit())
+		t.Errorf("deep = %v", rm["deep"].String())
 	}
 }
 

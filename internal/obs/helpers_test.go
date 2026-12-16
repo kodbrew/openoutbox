@@ -135,7 +135,7 @@ func (h *harness) metricPoints() map[string][]attribute.Set {
 func attrMap(s attribute.Set) map[string]string {
 	out := map[string]string{}
 	for _, kv := range s.ToSlice() {
-		out[string(kv.Key)] = kv.Value.Emit()
+		out[string(kv.Key)] = kv.Value.String()
 	}
 	return out
 }

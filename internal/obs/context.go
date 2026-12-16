@@ -36,11 +36,6 @@ func accFrom(ctx context.Context) *acc {
 	return a
 }
 
-func (a *acc) addDB(d time.Duration) {
-	a.dbCount.Add(1)
-	a.dbNanos.Add(int64(d))
-}
-
 func (a *acc) setDBErr(code string) {
 	a.mu.Lock()
 	if a.dbErr == "" {
