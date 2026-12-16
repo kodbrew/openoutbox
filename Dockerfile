@@ -9,7 +9,7 @@
 
 # ---- build ----
 # Go version from go.mod's toolchain line.
-FROM golang:1.26.12@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12@sha256:5f240956f965ebed294243ca174e775f8357e25d3a7bce8923d69c0909b08f7f AS build
 WORKDIR /src
 ENV CGO_ENABLED=0
 COPY go.mod go.sum ./
@@ -17,8 +17,10 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY . .
 # VERSION is logged at start (process.start) and reported as service.version in traces and metrics.
 ARG VERSION=dev
+# Cross-compiles for the target platform, so multi-platform builds need no emulation.
+ARG TARGETOS TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/openoutbox ./cmd/openoutbox
+    GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /out/openoutbox ./cmd/openoutbox
 
 # ---- run ----
 # distroless static: no shell, no package manager. uid/gid 65532 (nonroot).
