@@ -1,0 +1,414 @@
+package admin
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kodbrew/openoutbox/internal/auth"
+	"github.com/kodbrew/openoutbox/internal/store"
+	"github.com/kodbrew/openoutbox/internal/testdb"
+)
+
+// clock is a settable time for the first-run window (no sleeping in tests).
+type clock struct{ ns atomic.Int64 }
+
+func (c *clock) now() time.Time      { return time.Unix(0, c.ns.Load()) }
+func (c *clock) set(t time.Time)     { c.ns.Store(t.UnixNano()) }
+func newClock(t time.Time) *clock    { c := &clock{}; c.set(t); return c }
+func (c *clock) add(d time.Duration) { c.set(c.now().Add(d)) }
+
+// logBuffer collects the server's log lines.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+var firstRunStart = time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC)
+
+// newFirstRunEnv is a panel whose process started at firstRunStart, on an empty database (seed adds users before the start).
+func newFirstRunEnv(t *testing.T, local bool, seed ...string) (*tenv, *clock, *logBuffer) {
+	t.Helper()
+	ctx := context.Background()
+	st := store.New(testdb.New(t), []byte("test-pepper-test-pepper-test-pep"))
+	for _, email := range seed {
+		if _, err := st.CreateUser(ctx, email, "", store.RoleAdmin, auth.HashPassword("correct horse battery")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clk := newClock(firstRunStart)
+	logs := &logBuffer{}
+	srv := &Server{Store: st, Log: slog.New(slog.NewJSONHandler(logs, nil)), Now: clk.now, Started: firstRunStart,
+		Cfg: Config{PublicURL: origin, SessionTTL: time.Hour, LocalAuth: local}}
+	mux := http.NewServeMux()
+	srv.Routes(mux)
+	if err := srv.StartFirstRun(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return &tenv{t: t, st: st, srv: srv, mux: mux}, clk, logs
+}
+
+type firstRunStatus struct {
+	State    string     `json:"state"`
+	ClosesAt *time.Time `json:"closes_at"`
+}
+
+func (e *tenv) firstRunState() firstRunStatus {
+	e.t.Helper()
+	w := e.do(session{}, "GET", "/admin/api/first-run", nil)
+	if w.Code != 200 {
+		e.t.Fatalf("first-run state: %d %s", w.Code, w.Body)
+	}
+	var s firstRunStatus
+	decodeBody(e.t, w, &s)
+	return s
+}
+
+func firstAdmin(email, pw, confirm string) map[string]string {
+	return map[string]string{"email": email, "name": "First Admin", "password": pw, "password_confirm": confirm}
+}
+
+const goodPassword = "a long enough password"
+
+func (e *tenv) createFirst(email string) *httptest.ResponseRecorder {
+	return e.do(session{}, "POST", "/admin/api/first-run", firstAdmin(email, goodPassword, goodPassword))
+}
+
+func (e *tenv) userCount() int {
+	e.t.Helper()
+	var n int
+	if err := e.st.Pool().QueryRow(context.Background(), `SELECT count(*) FROM users`).Scan(&n); err != nil {
+		e.t.Fatal(err)
+	}
+	return n
+}
+
+// TestFirstRunCreatesAdmin: with no user, inside the window, the screen creates an admin, signs it in and audits it
+// with the client's address and user agent; afterwards the setup is refused and the panel shows the sign-in.
+func TestFirstRunCreatesAdmin(t *testing.T) {
+	e, clk, logs := newFirstRunEnv(t, true)
+	if !strings.Contains(logs.String(), `"level":"WARN","msg":"first-run setup open until 2026-12-17T09:15:00Z; anyone who can reach the admin listener can create the first admin"`) {
+		t.Fatalf("start-up log: %s", logs)
+	}
+	clk.add(14 * time.Minute)
+	if s := e.firstRunState(); s.State != "open" || s.ClosesAt == nil || !s.ClosesAt.Equal(firstRunStart.Add(FirstRunWindow)) {
+		t.Fatalf("state = %+v", s)
+	}
+	b, _ := json.Marshal(firstAdmin("Owner@Example.org", goodPassword, goodPassword))
+	r := httptest.NewRequest("POST", origin+"/admin/api/first-run", bytes.NewReader(b))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", origin)
+	r.Header.Set("User-Agent", "TestBrowser/1.0")
+	r.RemoteAddr = "198.51.100.7:4567"
+	w := httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	var created struct{ User userView }
+	decodeBody(t, w, &created)
+	if created.User.Email != "owner@example.org" || created.User.Role != store.RoleAdmin || created.User.Name != "First Admin" {
+		t.Fatalf("created %+v", created.User)
+	}
+	// Signed in at once, as an admin.
+	var cookie string
+	for _, c := range w.Result().Cookies() {
+		if c.Name == "__Host-oob_admin" {
+			cookie = c.Value
+		}
+	}
+	var me struct {
+		User userView `json:"user"`
+		CSRF string   `json:"csrf_token"`
+	}
+	decodeBody(t, e.do(session{cookie: cookie}, "GET", "/admin/api/session", nil), &me)
+	if me.User.Email != "owner@example.org" || me.CSRF == "" {
+		t.Fatalf("session after setup: %+v", me)
+	}
+	if w := e.do(session{cookie: cookie, csrf: me.CSRF}, "GET", "/admin/api/users", nil); w.Code != 200 {
+		t.Fatalf("admin route after setup: %d", w.Code)
+	}
+	// The audit row has the address and the user agent; the password is nowhere in it.
+	var actor, action, after string
+	if err := e.st.Pool().QueryRow(context.Background(), `SELECT actor, action, after::text FROM audit_log`).Scan(&actor, &action, &after); err != nil {
+		t.Fatal(err)
+	}
+	var a map[string]string
+	_ = json.Unmarshal([]byte(after), &a)
+	if actor != "owner@example.org" || action != "user.create" || a["via"] != "first_run" || a["ip"] != "198.51.100.7" ||
+		a["user_agent"] != "TestBrowser/1.0" || a["role"] != "admin" || strings.Contains(after, goodPassword) {
+		t.Fatalf("audit row: %s %s %s", actor, action, after)
+	}
+	// The creation is logged at WARN with who and from where.
+	if l := logs.String(); !strings.Contains(l, `"level":"WARN","msg":"first admin created on the first-run screen"`) ||
+		!strings.Contains(l, `"email":"owner@example.org"`) || !strings.Contains(l, `"client_ip":"198.51.100.7"`) ||
+		!strings.Contains(l, `"user_agent":"TestBrowser/1.0"`) || strings.Contains(l, goodPassword) {
+		t.Fatalf("log: %s", l)
+	}
+	// Set up now: refused while the window is still open, and the page goes to the sign-in.
+	if s := e.firstRunState(); s.State != "done" || s.ClosesAt != nil {
+		t.Fatalf("state after setup = %+v", s)
+	}
+	if w := e.createFirst("second@example.org"); w.Code != http.StatusConflict || errCode(t, w) != "already_set_up" {
+		t.Fatalf("second setup: %d %s", w.Code, w.Body)
+	}
+	if n := e.userCount(); n != 1 {
+		t.Fatalf("%d users", n)
+	}
+}
+
+// TestFirstRunTimesOut: at the end of the window the screen refuses with the timed-out answer and creates nobody.
+func TestFirstRunTimesOut(t *testing.T) {
+	e, clk, _ := newFirstRunEnv(t, true)
+	clk.add(FirstRunWindow - time.Second)
+	if s := e.firstRunState(); s.State != "open" {
+		t.Fatalf("a second before the end: %+v", s)
+	}
+	clk.add(time.Second)
+	if s := e.firstRunState(); s.State != "timed_out" || s.ClosesAt != nil {
+		t.Fatalf("at the end: %+v", s)
+	}
+	w := e.createFirst("late@example.org")
+	if w.Code != http.StatusGone || errCode(t, w) != "setup_timed_out" ||
+		!strings.Contains(w.Body.String(), "Setup timed out. Restart the container to open it again.") {
+		t.Fatalf("late setup: %d %s", w.Code, w.Body)
+	}
+	if n := e.userCount(); n != 0 {
+		t.Fatalf("%d users", n)
+	}
+}
+
+// TestFirstRunOnlyWhenEmptyAtStart: a process that started with users never opens the screen, even when the users
+// go away later; one that was never armed does not either.
+func TestFirstRunOnlyWhenEmptyAtStart(t *testing.T) {
+	e, _, logs := newFirstRunEnv(t, true, "root@example.org")
+	if strings.Contains(logs.String(), "first_run_open") {
+		t.Fatalf("window announced with a user present: %s", logs)
+	}
+	if s := e.firstRunState(); s.State != "done" {
+		t.Fatalf("with a user: %+v", s)
+	}
+	if w := e.createFirst("intruder@example.org"); w.Code != http.StatusConflict || errCode(t, w) != "already_set_up" {
+		t.Fatalf("setup with a user: %d %s", w.Code, w.Body)
+	}
+	if _, err := e.st.Pool().Exec(context.Background(), `DELETE FROM users`); err != nil {
+		t.Fatal(err)
+	}
+	if w := e.createFirst("intruder@example.org"); w.Code != http.StatusConflict {
+		t.Fatalf("after deleting every user: %d %s", w.Code, w.Body)
+	}
+	// A fresh server over the now empty table that was never armed refuses too.
+	srv := &Server{Store: e.st, Log: discard(), Cfg: Config{PublicURL: origin, SessionTTL: time.Hour, LocalAuth: true}}
+	mux := http.NewServeMux()
+	srv.Routes(mux)
+	e2 := &tenv{t: t, st: e.st, srv: srv, mux: mux}
+	if s := e2.firstRunState(); s.State != "timed_out" {
+		t.Fatalf("never armed: %+v", s)
+	}
+	if w := e2.createFirst("intruder@example.org"); w.Code != http.StatusGone {
+		t.Fatalf("never armed setup: %d %s", w.Code, w.Body)
+	}
+	if n := e.userCount(); n != 0 {
+		t.Fatalf("%d users", n)
+	}
+}
+
+// TestFirstRunConcurrent: parallel submissions create exactly one admin; the others get already_set_up.
+func TestFirstRunConcurrent(t *testing.T) {
+	e, _, _ := newFirstRunEnv(t, true)
+	const n = 8
+	codes := make([]int, n)
+	errs := make([]string, n)
+	var wg sync.WaitGroup
+	gate := make(chan struct{})
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b, _ := json.Marshal(firstAdmin(fmt.Sprintf("admin%d@example.org", i), goodPassword, goodPassword))
+			r := httptest.NewRequest("POST", origin+"/admin/api/first-run", bytes.NewReader(b))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set("Origin", origin)
+			r.RemoteAddr = fmt.Sprintf("198.51.100.%d:1000", i+1)
+			w := httptest.NewRecorder()
+			<-gate
+			e.mux.ServeHTTP(w, r)
+			codes[i], errs[i] = w.Code, errCode(t, w)
+		}()
+	}
+	close(gate)
+	wg.Wait()
+	created := 0
+	for i, c := range codes {
+		switch {
+		case c == http.StatusCreated:
+			created++
+		case c == http.StatusConflict && errs[i] == "already_set_up":
+		default:
+			t.Errorf("request %d: %d %s", i, c, errs[i])
+		}
+	}
+	var admins, audits int
+	ctx := context.Background()
+	_ = e.st.Pool().QueryRow(ctx, `SELECT count(*) FROM users WHERE role = 'admin'`).Scan(&admins)
+	_ = e.st.Pool().QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action = 'user.create'`).Scan(&audits)
+	if created != 1 || admins != 1 || audits != 1 || e.userCount() != 1 {
+		t.Fatalf("created %d, admins %d, audit rows %d, users %d", created, admins, audits, e.userCount())
+	}
+}
+
+// TestFirstRunCreateFirstAdminStore: the store refuses a second first admin, inside the same lock.
+func TestFirstRunCreateFirstAdminStore(t *testing.T) {
+	e, _, _ := newFirstRunEnv(t, true)
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	var ok, refused atomic.Int32
+	for i := range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := e.st.InTx(ctx, func(tx *store.Store) error {
+				_, err := tx.CreateFirstAdmin(ctx, fmt.Sprintf("s%d@example.org", i), "", "x")
+				if err == nil {
+					time.Sleep(20 * time.Millisecond) // hold the lock while the others wait on it
+				}
+				return err
+			})
+			switch {
+			case err == nil:
+				ok.Add(1)
+			case errors.Is(err, store.ErrAlreadySetUp):
+				refused.Add(1)
+			default:
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if ok.Load() != 1 || refused.Load() != 5 {
+		t.Fatalf("ok %d, refused %d", ok.Load(), refused.Load())
+	}
+}
+
+// TestFirstRunRateLimit: each client gets limitPerAccount attempts per window; another client is not affected.
+func TestFirstRunRateLimit(t *testing.T) {
+	e, _, logs := newFirstRunEnv(t, true)
+	for i := range limitPerAccount {
+		if w := e.do(session{}, "POST", "/admin/api/first-run", firstAdmin("a@example.org", "short", "short")); w.Code != 400 {
+			t.Fatalf("attempt %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	if w := e.createFirst("a@example.org"); w.Code != http.StatusTooManyRequests || errCode(t, w) != "rate_limited" {
+		t.Fatalf("over the limit: %d %s", w.Code, w.Body)
+	}
+	if !strings.Contains(logs.String(), `"event":"admin.first_run_refused","reason":"rate_limited"`) {
+		t.Fatalf("refusal not logged: %s", logs)
+	}
+	b, _ := json.Marshal(firstAdmin("b@example.org", goodPassword, goodPassword))
+	r := httptest.NewRequest("POST", origin+"/admin/api/first-run", bytes.NewReader(b))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", origin)
+	r.RemoteAddr = "203.0.113.9:1000"
+	w := httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("another client: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestFirstRunPasswordRules: the server checks the length, the confirmation and the email itself.
+func TestFirstRunPasswordRules(t *testing.T) {
+	e, _, _ := newFirstRunEnv(t, true)
+	for name, c := range map[string]struct {
+		body map[string]string
+		code string
+	}{
+		"11 characters":   {firstAdmin("a@example.org", "elevenchars", "elevenchars"), "invalid"},
+		"no confirm":      {firstAdmin("a@example.org", goodPassword, ""), "password_mismatch"},
+		"confirm differs": {firstAdmin("a@example.org", goodPassword, goodPassword+"!"), "password_mismatch"},
+		"bad email":       {firstAdmin("not-an-email", goodPassword, goodPassword), "invalid"},
+		"long name": {map[string]string{"email": "a@example.org", "name": strings.Repeat("n", 201), "password": goodPassword,
+			"password_confirm": goodPassword}, "invalid"},
+	} {
+		if w := e.do(session{}, "POST", "/admin/api/first-run", c.body); w.Code != 400 || errCode(t, w) != c.code {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	if w := e.do(session{}, "POST", "/admin/api/first-run", firstAdmin("a@example.org", "twelve chars", "twelve chars")); w.Code != 201 {
+		t.Fatalf("12 characters: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestFirstRunOriginAndCSRF: the same checks as the sign-in: a same-origin Origin and a JSON body.
+func TestFirstRunOriginAndCSRF(t *testing.T) {
+	e, _, _ := newFirstRunEnv(t, true)
+	b, _ := json.Marshal(firstAdmin("a@example.org", goodPassword, goodPassword))
+	r := httptest.NewRequest("POST", origin+"/admin/api/first-run", bytes.NewReader(b))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "https://evil.example")
+	w := httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden || errCode(t, w) != "forbidden" {
+		t.Fatalf("cross origin: %d %s", w.Code, w.Body)
+	}
+	for _, ct := range []string{"application/x-www-form-urlencoded", "text/plain", ""} {
+		r = httptest.NewRequest("POST", origin+"/admin/api/first-run", bytes.NewReader(b))
+		if ct != "" {
+			r.Header.Set("Content-Type", ct)
+		}
+		r.Header.Set("Origin", origin)
+		w = httptest.NewRecorder()
+		e.mux.ServeHTTP(w, r)
+		if w.Code != http.StatusUnsupportedMediaType {
+			t.Errorf("content type %q: %d %s", ct, w.Code, w.Body)
+		}
+	}
+	// Over plain http by IP the origin must match too.
+	r = httptest.NewRequest("POST", "http://192.0.2.10:8081/admin/api/first-run", bytes.NewReader(b))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "http://192.0.2.99:8081")
+	w = httptest.NewRecorder()
+	e.mux.ServeHTTP(w, r)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("other IP origin: %d", w.Code)
+	}
+	if n := e.userCount(); n != 0 {
+		t.Fatalf("%d users", n)
+	}
+}
+
+// TestFirstRunSSOOnly: with password sign-in off there is no setup screen; the identity provider makes the first admin.
+func TestFirstRunSSOOnly(t *testing.T) {
+	e, _, logs := newFirstRunEnv(t, false)
+	if strings.Contains(logs.String(), "first_run_open") {
+		t.Fatalf("window announced with password sign-in off: %s", logs)
+	}
+	if s := e.firstRunState(); s.State != "sso" {
+		t.Fatalf("state = %+v", s)
+	}
+	if w := e.createFirst("a@example.org"); w.Code != http.StatusForbidden {
+		t.Fatalf("setup: %d %s", w.Code, w.Body)
+	}
+}

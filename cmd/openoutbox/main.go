@@ -64,6 +64,9 @@ import (
 
 var version = "dev" // set with -ldflags "-X main.version=<sha>"
 
+// processStart is when this process started: the admin UI's first-run window counts from it.
+var processStart = time.Now()
+
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -93,6 +96,15 @@ func main() {
 		log.Error("openoutbox failed", obs.Err(err), slog.String("event", "process.error"))
 		os.Exit(1)
 	}
+}
+
+// apiMux is the API listener's routes: the API and /healthz. The admin UI, its first-run setup included, is served
+// only on its own listener (admin.Server.Routes).
+func apiMux(apiSrv *api.Server) *http.ServeMux {
+	mux := http.NewServeMux()
+	api.Mount(mux, apiSrv) // openoutbox.v1 and the legacy kodbrew.mail.v1 service names
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	return mux
 }
 
 func usage() {
@@ -233,14 +245,12 @@ func serve(ctx context.Context) error {
 		obs.Go(ctx, "account-quota", func(ctx context.Context) { ctl.RunAccountRefresh(ctx, sesAccount, d.Leader, 15*time.Minute) })
 	}
 
-	mux := http.NewServeMux()
 	// The SMTP relay (a mail server's outgoing human mail) sends during the transaction, outside the sender's queue: its
 	// rate is held by the relay application's limits and the mail server's own throttle; SES throttling answers 451 and
 	// the mail server retries.
 	apiSrv := &api.Server{Store: st, Log: log, TestAllow: api.TestAllow(strings.Split(env.Get("TEST_ALLOW"), ",")...), Metrics: metrics, Sender: sender,
 		ConfigSetFor: func(string) string { return configSet }, RelayRate: env.Float("RELAY_RATE", 2), Control: ctl}
-	api.Mount(mux, apiSrv) // openoutbox.v1 and the legacy kodbrew.mail.v1 service names
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	mux := apiMux(apiSrv)
 	addr, _ := env.String("LISTEN", ":8080")
 	// Telemetry outermost, the mux directly inside it (route templates); continues an incoming traceparent.
 	srv := &http.Server{Addr: addr, Handler: obs.Middleware(mux, obs.MiddlewareOptions{}), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10}
@@ -383,12 +393,19 @@ func serve(ctx context.Context) error {
 	}
 	region, _ := env.String("SES_REGION", "eu-central-1")
 	adm := &admin.Server{Store: st, Log: log, Cfg: adminCfg, Control: ctl, Thresholds: feedback.Thresholds{}.Policy(),
-		Domains: prov, Region: region, Retention: retCfg, TestSend: apiSrv.SubmitWith}
+		Domains: prov, Region: region, Retention: retCfg, TestSend: apiSrv.SubmitWith, Started: processStart}
 	if adminCfg.OIDC.Issuer != "" {
 		adm.OIDC = auth.NewOIDC(adminCfg.OIDC)
 	}
 	amux := http.NewServeMux()
 	adm.Routes(amux)
+	// The first-run setup (no user yet) opens only if the users table is empty now, for admin.FirstRunWindow from this
+	// process's start; it is served on this listener only, never on the API's. When the check fails (an unmigrated
+	// database) it stays closed until a restart; the rest of the service runs on.
+	if err := adm.StartFirstRun(ctx); err != nil {
+		log.Error("first-run check failed; the setup screen stays closed", obs.Err(err),
+			slog.String("event", "admin.first_run_check_failed"))
+	}
 	adminSrv := newAdminServer(adminCfg.Listen, obs.Middleware(amux, obs.MiddlewareOptions{}))
 	go func() {
 		if err := adminSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

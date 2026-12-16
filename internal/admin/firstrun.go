@@ -1,0 +1,201 @@
+package admin
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/kodbrew/openoutbox/internal/auth"
+	"github.com/kodbrew/openoutbox/internal/store"
+)
+
+// First-run setup: while the users table is empty, the panel shows a "Create the first admin" screen instead of the
+// sign-in. It accepts the first admin only within FirstRunWindow of this process's start, and only when the table was
+// already empty when the process started (StartFirstRun): a running instance whose users all went away never offers
+// it again. After the window the screen tells the operator to restart the container, which opens it again. Nothing is
+// printed or has to be copied; until the first admin exists, anyone who reaches the admin listener can create it, so
+// the start-up log says so at WARN and the creation is logged at WARN as well as audited. Each replica counts from its
+// own start.
+
+// FirstRunWindow is how long after the process starts the first admin can be created.
+const FirstRunWindow = 15 * time.Minute
+
+// The first-run states GET /admin/api/first-run reports.
+const (
+	firstRunOpen     = "open"      // no user yet, the window is open: the setup screen
+	firstRunTimedOut = "timed_out" // no user yet, the window is over (or never opened): restart the container
+	firstRunDone     = "done"      // a user exists: the sign-in page
+	firstRunSSO      = "sso"       // no user, password sign-in is off: the first admin comes from the identity provider
+)
+
+// maxUserAgent caps the user agent kept in the audit row and the log.
+const maxUserAgent = 512
+
+func errAlreadySetUp() *apiError {
+	return newErr(http.StatusConflict, "already_set_up", "the first admin exists already; sign in")
+}
+
+func errSetupTimedOut() *apiError {
+	return newErr(http.StatusGone, "setup_timed_out", "Setup timed out. Restart the container to open it again.")
+}
+
+// StartFirstRun arms the first-run setup when the users table is empty now, at start; call it once before the admin
+// listener serves. Without it, or with a user present, the setup screen never opens in this process. When it arms,
+// it logs the deadline at WARN.
+func (s *Server) StartFirstRun(ctx context.Context) error {
+	if s.Started.IsZero() {
+		s.Started = s.now()
+	}
+	exists, err := s.Store.HasUsers(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		s.hasUsers.Store(true)
+		return nil
+	}
+	if !s.Cfg.LocalAuth {
+		return nil
+	}
+	s.firstRunArmed.Store(true)
+	closes := s.firstRunCloses().UTC()
+	s.Log.WarnContext(ctx, "first-run setup open until "+closes.Format(time.RFC3339)+
+		"; anyone who can reach the admin listener can create the first admin",
+		slog.String("event", "admin.first_run_open"), slog.Time("closes_at", closes))
+	return nil
+}
+
+// firstRunCloses is when this process stops accepting the first admin.
+func (s *Server) firstRunCloses() time.Time { return s.Started.Add(FirstRunWindow) }
+
+// firstRunState is where the panel stands. Once a user exists the answer is cached for the life of the process.
+func (s *Server) firstRunState(ctx context.Context) (string, error) {
+	if s.hasUsers.Load() {
+		return firstRunDone, nil
+	}
+	exists, err := s.Store.HasUsers(ctx)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case exists:
+		s.hasUsers.Store(true)
+		return firstRunDone, nil
+	case !s.Cfg.LocalAuth:
+		return firstRunSSO, nil
+	case !s.firstRunArmed.Load() || !s.now().Before(s.firstRunCloses()):
+		return firstRunTimedOut, nil
+	}
+	return firstRunOpen, nil
+}
+
+// firstRunStatus tells the panel which screen to show: the setup form (with when it closes), the timed-out note, or
+// the sign-in.
+func (s *Server) firstRunStatus(w http.ResponseWriter, r *http.Request) error {
+	state, err := s.firstRunState(r.Context())
+	if err != nil {
+		return err
+	}
+	resp := map[string]any{"state": state}
+	if state == firstRunOpen {
+		resp["closes_at"] = s.firstRunCloses().UTC()
+	}
+	return ok(w, resp)
+}
+
+// createFirstAdmin creates the first admin and signs it in. It is a public route, so it gets the checks the sign-in
+// gets: a same-origin Origin, a JSON body (a cross-site form cannot send one without a preflight this API never
+// answers) and the per-client rate limit. It refuses once any user exists (409 already_set_up) and outside the window
+// (410 setup_timed_out).
+func (s *Server) createFirstAdmin(w http.ResponseWriter, r *http.Request) error {
+	if err := s.sameOrigin(r); err != nil {
+		return err
+	}
+	var b struct {
+		Email           string `json:"email"`
+		Name            string `json:"name"`
+		Password        string `json:"password"`
+		PasswordConfirm string `json:"password_confirm"`
+	}
+	if err := decode(r, &b); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	ip := clientIP(r, s.Cfg.TrustedProxies)
+	key := "first_run:" + ip
+	if s.limiter.take(ip, key, false) != allowed {
+		s.firstRunRefused(r, "rate_limited")
+		return errRateLimited()
+	}
+	state, err := s.firstRunState(ctx)
+	if err != nil {
+		return err
+	}
+	switch state {
+	case firstRunDone:
+		return errAlreadySetUp()
+	case firstRunSSO:
+		return errForbidden("password sign-in is disabled")
+	case firstRunTimedOut:
+		s.firstRunRefused(r, "timed_out")
+		return errSetupTimedOut()
+	}
+	email, name := store.NormalizeEmail(b.Email), strings.TrimSpace(b.Name)
+	if !strings.Contains(email, "@") || len(email) > 254 {
+		return errInvalid("email is not valid")
+	}
+	if utf8.RuneCountInString(name) > 200 {
+		return errInvalid("name is longer than 200 characters")
+	}
+	if err := auth.CheckPasswordPolicy(b.Password); err != nil {
+		return errInvalid("%s", err.Error())
+	}
+	if b.PasswordConfirm != b.Password {
+		return newErr(http.StatusBadRequest, "password_mismatch", "the two passwords differ")
+	}
+	hash := auth.HashPassword(b.Password) // outside the transaction: hashing may queue
+	ua := r.UserAgent()
+	if len(ua) > maxUserAgent {
+		ua = strings.ToValidUTF8(ua[:maxUserAgent], "")
+	}
+	var u store.User
+	err = s.Store.InTx(ctx, func(tx *store.Store) error {
+		var err error
+		if u, err = tx.CreateFirstAdmin(ctx, email, name, hash); err != nil {
+			return err
+		}
+		if err := tx.Audit(ctx, store.AuditEntry{UserID: &u.ID, Actor: u.Email, Action: "user.create", Target: u.Email,
+			After: map[string]any{"email": u.Email, "name": u.Name, "role": u.Role, "via": "first_run", "ip": ip,
+				"user_agent": ua}}); err != nil {
+			return err
+		}
+		return s.startSession(w, r, tx, u, store.SessionPassword)
+	})
+	if errors.Is(err, store.ErrAlreadySetUp) {
+		s.hasUsers.Store(true)
+		s.firstRunRefused(r, "already_set_up")
+		return errAlreadySetUp()
+	}
+	if err != nil {
+		return err
+	}
+	s.hasUsers.Store(true)
+	s.limiter.succeeded(ip, key, false)
+	// WARN, not INFO: whoever reached the listener first now owns the instance, so an operator must be able to see a
+	// takeover in the log without reading the audit table.
+	s.Log.WarnContext(ctx, "first admin created on the first-run screen", slog.String("event", "admin.first_run"),
+		slog.String("user_id", u.ID.String()), slog.String("email", u.Email), slog.String("client_ip", ip),
+		slog.String("user_agent", ua))
+	writeJSON(w, http.StatusCreated, map[string]any{"user": viewUser(u)})
+	return nil
+}
+
+// firstRunRefused logs a refused setup attempt.
+func (s *Server) firstRunRefused(r *http.Request, reason string) {
+	s.Log.WarnContext(r.Context(), "first-run setup refused", slog.String("event", "admin.first_run_refused"),
+		slog.String("reason", reason))
+}
