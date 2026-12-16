@@ -123,8 +123,19 @@ func (l *limiter) acct(real bool) *window {
 	return l.unknown
 }
 
-// take atomically records one attempt for ip and account if both are under their limits.
-func (l *limiter) take(ip, account string, real bool) bool {
+// verdict is what take decided about a sign-in attempt.
+type verdict int
+
+const (
+	allowed     verdict = iota // both counters were under their limits; the attempt is counted against both
+	accountFull                // the IP is under its limit (the attempt is counted against it), the account's is full
+	refused                    // the IP is over its limit; nothing is counted
+)
+
+// take records one attempt from ip against account. A full IP counter refuses the attempt. A full account counter
+// alone does not: the caller still checks the password and refuses only a wrong one, so wrong guesses from many
+// addresses cannot lock the owner out, while each address stays limited.
+func (l *limiter) take(ip, account string, real bool) verdict {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
@@ -135,13 +146,16 @@ func (l *limiter) take(ip, account string, real bool) bool {
 			l.accounts.count(k, cut)
 		}
 	}
-	a := l.acct(real)
-	if l.ips.count(ip, cut) >= limitPerIP || a.count(account, cut) >= limitPerAccount {
-		return false
+	if l.ips.count(ip, cut) >= limitPerIP {
+		return refused
 	}
 	l.ips.add(ip, now)
+	a := l.acct(real)
+	if a.count(account, cut) >= limitPerAccount {
+		return accountFull
+	}
 	a.add(account, now)
-	return true
+	return allowed
 }
 
 // succeeded clears the account counter and returns the IP's attempt.

@@ -23,7 +23,7 @@ type OIDCConfig struct {
 	Scopes       []string
 	GroupsClaim  string
 	SecureCookie bool
-	FlowPath     string // the flow cookie's path: the start and callback URLs' common prefix
+	FlowPath     string // the flow cookie's path on plain http: the start and callback URLs' common prefix
 }
 
 // OIDC performs the authorization code flow with PKCE.
@@ -64,7 +64,17 @@ func (o *OIDC) init(ctx context.Context) error {
 	return nil
 }
 
-const flowCookie = "oob_oidc_flow"
+// flowCookie is the cookie that carries a sign-in's state, nonce and PKCE verifier from Start to Finish (an empty
+// value and maxAge -1 clear it). On https it has the __Host- prefix (Secure, host-only, Path=/, enforced by the
+// browser); on plain http it is a host-only cookie on the flow's own path.
+func (o *OIDC) flowCookie(value string, maxAge int) *http.Cookie {
+	c := &http.Cookie{Name: "oob_oidc_flow", Value: value, Path: o.cfg.FlowPath, MaxAge: maxAge, HttpOnly: true,
+		SameSite: http.SameSiteLaxMode}
+	if o.cfg.SecureCookie {
+		c.Name, c.Path, c.Secure = "__Host-oob_oidc_flow", "/", true
+	}
+	return c
+}
 
 type flowState struct {
 	State    string `json:"s"`
@@ -80,10 +90,7 @@ func (o *OIDC) Start(w http.ResponseWriter, r *http.Request, returnTo string) er
 	}
 	fs := flowState{State: RandomToken(24), Nonce: RandomToken(24), Verifier: oauth2.GenerateVerifier(), Return: returnTo}
 	b, _ := json.Marshal(fs)
-	http.SetCookie(w, &http.Cookie{
-		Name: flowCookie, Value: base64.RawURLEncoding.EncodeToString(b), Path: o.cfg.FlowPath,
-		MaxAge: 600, HttpOnly: true, Secure: o.cfg.SecureCookie, SameSite: http.SameSiteLaxMode,
-	})
+	http.SetCookie(w, o.flowCookie(base64.RawURLEncoding.EncodeToString(b), 600))
 	url := o.oauth.AuthCodeURL(fs.State, oidc.Nonce(fs.Nonce), oauth2.S256ChallengeOption(fs.Verifier))
 	http.Redirect(w, r, url, http.StatusFound)
 	return nil
@@ -108,9 +115,9 @@ func (o *OIDC) Finish(w http.ResponseWriter, r *http.Request) (Identity, error) 
 	if err := o.init(r.Context()); err != nil {
 		return Identity{}, err
 	}
-	c, err := r.Cookie(flowCookie)
-	http.SetCookie(w, &http.Cookie{Name: flowCookie, Value: "", Path: o.cfg.FlowPath, MaxAge: -1, HttpOnly: true,
-		Secure: o.cfg.SecureCookie, SameSite: http.SameSiteLaxMode})
+	gone := o.flowCookie("", -1)
+	c, err := r.Cookie(gone.Name)
+	http.SetCookie(w, gone)
 	if err != nil {
 		return Identity{}, ErrFlow
 	}

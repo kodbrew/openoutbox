@@ -2,6 +2,7 @@ package admin
 
 import (
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kodbrew/openoutbox/internal/domains"
+	"github.com/kodbrew/openoutbox/internal/obs"
 	"github.com/kodbrew/openoutbox/internal/policy"
 	"github.com/kodbrew/openoutbox/internal/store"
 	"github.com/kodbrew/openoutbox/internal/token"
@@ -349,7 +351,10 @@ func (s *Server) domainDNS(w http.ResponseWriter, r *http.Request) error {
 		"automation": s.Domains != nil, "checked_now": time.Now().UTC()})
 }
 
-// checkDomain runs the domain's check now (SES identity, records, status) and records it in the audit log.
+// checkDomain runs the domain's check now (SES identity, records, status) and records it in the audit log. The check
+// can change SES (and Cloudflare with the automation), so the admin's role is re-checked under a lock and a
+// domain.check_started row is written before it runs; then the result (domain.check) or the error
+// (domain.check_failed).
 func (s *Server) checkDomain(w http.ResponseWriter, r *http.Request) error {
 	if s.Domains == nil {
 		return newErr(http.StatusConflict, "automation_off",
@@ -363,8 +368,19 @@ func (s *Server) checkDomain(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if err := s.change(r, func(*store.Store) (audit, error) {
+		return audit{action: "domain.check_started", target: name, before: viewDomain(before)}, nil
+	}); err != nil {
+		return err
+	}
 	after, err := s.Domains.CheckNow(r.Context(), name)
 	if err != nil {
+		if aerr := s.change(r, func(*store.Store) (audit, error) {
+			return audit{action: "domain.check_failed", target: name, after: map[string]string{"error": err.Error()}}, nil
+		}); aerr != nil {
+			s.Log.ErrorContext(r.Context(), "domain check audit failed", slog.String("event", "admin.audit_failed"),
+				obs.Err(aerr))
+		}
 		return newErr(http.StatusBadGateway, "check_failed", "the check failed: %v", err)
 	}
 	if err := s.change(r, func(*store.Store) (audit, error) {

@@ -152,8 +152,13 @@ func messageID(r *http.Request) (uuid.UUID, error) {
 	return id, nil
 }
 
-// getMessage returns a message's metadata and events. The detail of failed / rejected events can echo an address
-// (an SES error text), so only an admin sees it.
+// hidesDetail: the detail of failed / rejected events can echo an address (an SES error text).
+func hidesDetail(e store.Event) bool {
+	return (e.Type == store.StatusFailed || e.Type == store.StatusRejected) && e.Detail != ""
+}
+
+// getMessage returns a message's metadata and events. The detail of a failed / rejected event is hidden for every
+// role: an admin reads it in the content view, which is audited.
 func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) error {
 	id, err := messageID(r)
 	if err != nil {
@@ -166,12 +171,11 @@ func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	isAdmin := actorOf(r).user.Role == store.RoleAdmin
 	v := viewMessage(m)
 	v.Events = []eventView{}
 	for _, e := range m.Events {
 		ev := eventView{ID: e.ID, Type: e.Type, Detail: e.Detail, OccurredAt: e.OccurredAt}
-		if !isAdmin && (e.Type == store.StatusFailed || e.Type == store.StatusRejected) && e.Detail != "" {
+		if hidesDetail(e) {
 			ev.Detail, ev.DetailHidden = "", true
 		}
 		v.Events = append(v.Events, ev)
@@ -179,14 +183,16 @@ func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, map[string]any{"message": v})
 }
 
-// messageContent returns what retention kept of a message's content. Admin only; every view is written to the audit
-// log in the same transaction as the read, so no content leaves without its audit row.
+// messageContent returns what retention kept of a message's content, with the failed / rejected events' detail.
+// Admin only, and a POST under the CSRF rules (it writes an audit row); every view is written to the audit log in the
+// same transaction as the read, so no content leaves without its audit row.
 func (s *Server) messageContent(w http.ResponseWriter, r *http.Request) error {
 	id, err := messageID(r)
 	if err != nil {
 		return err
 	}
 	var c store.MessageContent
+	details := []eventView{}
 	err = s.change(r, func(tx *store.Store) (audit, error) {
 		var err error
 		if c, err = tx.MessageContentByID(r.Context(), id); errors.Is(err, store.ErrNotFound) {
@@ -196,6 +202,15 @@ func (s *Server) messageContent(w http.ResponseWriter, r *http.Request) error {
 		}
 		if c.ContentPurged && c.AddressesReduced {
 			return audit{}, newErr(http.StatusGone, "content_purged", "the content is past its retention window")
+		}
+		m, err := tx.MessageByID(r.Context(), id)
+		if err != nil {
+			return audit{}, err
+		}
+		for _, e := range m.Events {
+			if hidesDetail(e) {
+				details = append(details, eventView{ID: e.ID, Type: e.Type, Detail: e.Detail, OccurredAt: e.OccurredAt})
+			}
 		}
 		return audit{action: "message.content_view", target: id.String()}, nil
 	})
@@ -214,7 +229,7 @@ func (s *Server) messageContent(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, map[string]any{"content": map[string]any{
 		"subject": c.Subject, "from_name": c.FromName, "reply_to": c.ReplyTo, "recipients": c.Recipients,
 		"html": c.HTML, "text": c.Text, "headers": c.Headers, "last_error": c.LastError, "attachments": atts,
-		"content_purged": c.ContentPurged, "addresses_reduced": c.AddressesReduced,
+		"content_purged": c.ContentPurged, "addresses_reduced": c.AddressesReduced, "event_details": details,
 	}})
 }
 

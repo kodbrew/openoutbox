@@ -1,9 +1,18 @@
 import { createContext, createElement, useContext, type ReactNode } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, type QueryClient } from '@tanstack/react-query'
 import { get, setCsrf } from './api'
 import type { Role, Session } from './types'
 
 export const sessionKey = ['session'] as const
+
+/**
+ * After a sign-in (password or setup link): drop everything cached for whoever used this tab before, and their CSRF
+ * token. The new session loads on the next render.
+ */
+export function startFresh(qc: QueryClient) {
+  qc.clear()
+  setCsrf('')
+}
 
 /** The signed-in user and the CSRF token. Its error (401) means: not signed in. */
 export function useSession() {

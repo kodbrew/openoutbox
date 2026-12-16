@@ -9,6 +9,7 @@ import { MESSAGE_STATUSES, type Message, type MessageContent } from '@/lib/types
 import { dateTime, dateTimeFull, number, priorityLabel } from '@/lib/format'
 import { compact, localToRFC3339, rfc3339ToLocal } from '@/lib/time'
 import { cn } from '@/lib/utils'
+import { TAGS_HINT, hiddenDetailNote } from '@/lib/messages'
 import { BackLink, PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { MessageStatusBadge, ModeBadge } from '@/components/status'
@@ -296,6 +297,7 @@ export function MessagePage() {
                         </Badge>
                       ))}
                     </div>
+                    <p className="mt-1 text-[12px] text-muted">{TAGS_HINT}</p>
                   </Meta>
                 )}
                 {(m.bypass_suppression || m.content_purged || m.addresses_reduced) && (
@@ -331,7 +333,7 @@ export function MessagePage() {
                           </span>
                         </p>
                         {e.detail && <p className="mt-0.5 font-mono text-[12.5px] break-words text-ink-2">{e.detail}</p>}
-                        {e.detail_hidden && <p className="mt-0.5 text-[12.5px] text-muted">The error detail can contain an address: admins see it.</p>}
+                        {e.detail_hidden && <p className="mt-0.5 text-[12.5px] text-muted">{hiddenDetailNote(isAdmin)}</p>}
                       </div>
                     </li>
                   ))}
@@ -375,7 +377,7 @@ function ContentPanel({ id, message }: { id: string; message?: Message }) {
     setBusy(true)
     setErr(null)
     try {
-      const r = await get<{ content: MessageContent }>(`/messages/${seg(id)}/content`)
+      const r = await post<{ content: MessageContent }>(`/messages/${seg(id)}/content`)
       setContent(r.content)
       setView(r.content.text ? 'text' : r.content.html ? 'html' : 'text')
       setAsking(false)
@@ -431,6 +433,19 @@ function ContentPanel({ id, message }: { id: string; message?: Message }) {
               {content.last_error && (
                 <Meta label="Last error" className="sm:col-span-2">
                   <Mono className="text-rose">{content.last_error}</Mono>
+                </Meta>
+              )}
+              {content.event_details.length > 0 && (
+                <Meta label="Error details" className="sm:col-span-2">
+                  <ul className="space-y-1">
+                    {content.event_details.map((e) => (
+                      <li key={e.id} className="text-[13px]">
+                        <span className="font-medium">{e.type}</span>{' '}
+                        <span className="text-muted">{dateTimeFull(e.occurred_at)}</span>
+                        <Mono className="block break-words text-rose">{e.detail}</Mono>
+                      </li>
+                    ))}
+                  </ul>
                 </Meta>
               )}
               {content.headers && Object.keys(content.headers).length > 0 && (

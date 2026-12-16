@@ -388,8 +388,7 @@ func serve(ctx context.Context) error {
 	}
 	amux := http.NewServeMux()
 	adm.Routes(amux)
-	adminSrv := &http.Server{Addr: adminCfg.Listen, Handler: obs.Middleware(amux, obs.MiddlewareOptions{}),
-		ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10}
+	adminSrv := newAdminServer(adminCfg.Listen, obs.Middleware(amux, obs.MiddlewareOptions{}))
 	go func() {
 		if err := adminSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errc <- fmt.Errorf("admin: %w", err)
@@ -673,4 +672,12 @@ func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 	}
 	usage()
 	return fmt.Errorf("admin: unknown command %q", args[0])
+}
+
+// newAdminServer is the admin UI's listener. Every phase has a deadline, so a slow or idle client cannot hold a
+// connection (the panel's requests are small; none streams).
+func newAdminServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: h, MaxHeaderBytes: 64 << 10,
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 60 * time.Second,
+		IdleTimeout: 120 * time.Second}
 }

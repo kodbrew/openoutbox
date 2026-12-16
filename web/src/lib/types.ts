@@ -217,6 +217,8 @@ export interface MessageContent {
   attachments: { filename: string; content_type: string; size: number }[]
   content_purged: boolean
   addresses_reduced: boolean
+  /** The failed / rejected events' detail (hidden in the event list: it can echo an address). */
+  event_details: MessageEvent[]
 }
 
 export interface VolumeRow {

@@ -13,7 +13,7 @@ func TestLimiterSameForKnownAndUnknown(t *testing.T) {
 	for _, real := range []bool{true, false} {
 		n := 0
 		for i := range 20 {
-			if l.take(fmt.Sprintf("ip%d-%v", i, real), "acct", real) {
+			if l.take(fmt.Sprintf("ip%d-%v", i, real), "acct", real) == allowed {
 				n++
 			}
 		}
@@ -26,7 +26,7 @@ func TestLimiterSameForKnownAndUnknown(t *testing.T) {
 func TestLimiterFloodCannotResetAccount(t *testing.T) {
 	l := newLimiter(10 * time.Minute)
 	for i := range limitPerAccount {
-		if !l.take(fmt.Sprintf("a%d", i), "user:victim", true) {
+		if l.take(fmt.Sprintf("a%d", i), "user:victim", true) != allowed {
 			t.Fatal("early refusal")
 		}
 	}
@@ -36,7 +36,7 @@ func TestLimiterFloodCannotResetAccount(t *testing.T) {
 	if len(l.ips.items) > limiterMaxKeys || len(l.unknown.items) > limiterMaxKeys {
 		t.Fatalf("cap exceeded: %d %d", len(l.ips.items), len(l.unknown.items))
 	}
-	if l.take("fresh", "user:victim", true) {
+	if l.take("fresh", "user:victim", true) != accountFull {
 		t.Fatal("victim counter was reset by the flood")
 	}
 }
@@ -49,12 +49,29 @@ func TestLimiterWindowExpires(t *testing.T) {
 		l.take("ip", fmt.Sprint(now.UnixNano()), false)
 		now = now.Add(time.Millisecond)
 	}
-	if l.take("ip", "other", false) {
+	if l.take("ip", "other", false) != refused {
 		t.Fatal("ip limit not applied")
 	}
 	now = now.Add(2 * time.Minute)
-	if !l.take("ip", "other", false) {
+	if l.take("ip", "other", false) != allowed {
 		t.Fatal("window did not expire")
+	}
+}
+
+// A full account counter alone does not refuse: the attempt is counted against the IP and the caller checks the
+// password. A full IP counter refuses whatever the account.
+func TestLimiterAccountFullStillCountsIP(t *testing.T) {
+	l := newLimiter(10 * time.Minute)
+	for i := range limitPerAccount {
+		l.take(fmt.Sprint("a", i), "user:x", true)
+	}
+	for range limitPerIP {
+		if v := l.take("guesser", "user:x", true); v != accountFull {
+			t.Fatalf("verdict %v, want accountFull", v)
+		}
+	}
+	if v := l.take("guesser", "user:x", true); v != refused {
+		t.Fatalf("verdict %v after the IP limit, want refused", v)
 	}
 }
 

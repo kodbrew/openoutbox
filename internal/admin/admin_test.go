@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -17,6 +19,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2/types"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/kodbrew/openoutbox/internal/auth"
 	"github.com/kodbrew/openoutbox/internal/domains"
@@ -54,9 +57,17 @@ type fakeSES struct {
 	created  int
 	puts     int
 	mailFrom string // "" = send.acme.example
+	err      error  // returned by every read
+	onRead   func() // called at every read
 }
 
 func (f *fakeSES) GetEmailIdentity(context.Context, *sesv2.GetEmailIdentityInput, ...func(*sesv2.Options)) (*sesv2.GetEmailIdentityOutput, error) {
+	if f.onRead != nil {
+		f.onRead()
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
 	if f.created == 0 {
 		return nil, &types.NotFoundException{Message: aws.String("none")}
 	}
@@ -185,6 +196,20 @@ func (e *tenv) auditCount() int {
 		e.t.Fatal(err)
 	}
 	return n
+}
+
+// auditActions lists the audit log's actions, oldest first.
+func (e *tenv) auditActions() []string {
+	e.t.Helper()
+	rows, err := e.st.Pool().Query(context.Background(), `SELECT action FROM audit_log ORDER BY id`)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return out
 }
 
 // samplePath fills a route's path parameters with values that parse.
@@ -525,13 +550,48 @@ func TestMessagesContentAdminOnlyAndAudited(t *testing.T) {
 	if w.Code != 200 || strings.Contains(w.Body.String(), "Your receipt") || strings.Contains(w.Body.String(), "ayse@") {
 		t.Fatalf("viewer metadata: %d %s", w.Code, w.Body)
 	}
-	if w := e.do(viewS, "GET", "/admin/api/messages/"+id+"/content", nil); w.Code != 403 {
+	if w := e.do(viewS, "POST", "/admin/api/messages/"+id+"/content", map[string]any{}); w.Code != 403 {
 		t.Fatalf("viewer content: %d", w.Code)
 	}
+	// The content view writes an audit row, so it is a POST under the CSRF rules: no GET, no request without the token.
 	before := e.auditCount()
-	w = e.do(adminS, "GET", "/admin/api/messages/"+id+"/content", nil)
+	if w := e.do(adminS, "GET", "/admin/api/messages/"+id+"/content", nil); w.Code == 200 {
+		t.Fatalf("content by GET: %d", w.Code)
+	}
+	if w := e.do(session{cookie: adminS.cookie}, "POST", "/admin/api/messages/"+id+"/content", map[string]any{}); w.Code != 403 || errCode(t, w) != "csrf" {
+		t.Fatalf("content without CSRF: %d %s", w.Code, w.Body)
+	}
+	if e.auditCount() != before {
+		t.Fatal("a refused content request was audited")
+	}
+	// A failed event's detail can echo the address: GET /messages/{id} hides it for every role, the audited content
+	// view has it.
+	if _, err := e.st.Pool().Exec(ctx, `INSERT INTO events (message_id, app_id, type, detail, occurred_at)
+		SELECT id, app_id, 'failed', '550 5.1.1 <ayse@example.net>: unknown user', now() FROM messages WHERE id = $1`, enq.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, sess := range []session{viewS, adminS} {
+		w := e.do(sess, "GET", "/admin/api/messages/"+id, nil)
+		if w.Code != 200 || strings.Contains(w.Body.String(), "ayse@") || !strings.Contains(w.Body.String(), `"detail_hidden":true`) {
+			t.Fatalf("message detail: %d %s", w.Code, w.Body)
+		}
+	}
+	if e.auditCount() != before {
+		t.Fatal("reading the message detail was audited")
+	}
+	w = e.do(adminS, "POST", "/admin/api/messages/"+id+"/content", map[string]any{})
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "Your receipt") {
 		t.Fatalf("admin content: %d %s", w.Code, w.Body)
+	}
+	var cv struct {
+		Content struct {
+			EventDetails []eventView `json:"event_details"`
+		} `json:"content"`
+	}
+	decodeBody(t, w, &cv)
+	if len(cv.Content.EventDetails) != 1 || cv.Content.EventDetails[0].Type != "failed" ||
+		!strings.Contains(cv.Content.EventDetails[0].Detail, "ayse@example.net") {
+		t.Fatalf("event details in the content view: %+v", cv.Content.EventDetails)
 	}
 	var target string
 	if err := e.st.Pool().QueryRow(ctx, `SELECT target FROM audit_log WHERE action = 'message.content_view'`).Scan(&target); err != nil || target != id || e.auditCount() != before+1 {
@@ -575,7 +635,7 @@ func TestMessagesContentAdminOnlyAndAudited(t *testing.T) {
 	}
 	// Past both windows the content view is gone (and not audited).
 	before = e.auditCount()
-	if w := e.do(adminS, "GET", "/admin/api/messages/"+id+"/content", nil); w.Code != 410 || e.auditCount() != before {
+	if w := e.do(adminS, "POST", "/admin/api/messages/"+id+"/content", map[string]any{}); w.Code != 410 || e.auditCount() != before {
 		t.Fatalf("purged content: %d", w.Code)
 	}
 }
@@ -606,12 +666,31 @@ func TestDomainDNSAndCheck(t *testing.T) {
 	if w.Code != 200 || ses.created != 1 || cr.Domain.DNSMode != store.DNSManual || cr.Domain.Status != store.DomainBroken {
 		t.Fatalf("admin check: %d %s", w.Code, w.Body)
 	}
-	if n := e.auditCount(); n != 1 {
-		t.Fatalf("check audit rows = %d", n)
+	if got := e.auditActions(); strings.Join(got, ",") != "domain.check_started,domain.check" {
+		t.Fatalf("check audit rows = %v", got)
 	}
 	decodeBody(t, e.do(viewS, "GET", "/admin/api/domains/acme.example/dns", nil), &res)
 	if len(res.Records) != 6 { // MX, SPF, three DKIM, DMARC
 		t.Fatalf("records after the identity exists: %+v", res.Records)
+	}
+}
+
+// TestDomainCheckAuditedBeforeSES: "check now" can change SES, so its domain.check_started row is committed before
+// SES is called; a failed check leaves domain.check_failed.
+func TestDomainCheckAuditedBeforeSES(t *testing.T) {
+	e := newEnv(t)
+	adminS := e.login("root@example.org")
+	var atCall []string
+	ses := &fakeSES{err: errors.New("ses unavailable"), onRead: func() { atCall = e.auditActions() }}
+	e.srv.Domains = &domains.Provisioner{SES: ses, Store: e.st, Log: discard(), Resolver: nxResolver{}}
+	if w := e.do(adminS, "POST", "/admin/api/domains/acme.example/dns/check", map[string]any{}); w.Code != 502 {
+		t.Fatalf("failed check: %d %s", w.Code, w.Body)
+	}
+	if strings.Join(atCall, ",") != "domain.check_started" {
+		t.Fatalf("audit rows when SES was called: %v", atCall)
+	}
+	if got := e.auditActions(); strings.Join(got, ",") != "domain.check_started,domain.check_failed" {
+		t.Fatalf("audit rows after a failed check: %v", got)
 	}
 }
 
@@ -754,6 +833,13 @@ func TestForwardedHeaders(t *testing.T) {
 	if w := e.raw("GET", "http://10.0.0.5:8081/admin/api/session", "198.51.100.9:4000", hdr, c, ""); w.Code != 200 {
 		t.Fatalf("session behind proxy: %d", w.Code)
 	}
+	// Only the right-most value counts: the one the proxy set. A client can put its own values before it.
+	for v, want := range map[string]int{"evil.example, mail-admin.example": 200, "mail-admin.example, evil.example": 403} {
+		h := map[string]string{"Origin": public, "X-Forwarded-Host": v, "X-Forwarded-Proto": "http, https"}
+		if w := e.raw("POST", "http://10.0.0.5:8081/admin/api/session/login", "198.51.100.9:4000", h, nil, loginBody); w.Code != want {
+			t.Errorf("X-Forwarded-Host %q: %d, want %d", v, w.Code, want)
+		}
+	}
 	// The same cookie sent straight to the listener (not through the proxy) is for another origin.
 	if w := e.raw("GET", "http://10.0.0.5:8081/admin/api/session", "", nil, c, ""); w.Code != 401 {
 		t.Fatalf("cookie off the proxy: %d", w.Code)
@@ -779,5 +865,112 @@ func TestConfigPublicURL(t *testing.T) {
 	if err != nil || c.PublicURL != "https://outbox.example" || c.OIDC.RedirectURL != "https://outbox.example/admin/auth/oidc/callback" ||
 		!c.OIDC.SecureCookie {
 		t.Fatalf("oidc with a public URL: %+v %v", c.OIDC, err)
+	}
+}
+
+// TestLoginAccountCounterFull: wrong passwords from anywhere fill an account's counter, but do not lock its owner out.
+// A wrong password then gets 429, for known and unknown emails alike; the right one signs in. The IP limit still
+// refuses everything.
+func TestLoginAccountCounterFull(t *testing.T) {
+	e := newEnv(t)
+	try := func(email, pw string) int {
+		return e.do(session{}, "POST", "/admin/api/session/login", map[string]string{"email": email, "password": pw}).Code
+	}
+	for _, email := range []string{"root@example.org", "nobody@example.org"} {
+		for i := range limitPerAccount {
+			if c := try(email, "wrong password!"); c != 401 {
+				t.Fatalf("%s attempt %d: %d", email, i, c)
+			}
+		}
+		if c := try(email, "wrong password!"); c != 429 {
+			t.Fatalf("%s over the account limit: %d", email, c)
+		}
+	}
+	if c := try("root@example.org", "correct horse battery"); c != 200 {
+		t.Fatalf("the owner with a full counter: %d", c)
+	}
+	if c := try("root@example.org", "wrong password!"); c != 401 {
+		t.Fatalf("after a sign-in the counter starts again: %d", c)
+	}
+	for i := 0; ; i++ {
+		if c := try(fmt.Sprintf("x%d@example.org", i), "wrong password!"); c == 429 {
+			break
+		} else if i > limitPerIP {
+			t.Fatal("the IP limit never applied")
+		}
+	}
+	if c := try("view@example.org", "correct horse battery"); c != 429 {
+		t.Fatalf("right password from a refused IP: %d", c)
+	}
+}
+
+// TestSetupLinkCheckedFirst: a wrong link is refused before the password policy and the hash, and each link and
+// client is rate limited.
+func TestSetupLinkCheckedFirst(t *testing.T) {
+	e := newEnv(t)
+	setup := func(tok, pw string) *httptest.ResponseRecorder {
+		return e.do(session{}, "POST", "/admin/api/session/setup", map[string]string{"token": tok, "password": pw})
+	}
+	if w := setup("not-a-link", "short"); w.Code != 400 || errCode(t, w) != "invalid_link" {
+		t.Fatalf("wrong link with a weak password: %d %s", w.Code, w.Body)
+	}
+	s := e.login("root@example.org")
+	var inv struct {
+		Path string `json:"setup_path"`
+	}
+	decodeBody(t, e.do(s, "POST", "/admin/api/users", map[string]any{"email": "link@example.org", "role": "viewer"}), &inv)
+	tok := strings.TrimPrefix(inv.Path, "/admin/setup#")
+	for i := range limitPerAccount {
+		if w := setup(tok, "short"); w.Code != 400 || errCode(t, w) != "invalid" {
+			t.Fatalf("weak password %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	if w := setup(tok, "a long enough password"); w.Code != 429 {
+		t.Fatalf("over the link limit: %d %s", w.Code, w.Body)
+	}
+}
+
+// TestOIDCLinkAudited: an existing account taken over by a provider identity (a password account with
+// OIDC_LINK_EXISTING, or an invited one) leaves a user.link_oidc row in the same transaction; a new account only its
+// user.create row.
+func TestOIDCLinkAudited(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.srv.Cfg.OIDCLinkExisting, e.srv.Cfg.OIDCAutoCreate = true, true
+	if _, err := e.st.CreateUser(ctx, "invited@example.org", "", store.RoleViewer, ""); err != nil {
+		t.Fatal(err)
+	}
+	id := func(email string) auth.Identity {
+		return auth.Identity{Issuer: "https://idp.example", Subject: "sub-" + email, Email: email, EmailVerified: true}
+	}
+	for _, c := range []struct {
+		email       string
+		hasPassword bool
+	}{{"root@example.org", true}, {"invited@example.org", false}} {
+		u, err := e.srv.resolveOIDCUser(ctx, id(c.email))
+		if err != nil || u.HasPassword() || !u.SSO() {
+			t.Fatalf("%s: %+v %v", c.email, u, err)
+		}
+		var actor, before, after string
+		if err := e.st.Pool().QueryRow(ctx, `SELECT actor, before::text, after::text FROM audit_log
+			WHERE action = 'user.link_oidc' AND target = $1`, c.email).Scan(&actor, &before, &after); err != nil {
+			t.Fatalf("%s: no link audit row: %v", c.email, err)
+		}
+		if actor != "oidc" || !strings.Contains(before, fmt.Sprintf(`"has_password": %v`, c.hasPassword)) ||
+			!strings.Contains(before, `"last_login"`) || !strings.Contains(after, `"issuer": "https://idp.example"`) ||
+			!strings.Contains(after, `"via": "email_match"`) {
+			t.Fatalf("%s link audit: %s %s %s", c.email, actor, before, after)
+		}
+	}
+	// The next sign-in finds the account by its subject: no new row. A new account has its user.create row only.
+	n := e.auditCount()
+	if _, err := e.srv.resolveOIDCUser(ctx, id("root@example.org")); err != nil || e.auditCount() != n {
+		t.Fatalf("second sign-in: %v, %d rows", err, e.auditCount()-n)
+	}
+	if _, err := e.srv.resolveOIDCUser(ctx, id("fresh@example.org")); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.auditActions(); got[len(got)-1] != "user.create" || e.auditCount() != n+1 {
+		t.Fatalf("new account audit: %v", got)
 	}
 }

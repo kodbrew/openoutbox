@@ -237,7 +237,7 @@ func (s *Server) routes() []route {
 
 		{"POST", a + "/messages/search", viewer, s.searchMessages},
 		{"GET", a + "/messages/{id}", viewer, s.getMessage},
-		{"GET", a + "/messages/{id}/content", admin, s.messageContent},
+		{"POST", a + "/messages/{id}/content", admin, s.messageContent},
 
 		{"GET", a + "/stats/volume", viewer, s.volume},
 		{"GET", a + "/sending", viewer, s.sending},
@@ -314,6 +314,10 @@ func errNotFound(what string) *apiError {
 func errForbidden(format string, a ...any) *apiError {
 	return newErr(http.StatusForbidden, "forbidden", format, a...)
 }
+func errRateLimited() *apiError {
+	return newErr(http.StatusTooManyRequests, "rate_limited", "too many attempts; try again in a few minutes")
+}
+
 func errUnauthorized() *apiError {
 	return newErr(http.StatusUnauthorized, "unauthenticated", "sign in required")
 }
@@ -421,23 +425,26 @@ func (s *Server) fromTrustedProxy(r *http.Request) bool {
 	return false
 }
 
-func firstValue(h string) string {
-	v, _, _ := strings.Cut(h, ",")
-	return strings.TrimSpace(v)
+// lastValue is the right-most value of a header that may repeat or list values: the one the trusted proxy in front
+// set or appended. A client can put values before it, never after it.
+func lastValue(vs []string) string {
+	all := strings.Join(vs, ",")
+	return strings.TrimSpace(all[strings.LastIndex(all, ",")+1:])
 }
 
 // requestOrigin is the origin the browser used: the request's own scheme (TLS or not) and Host, or, from a trusted
-// proxy, its X-Forwarded-Proto and X-Forwarded-Host. A forwarded header from any other peer is ignored.
+// proxy, the right-most value of its X-Forwarded-Proto and X-Forwarded-Host. A forwarded header from any other peer
+// is ignored.
 func (s *Server) requestOrigin(r *http.Request) string {
 	scheme, host := "http", r.Host
 	if r.TLS != nil {
 		scheme = "https"
 	}
 	if s.fromTrustedProxy(r) {
-		if p := strings.ToLower(firstValue(r.Header.Get("X-Forwarded-Proto"))); p == "http" || p == "https" {
+		if p := strings.ToLower(lastValue(r.Header.Values("X-Forwarded-Proto"))); p == "http" || p == "https" {
 			scheme = p
 		}
-		if h := firstValue(r.Header.Get("X-Forwarded-Host")); h != "" {
+		if h := lastValue(r.Header.Values("X-Forwarded-Host")); h != "" {
 			host = h
 		}
 	}

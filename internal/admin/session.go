@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -94,13 +95,20 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) error {
 	if err == nil {
 		acct = "user:" + u.ID.String()
 	}
-	if !s.limiter.take(ip, acct, err == nil) {
-		return newErr(http.StatusTooManyRequests, "rate_limited", "too many attempts; try again in a few minutes")
+	v := s.limiter.take(ip, acct, err == nil)
+	if v == refused {
+		return errRateLimited()
 	}
 	// VerifyPassword compares against a dummy hash when there is none, so an unknown email takes as long.
 	// Accounts linked to single sign-on sign in there.
 	if !auth.VerifyPassword(u.PasswordHash, b.Password) || u.DisabledAt != nil || (u.SSO() && s.OIDC != nil) {
 		s.Log.WarnContext(r.Context(), "admin sign-in failed", slog.String("event", "admin.login_failed"))
+		if v == accountFull {
+			// The account's counter is full: a wrong password gets the 429 a full counter always gave, for known
+			// and unknown emails alike. The right one still signs in, so guesses from other addresses cannot lock
+			// the owner out; each address stays limited.
+			return errRateLimited()
+		}
 		return newErr(http.StatusUnauthorized, "bad_credentials", "email or password is incorrect")
 	}
 	s.limiter.succeeded(ip, acct, true)
@@ -152,12 +160,22 @@ func (s *Server) completeSetup(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &b); err != nil {
 		return err
 	}
+	// Limit per client and per link, then check the link before the costly part (the policy and the hash): a request
+	// with a wrong link costs no hashing.
+	ip, linkHash := clientIP(r, s.Cfg.TrustedProxies), auth.HashToken(b.Token)
+	key := "link:" + hex.EncodeToString(linkHash)
+	if s.limiter.take(ip, key, false) != allowed {
+		return errRateLimited()
+	}
+	if _, _, err := s.Store.PeekPasswordLink(r.Context(), linkHash); err != nil {
+		return err
+	}
 	if err := auth.CheckPasswordPolicy(b.Password); err != nil {
 		return errInvalid("%s", err.Error())
 	}
 	hash := auth.HashPassword(b.Password) // outside the transaction: hashing may queue
 	err := s.Store.InTx(r.Context(), func(tx *store.Store) error {
-		u, err := tx.SetPasswordFromLink(r.Context(), auth.HashToken(b.Token), hash)
+		u, err := tx.SetPasswordFromLink(r.Context(), linkHash, hash)
 		if err != nil {
 			return err
 		}
@@ -170,6 +188,7 @@ func (s *Server) completeSetup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	s.limiter.succeeded(ip, key, false)
 	return ok(w, map[string]any{"ok": true})
 }
 
@@ -251,6 +270,7 @@ func (s *Server) resolveOIDCUser(ctx context.Context, id auth.Identity) (store.U
 				return newErr(http.StatusForbidden, "sso_email_unverified", "the identity provider sent no verified email")
 			}
 			u, err = tx.UserByEmail(ctx, id.Email)
+			created := false
 			if errors.Is(err, store.ErrNotFound) {
 				if !s.Cfg.OIDCAutoCreate && !inAdminGroup {
 					return newErr(http.StatusForbidden, "sso_not_invited", "ask an administrator to invite you")
@@ -262,6 +282,7 @@ func (s *Server) resolveOIDCUser(ctx context.Context, id auth.Identity) (store.U
 				if u, err = tx.CreateUser(ctx, id.Email, id.Name, role, ""); err != nil {
 					return err
 				}
+				created = true
 				if err := tx.Audit(ctx, store.AuditEntry{Actor: "oidc", Action: "user.create", Target: u.Email,
 					After: map[string]any{"email": u.Email, "role": role, "via": "oidc"}}); err != nil {
 					return err
@@ -283,6 +304,15 @@ func (s *Server) resolveOIDCUser(ctx context.Context, id auth.Identity) (store.U
 			}
 			if err := tx.DeleteUserSessions(ctx, u.ID); err != nil {
 				return err
+			}
+			// An existing account (one with a password, or an invited one) now signs in with the provider: its
+			// password is gone and its sessions ended. A new account has its user.create row.
+			if !created {
+				if err := tx.Audit(ctx, store.AuditEntry{Actor: "oidc", Action: "user.link_oidc", Target: u.Email,
+					Before: map[string]any{"has_password": u.HasPassword(), "last_login": u.LastLoginAt},
+					After:  map[string]any{"issuer": id.Issuer, "via": "email_match"}}); err != nil {
+					return err
+				}
 			}
 		} else if err != nil {
 			return err

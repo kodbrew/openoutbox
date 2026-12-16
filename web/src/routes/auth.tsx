@@ -5,6 +5,7 @@ import { KeyRound } from 'lucide-react'
 import { ApiError, get, post } from '@/lib/api'
 import type { AuthConfig } from '@/lib/types'
 import { safeReturn } from '@/lib/utils'
+import { startFresh } from '@/lib/session'
 import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/field'
 import { ErrorNote } from '@/components/ui/misc'
@@ -84,7 +85,7 @@ export function LoginPage() {
     setError(null)
     try {
       await post('/session/login', { email, password })
-      await qc.invalidateQueries({ queryKey: ['session'] })
+      startFresh(qc)
       navigate({ to: ret })
     } catch (err) {
       setError(
@@ -190,8 +191,7 @@ export function SetupPage() {
     setError(null)
     try {
       await post('/session/setup', { token, password: pw })
-      qc.removeQueries({ queryKey: ['setup-peek'] })
-      await qc.invalidateQueries({ queryKey: ['session'] })
+      startFresh(qc) // also drops the setup-peek answer
       navigate({ to: '/' })
     } catch (err) {
       setError(err)
