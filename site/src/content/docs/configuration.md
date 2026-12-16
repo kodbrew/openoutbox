@@ -75,8 +75,19 @@ file is an error, not a fall-through to the next name.
 
 With `OPENOUTBOX_SENDER=ses` the leader checks registered domains (every 30 seconds for due ones) in both modes, with no
 further setting. It creates a missing SES identity; in the manual mode an identity that already exists is only read,
-never changed, and the records it asks for follow that identity's settings. See
+never changed by the checks, and the records it asks for follow that identity's settings. See
 [AWS setup](/openoutbox/aws-setup/#domains-on-another-dns-provider-mixed-mode).
+
+## Settings in the database
+
+Some settings belong to one application or one domain. They are not environment variables: they are kept in
+PostgreSQL, changed in the admin UI or with the admin API, and every change is audited.
+
+| Setting | Of | Default | Meaning |
+|---|---|---|---|
+| MAIL FROM label | domain | `send` | The custom MAIL FROM domain is `<label>.<domain>`, or off. See [MAIL FROM domain](/openoutbox/aws-setup/#mail-from-domain). |
+| Default From, display name | application | none | Used when a request has no From address or no display name. See [Default From](/openoutbox/concepts/applications/#default-from). |
+| Reply-To mode | application | `sender_domains` (`any` for applications that existed before) | Which Reply-To addresses requests may set. See [Reply-To policy](/openoutbox/concepts/applications/#reply-to-policy). |
 
 ## Data and secrets
 

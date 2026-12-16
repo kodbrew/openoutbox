@@ -15,19 +15,72 @@ Every piece of software that sends mail through OpenOutbox is an **application**
 | Hourly limit | Messages per hour. Default 1000. |
 | Daily limit | Messages per day. Default 10000. |
 | Acts for | Other applications this one may send on behalf of (a platform application). |
+| Default From | The address used when a request has no From address. Empty: none. |
+| Default display name | The name used when a request's From, or an SMTP message's `From` header, has no name. |
+| Reply-To mode | Which Reply-To addresses requests may set: `any`, `sender_domains` (default), `domains` or `none`. |
+
+The default From, the display name and the Reply-To mode are set in the admin UI (the application's page) or with the
+admin API (`PATCH /admin/api/apps/<slug>`), and every change is in the audit log.
 
 ## Sender rules
 
-An application may only send from addresses its rules allow. A rule is `local@domain` (one address) or `*@domain` (the
-whole domain). Add one with `admin rule-add`.
+An application may only send from addresses its rules allow. A rule has one of three forms:
+
+| Rule | Allows |
+|---|---|
+| `local@domain` | That one address. |
+| `*@domain` | Every address of the domain (not its subdomains). |
+| `prefix*@domain` | Every address of the domain whose local part starts with the prefix, for example `noreply-*@example.com` allows `noreply-orders@example.com` and `noreply-@example.com`, not `noreply@example.com`. |
+
+A prefix is not empty, starts with a letter or a digit and uses only letters, digits and `.` `_` `+` `-`. A `*` anywhere
+else is refused. Rules are not case-sensitive. Add one with `admin rule-add` or on the application's page in the admin
+UI.
 
 A message is refused when the sender is not allowed (`sender_not_allowed`). Three more things can stop it:
 
 - **Reserved addresses.** `admin reserve` gives an address to one application, so no other application can use it
-  (`sender_reserved`).
+  (`sender_reserved`), whichever of its rules matches the address: exact, domain or prefix. The admin UI and API do not
+  add an exact rule for an address another application reserved (`sender_reserved`), and do not move a reservation
+  from one application to another (`reserved_by_other`: release it first). A domain or prefix rule that matches
+  another application's reserved address is allowed; the application's page lists such overlaps on both sides.
 - **Domain not ready.** The sender domain must be `ready`. Other states are `pending`, `verifying`, `broken` and
   `external` (`domain_not_ready`).
 - **Limits.** When the hourly or daily limit is reached, `Send` answers `hourly_limit` or `daily_limit`.
+
+## Default From
+
+With a default From, a request may leave out `from`: the message goes out from the default address with the default
+display name. A request with an address but no name gets the default name, over the API and over SMTP submission.
+The default address must still pass the sender rules when a message uses it, like any other sender: if no rule allows it
+any more, or another application reserved it, such a request is refused (`sender_not_allowed`, `sender_reserved`). The
+admin UI and API check it when it is set (`default_from_not_allowed`), so set the sender rules first. The policies that
+apply are those of the token's application, also when it sends `on_behalf_of` another one.
+
+## Reply-To policy
+
+The Reply-To mode decides which `reply_to` addresses an application may set:
+
+| Mode | A Reply-To may be |
+|---|---|
+| `sender_domains` | An address on a domain of the application's sender rules (exact domains: `*@example.com` allows `help@example.com`, not `help@eu.example.com`). The default for new applications. |
+| `domains` | An address on one of the domains you list (exact domains, up to 50). |
+| `none` | Nothing: a request with a Reply-To is refused. |
+| `any` | Any address. |
+
+A request that breaks it is refused with `reply_to_not_allowed` (API: `permission_denied`; SMTP: `550 5.7.1`). A
+message without a Reply-To is always accepted. Over the [SMTP relay](/openoutbox/sending/smtp-relay/) every address in
+the `Reply-To`, `Mail-Reply-To` and `Mail-Followup-To` headers is checked the same way; a relay application that carries
+people's own mail may need `any`. Submitted messages and API requests cannot carry `Mail-Reply-To` or
+`Mail-Followup-To` (submission drops them, the API refuses them as extra headers).
+
+A stricter mode limits what a leaked token can do: without it, mail from your domain could ask its readers to reply to
+any address.
+
+:::note[Upgrading]
+Applications that existed before this setting are on `any`, so they keep working as before. The admin UI marks them
+and recommends a stricter mode; `sender_domains` suits most. Applications created afterwards (admin UI, admin API or
+`admin app-create`) start on `sender_domains`.
+:::
 
 ## Platform applications
 

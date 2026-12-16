@@ -62,8 +62,8 @@ domain (every minute while it is being set up, every 6 hours once it is ready) a
 
 1. finds the Cloudflare zone that holds the domain;
 2. creates the SES identity if it is missing (Easy DKIM, RSA 2048-bit) and sets the MAIL FROM domain to
-   `send.<DOMAIN>`;
-3. creates the missing DNS records: the three DKIM `CNAME` records, the `send.<DOMAIN>` `MX` and SPF `TXT` records, and
+   `send.<DOMAIN>`, or to the domain's [MAIL FROM setting](#mail-from-domain);
+3. creates the missing DNS records: the three DKIM `CNAME` records, the MAIL FROM domain's `MX` and SPF `TXT` records, and
    `_dmarc.<DOMAIN>` (`v=DMARC1; p=none;`) only at the zone apex and only when no DMARC record exists;
 4. marks the domain `ready` once SES reports it verified, with DKIM and MAIL FROM successful.
 
@@ -82,9 +82,10 @@ Each domain has a DNS mode, decided at its first check: `auto` when a Cloudflare
 no other switch. A manual domain is set up like an automatic one, except for the DNS records:
 
 1. when the domain has no SES identity yet, OpenOutbox creates it (Easy DKIM, RSA 2048-bit) and sets the MAIL FROM
-   domain to `send.<DOMAIN>`. An identity that already exists is only read and never changed: no MAIL FROM, DKIM or other
-   attribute is touched, and the records below follow its own settings (its MAIL FROM domain, or no `MX` and SPF records
-   when it has no custom MAIL FROM);
+   domain to `send.<DOMAIN>` (or the domain's [MAIL FROM setting](#mail-from-domain)). An identity that already exists
+   is only read: no MAIL FROM, DKIM or other attribute is touched by the checks, and the records below follow its own
+   settings (its MAIL FROM domain, or no `MX` and SPF records when it has no custom MAIL FROM). The one exception is an
+   admin changing the domain's MAIL FROM setting;
 2. you publish the records it lists (for an identity it created, the same records option B writes on Cloudflare);
 3. the leader looks the records up in public DNS on its usual schedule and marks the domain `ready` once they resolve
    and SES reports the identity verified, with DKIM and MAIL FROM successful. Until then the domain stays `pending`, with
@@ -116,9 +117,43 @@ only these records, and refuses any other name or type before calling Cloudflare
 | Name | Type | Why |
 |---|---|---|
 | `<selector>._domainkey.<DOMAIN>` | CNAME | SES Easy DKIM |
-| `send.<DOMAIN>` | MX, TXT | custom MAIL FROM and SPF |
+| `<label>.<DOMAIN>` | MX, TXT | custom MAIL FROM and SPF: `send` unless the domain's MAIL FROM setting names another label. The MX may only point to `feedback-smtp.<REGION>.amazonses.com` and the TXT may only be an SPF record that includes `amazonses.com` |
 | `_dmarc.<DOMAIN>` | TXT | only when none exists |
 | `_acme-challenge.<host>` | TXT | the SMTP certificate (`OPENOUTBOX_SMTP_ACME=1`), removed after validation |
+
+### MAIL FROM domain
+
+The MAIL FROM domain is the domain of the bounce address (Return-Path) of every message. Receivers check SPF on it, and
+SES takes bounces and complaints there. Each sender domain has a MAIL FROM setting:
+
+- **a label** (default `send`): the MAIL FROM domain is `<label>.<DOMAIN>`, for example `bounce.example.com`. The label is
+  one DNS label: lowercase letters, digits and inner hyphens, up to 63 characters. The MAIL FROM domain is always a
+  subdomain, never `<DOMAIN>` itself. Do not pick a name you use for anything else: SES needs its `MX` record, and the
+  name should not receive or send mail of its own.
+- **off**: no custom MAIL FROM. SES uses its own `amazonses.com` domain, SPF passes for that domain rather than yours, and
+  DMARC relies on DKIM alone. No `MX` or SPF record is needed.
+
+Change it on the domain's page in the admin UI (an admin), or with the admin API: `PUT
+/admin/api/domains/<DOMAIN>/mail-from` with `{"enabled": true, "label": "bounce"}` for `bounce.<DOMAIN>`, or
+`{"enabled": false}` for no custom MAIL FROM. A label that is not valid is refused (`invalid_mail_from_label`).
+
+A change goes to the SES identity at once (`PutEmailIdentityMailFromAttributes`, "use default MAIL FROM domain" on MX
+failure), in every DNS mode, also for a manual domain whose identity existed before: this is the only time OpenOutbox
+changes such an identity. It is in the audit log (`domain.mail_from`); when SES refuses it, nothing changes and the
+audit log has `domain.mail_from_failed`. It needs the domain checks (`OPENOUTBOX_SENDER=ses`). Then the domain is
+checked at once:
+
+- auto (Cloudflare): the new `MX` and SPF records are written;
+- manual: the record list asks for the new records. Publish them before you change the setting.
+
+SES checks the new MAIL FROM domain again. Until it succeeds, a ready domain becomes `broken`
+(`mail_from_pending`) and its mail waits in the queue, so change it at a quiet time. Records of the previous MAIL FROM
+domain are never removed. If the domain has no SES identity yet, the identity is created with the setting at the next
+check.
+
+When you upgrade, every domain keeps `send`, except a manual domain whose existing identity already uses another
+single label (its setting becomes that label) or no custom MAIL FROM (its setting becomes off), so the setting says what
+SES has.
 
 ## 2. Production access
 

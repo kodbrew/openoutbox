@@ -57,6 +57,25 @@ Read the release notes before you upgrade: a migration may need to run before th
   `openoutbox user create -email you@example.com -admin -password-link` and open the link it prints.
 - Run `openoutbox migrate` first: the panel's tables (users, sessions, audit log, settings) come with this release.
 
+### Upgrading to the release with the Reply-To policy
+
+Migrations `00016` to `00018` add the MAIL FROM label, the default From and the Reply-To policy. Nothing changes for
+existing applications and domains until you change these settings:
+
+- **Reply-To.** Every existing application is on the Reply-To mode `any`, so its requests are accepted as before. The
+  admin UI marks these applications (`Reply-To: any`) and recommends a stricter mode; `sender_domains` suits most. New
+  applications start on `sender_domains`: a request whose Reply-To is on another domain is refused with
+  `reply_to_not_allowed`. See [Reply-To policy](/openoutbox/concepts/applications/#reply-to-policy).
+- **MAIL FROM.** Every domain keeps `send.<DOMAIN>`. A manual domain whose existing SES identity uses another single
+  label, or no custom MAIL FROM, gets that as its setting. Nothing is sent to SES by the upgrade.
+- **Default From.** No application has one until you set it.
+- **Sender rules.** A rule may now be `prefix*@domain`. A stored rule with a `*` at the end of its local part, which
+  earlier releases read as an exact address, is read as a prefix rule.
+- **Admin API.** Reserving an address that another application reserved is refused (`reserved_by_other`) instead of
+  moving it; release it first. An exact rule for another application's reserved address is refused
+  (`sender_reserved`). A rule that does not parse answers `invalid_rule`. The `admin reserve` command still moves a
+  reservation.
+
 ## Compatibility
 
 - `OPENOUTBOX_` variables are preferred. `KBMAIL_` ones are still read.
