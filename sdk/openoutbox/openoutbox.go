@@ -253,6 +253,66 @@ func (c *Client) GetSuppression(ctx context.Context, address string) ([]Suppress
 	return out, nil
 }
 
+// App is an application as GetIdentity names it.
+type App struct{ Slug, Name string }
+
+// IdentitySender is one sender rule of the application: an address, every address of a domain ("*@acme.example") or
+// the addresses with a prefix ("noreply-*@acme.example").
+type IdentitySender struct {
+	Pattern string
+	Domain  string
+	// Status is the domain's state: pending, verifying, ready, broken or external; "" when the domain is not
+	// registered (Detail is then domain_not_registered).
+	Status string
+	Detail string // machine-readable reason when not ready
+	// Sendable: Send takes a From address of this rule now (the domain is ready and the rule allows the address). A
+	// rule's priority limits still apply per message.
+	Sendable bool
+}
+
+// Identity is who the token is and which senders its application may use.
+type Identity struct {
+	App         App
+	Mode        string   // live or test
+	Scopes      []string // the token's scopes, as stored
+	DefaultFrom *Address // nil when the application has no default; Email is empty when only a default name is set
+	Senders     []IdentitySender
+}
+
+var domainStatusNames = map[mailv1.DomainStatus]string{
+	mailv1.DomainStatus_DOMAIN_STATUS_PENDING: "pending", mailv1.DomainStatus_DOMAIN_STATUS_VERIFYING: "verifying",
+	mailv1.DomainStatus_DOMAIN_STATUS_READY: "ready", mailv1.DomainStatus_DOMAIN_STATUS_BROKEN: "broken",
+	mailv1.DomainStatus_DOMAIN_STATUS_EXTERNAL: "external",
+}
+
+// GetIdentity tells who the token is: its application, mode and scopes, the application's default From, and the
+// application's sender rules with their domain's state and whether Send would take them now. Needs scope read; test
+// and live tokens both work. Only the token's own application is returned; an exact address another application
+// reserved is left out.
+func (c *Client) GetIdentity(ctx context.Context) (Identity, error) {
+	res, err := call(ctx, c, func() (*connect.Response[mailv1.GetIdentityResponse], error) {
+		return c.rpc.GetIdentity(ctx, connect.NewRequest(&mailv1.GetIdentityRequest{}))
+	})
+	if err != nil {
+		return Identity{}, err
+	}
+	m := res.Msg
+	out := Identity{
+		App:     App{Slug: m.GetApp().GetSlug(), Name: m.GetApp().GetName()},
+		Mode:    m.Mode,
+		Scopes:  append([]string{}, m.Scopes...),
+		Senders: make([]IdentitySender, 0, len(m.Senders)),
+	}
+	if d := m.DefaultFrom; d != nil {
+		out.DefaultFrom = &Address{Email: d.Address, Name: d.Name}
+	}
+	for _, s := range m.Senders {
+		out.Senders = append(out.Senders, IdentitySender{Pattern: s.Pattern, Domain: s.Domain, Status: domainStatusNames[s.Status],
+			Detail: s.Detail, Sendable: s.Sendable})
+	}
+	return out, nil
+}
+
 // RemoveSuppression lifts address's bounce suppression for the application's own sender domains (a user's "resume
 // delivery") and returns how many entries it removed, one per sender domain; 0 when there was nothing to lift. It
 // needs a live token with scope suppressions:write. Complaints, and entries of shared domains or of other

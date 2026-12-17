@@ -17,6 +17,13 @@ see [Releasing](docs/development/releasing.md).
   test or live token. It covers only the caller's own sender domains, the same ones `RemoveSuppression` may touch:
   entries of shared domains and of other applications are never returned. Expired temporary entries are left out.
   The Go SDK has `GetSuppression`, the npm package `getSuppression`.
+- **`MailService.GetIdentity`**: tells an integration who its token is, so a settings page can show the application
+  and let an operator pick a From address. It returns the application (`slug`, `name`), the token's `mode` (`live` or
+  `test`) and `scopes` (as stored), the application's `default_from` (unset when there is none) and its `senders`:
+  every sender rule, exact and `*@domain` or prefix rules, with the domain's `status` and `detail` and `sendable`
+  (the domain is ready and the rule allows the address: the same check `Send` makes). An exact address reserved for
+  another application is left out. Scope `read`, test or live token; only the token's own application is described.
+  The Go SDK has `GetIdentity`, the npm package `getIdentity`.
 - **Go SDK `RemoveSuppression`**: the Go client now has the call the npm package already had (`removeSuppression`),
   so both SDKs cover reading and lifting a suppression. Needs a live token with scope `suppressions:write`.
 

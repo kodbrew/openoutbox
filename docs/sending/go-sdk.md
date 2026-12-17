@@ -98,6 +98,22 @@ removed, err := m.RemoveSuppression(ctx, "veli@example.com") // 0 when there was
 It needs a live token with the `suppressions:write` scope. It removes only bounce and transient entries of the
 application's own sender domains; complaints are an operator's decision.
 
+## Identity
+
+```go
+id, err := m.GetIdentity(ctx) // scope read; test tokens work too
+// id.App.Slug, id.Mode ("live" or "test"), id.Scopes, id.DefaultFrom (nil when none), id.Senders
+for _, s := range id.Senders {
+	if s.Sendable {
+		// s.Pattern: "no-reply@shop.example", "*@shop.example" or "noreply-*@shop.example"
+	}
+}
+```
+
+Each sender has `Pattern`, `Domain`, `Status` (`pending`, `verifying`, `ready`, `broken`, `external`; `""` for a
+domain that was never registered), `Detail` and `Sendable`. See [Identity](/sending/api/#identity) for what
+`Sendable` means and which senders are left out.
+
 ## Errors
 
 `*openoutbox.Error` has `Code` (the Connect code), `Reason` (see the [API errors](/sending/api/#errors)) and

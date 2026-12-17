@@ -81,6 +81,20 @@ const removed = await mail.removeSuppression('veli@example.com')
 `getSuppression` covers only the application's own sender domains (see
 [Feedback and suppression](/concepts/feedback/)). `expiresAt` is empty for a permanent entry.
 
+## Identity
+
+```ts
+// who the token is and which From addresses its application may use (scope read; test tokens work too)
+const id = await mail.getIdentity()
+// { app: { slug: 'shop', name: 'Shop' }, mode: 'live', scopes: ['send', 'read'],
+//   defaultFrom: { address: 'no-reply@shop.example', name: 'Shop' },
+//   senders: [{ pattern: '*@shop.example', domain: 'shop.example', status: 'ready', detail: '', sendable: true }] }
+const usable = id.senders.filter((s) => s.sendable)
+```
+
+`defaultFrom` is absent when the application has no default. `status` is `''` for a domain that was never registered.
+See [Identity](/sending/api/#identity) for what `sendable` means and which senders are left out.
+
 ## Errors
 
 Every failure throws `MailError` with `code` (the Connect code), `reason` (see the

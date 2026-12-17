@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -178,5 +179,75 @@ func TestRemoveSuppression(t *testing.T) {
 	var e *openoutbox.Error
 	if !errors.As(err, &e) || e.Reason != "live_token_required" || len(f.keys) != 1 {
 		t.Fatalf("err = %#v, attempts %d", err, len(f.keys))
+	}
+}
+
+func (f *fake) GetIdentity(_ context.Context, r *connect.Request[mailv1.GetIdentityRequest]) (*connect.Response[mailv1.GetIdentityResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.auth = append(f.auth, r.Header().Get("Authorization"))
+	if f.err != nil {
+		return nil, f.err
+	}
+	return connect.NewResponse(&mailv1.GetIdentityResponse{
+		App: &mailv1.App{Slug: "acme", Name: "Acme"}, Mode: "test", Scopes: []string{"read", "send"},
+		DefaultFrom: &mailv1.DefaultFrom{Address: "no-reply@acme.example", Name: "Acme"},
+		Senders: []*mailv1.IdentitySender{
+			{Pattern: "*@acme.example", Domain: "acme.example", Status: mailv1.DomainStatus_DOMAIN_STATUS_READY, Sendable: true},
+			{Pattern: "news@mail.acme.example", Domain: "mail.acme.example", Status: mailv1.DomainStatus_DOMAIN_STATUS_VERIFYING, Detail: "dkim_pending"},
+			{Pattern: "x@new.example", Domain: "new.example", Detail: "domain_not_registered"},
+		},
+	}), nil
+}
+
+func TestGetIdentity(t *testing.T) {
+	f := &fake{}
+	got, err := client(t, f).GetIdentity(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.auth[0] != "Bearer oobs_test_x" {
+		t.Fatalf("auth header = %q", f.auth[0])
+	}
+	want := openoutbox.Identity{
+		App: openoutbox.App{Slug: "acme", Name: "Acme"}, Mode: "test", Scopes: []string{"read", "send"},
+		DefaultFrom: &openoutbox.Address{Email: "no-reply@acme.example", Name: "Acme"},
+		Senders: []openoutbox.IdentitySender{
+			{Pattern: "*@acme.example", Domain: "acme.example", Status: "ready", Sendable: true},
+			{Pattern: "news@mail.acme.example", Domain: "mail.acme.example", Status: "verifying", Detail: "dkim_pending"},
+			{Pattern: "x@new.example", Domain: "new.example", Status: "", Detail: "domain_not_registered"},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("identity = %+v\nwant %+v", got, want)
+	}
+
+	f = &fake{err: connect.NewError(connect.CodePermissionDenied, errors.New("missing_scope_read"))}
+	_, err = client(t, f).GetIdentity(context.Background())
+	var e *openoutbox.Error
+	if !errors.As(err, &e) || e.Reason != "missing_scope_read" || e.Unavailable || len(f.auth) != 1 {
+		t.Fatalf("err = %#v, attempts %d", err, len(f.auth))
+	}
+}
+
+// An application without a default From gets a nil DefaultFrom, and no senders is an empty list.
+type bareIdentity struct{ fake }
+
+func (b *bareIdentity) GetIdentity(context.Context, *connect.Request[mailv1.GetIdentityRequest]) (*connect.Response[mailv1.GetIdentityResponse], error) {
+	return connect.NewResponse(&mailv1.GetIdentityResponse{App: &mailv1.App{Slug: "acme"}, Mode: "live", Scopes: []string{"read"}}), nil
+}
+
+func TestGetIdentityWithoutDefaultFrom(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.Handle(mailv1connect.NewMailServiceHandler(&bareIdentity{}))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	c := openoutbox.New(openoutbox.Config{APIKey: "oobs_live_x", BaseURL: srv.URL, RetryBase: time.Millisecond})
+	got, err := c.GetIdentity(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.DefaultFrom != nil || got.Senders == nil || len(got.Senders) != 0 || got.Mode != "live" {
+		t.Fatalf("identity = %+v", got)
 	}
 }

@@ -1056,6 +1056,304 @@ func (x *Suppression) GetExpiresAt() string {
 	return ""
 }
 
+type GetIdentityRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetIdentityRequest) Reset() {
+	*x = GetIdentityRequest{}
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetIdentityRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetIdentityRequest) ProtoMessage() {}
+
+func (x *GetIdentityRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetIdentityRequest.ProtoReflect.Descriptor instead.
+func (*GetIdentityRequest) Descriptor() ([]byte, []int) {
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{13}
+}
+
+type GetIdentityResponse struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	App         *App                   `protobuf:"bytes,1,opt,name=app,proto3" json:"app,omitempty"`                                    // the token's application
+	Mode        string                 `protobuf:"bytes,2,opt,name=mode,proto3" json:"mode,omitempty"`                                  // live or test
+	Scopes      []string               `protobuf:"bytes,3,rep,name=scopes,proto3" json:"scopes,omitempty"`                              // the token's scopes, as stored
+	DefaultFrom *DefaultFrom           `protobuf:"bytes,4,opt,name=default_from,json=defaultFrom,proto3" json:"default_from,omitempty"` // unset when the application has neither a default address nor a default name
+	// The application's sender rules, by pattern: exact addresses and domain or prefix rules. An exact address reserved
+	// for another application is left out (Send refuses it with sender_reserved).
+	Senders       []*IdentitySender `protobuf:"bytes,5,rep,name=senders,proto3" json:"senders,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *GetIdentityResponse) Reset() {
+	*x = GetIdentityResponse{}
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *GetIdentityResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*GetIdentityResponse) ProtoMessage() {}
+
+func (x *GetIdentityResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use GetIdentityResponse.ProtoReflect.Descriptor instead.
+func (*GetIdentityResponse) Descriptor() ([]byte, []int) {
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *GetIdentityResponse) GetApp() *App {
+	if x != nil {
+		return x.App
+	}
+	return nil
+}
+
+func (x *GetIdentityResponse) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *GetIdentityResponse) GetScopes() []string {
+	if x != nil {
+		return x.Scopes
+	}
+	return nil
+}
+
+func (x *GetIdentityResponse) GetDefaultFrom() *DefaultFrom {
+	if x != nil {
+		return x.DefaultFrom
+	}
+	return nil
+}
+
+func (x *GetIdentityResponse) GetSenders() []*IdentitySender {
+	if x != nil {
+		return x.Senders
+	}
+	return nil
+}
+
+type App struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Slug          string                 `protobuf:"bytes,1,opt,name=slug,proto3" json:"slug,omitempty"`
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *App) Reset() {
+	*x = App{}
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *App) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*App) ProtoMessage() {}
+
+func (x *App) ProtoReflect() protoreflect.Message {
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use App.ProtoReflect.Descriptor instead.
+func (*App) Descriptor() ([]byte, []int) {
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *App) GetSlug() string {
+	if x != nil {
+		return x.Slug
+	}
+	return ""
+}
+
+func (x *App) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+type DefaultFrom struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Address       string                 `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"` // used by a request without a From address; empty when only a default name is set
+	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`       // used by a request without a display name
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DefaultFrom) Reset() {
+	*x = DefaultFrom{}
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DefaultFrom) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DefaultFrom) ProtoMessage() {}
+
+func (x *DefaultFrom) ProtoReflect() protoreflect.Message {
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DefaultFrom.ProtoReflect.Descriptor instead.
+func (*DefaultFrom) Descriptor() ([]byte, []int) {
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *DefaultFrom) GetAddress() string {
+	if x != nil {
+		return x.Address
+	}
+	return ""
+}
+
+func (x *DefaultFrom) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+type IdentitySender struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The rule as stored: an address (no-reply@acme.example), every address of a domain (*@acme.example) or the
+	// addresses whose local part starts with a prefix (noreply-*@acme.example).
+	Pattern string       `protobuf:"bytes,1,opt,name=pattern,proto3" json:"pattern,omitempty"`
+	Domain  string       `protobuf:"bytes,2,opt,name=domain,proto3" json:"domain,omitempty"`
+	Status  DomainStatus `protobuf:"varint,3,opt,name=status,proto3,enum=openoutbox.v1.DomainStatus" json:"status,omitempty"` // UNSPECIFIED when the domain is not registered
+	Detail  string       `protobuf:"bytes,4,opt,name=detail,proto3" json:"detail,omitempty"`                                  // machine-readable reason when not ready (dkim_pending, ...; domain_not_registered)
+	// Send takes a From address of this rule now: the domain is READY and the rule allows the address. Priority limits
+	// of the rule still apply per message (priority_not_allowed_for_sender).
+	Sendable      bool `protobuf:"varint,5,opt,name=sendable,proto3" json:"sendable,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *IdentitySender) Reset() {
+	*x = IdentitySender{}
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *IdentitySender) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*IdentitySender) ProtoMessage() {}
+
+func (x *IdentitySender) ProtoReflect() protoreflect.Message {
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use IdentitySender.ProtoReflect.Descriptor instead.
+func (*IdentitySender) Descriptor() ([]byte, []int) {
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *IdentitySender) GetPattern() string {
+	if x != nil {
+		return x.Pattern
+	}
+	return ""
+}
+
+func (x *IdentitySender) GetDomain() string {
+	if x != nil {
+		return x.Domain
+	}
+	return ""
+}
+
+func (x *IdentitySender) GetStatus() DomainStatus {
+	if x != nil {
+		return x.Status
+	}
+	return DomainStatus_DOMAIN_STATUS_UNSPECIFIED
+}
+
+func (x *IdentitySender) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+func (x *IdentitySender) GetSendable() bool {
+	if x != nil {
+		return x.Sendable
+	}
+	return false
+}
+
 type ListEventsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	After         string                 `protobuf:"bytes,1,opt,name=after,proto3" json:"after,omitempty"`  // event_id of the last event seen; empty for the oldest retained event
@@ -1066,7 +1364,7 @@ type ListEventsRequest struct {
 
 func (x *ListEventsRequest) Reset() {
 	*x = ListEventsRequest{}
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[13]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1078,7 +1376,7 @@ func (x *ListEventsRequest) String() string {
 func (*ListEventsRequest) ProtoMessage() {}
 
 func (x *ListEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[13]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1091,7 +1389,7 @@ func (x *ListEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEventsRequest.ProtoReflect.Descriptor instead.
 func (*ListEventsRequest) Descriptor() ([]byte, []int) {
-	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{13}
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ListEventsRequest) GetAfter() string {
@@ -1118,7 +1416,7 @@ type ListEventsResponse struct {
 
 func (x *ListEventsResponse) Reset() {
 	*x = ListEventsResponse{}
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[14]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1130,7 +1428,7 @@ func (x *ListEventsResponse) String() string {
 func (*ListEventsResponse) ProtoMessage() {}
 
 func (x *ListEventsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[14]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1143,7 +1441,7 @@ func (x *ListEventsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListEventsResponse.ProtoReflect.Descriptor instead.
 func (*ListEventsResponse) Descriptor() ([]byte, []int) {
-	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{14}
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ListEventsResponse) GetEvents() []*Event {
@@ -1173,7 +1471,7 @@ type Sender struct {
 
 func (x *Sender) Reset() {
 	*x = Sender{}
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[15]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1185,7 +1483,7 @@ func (x *Sender) String() string {
 func (*Sender) ProtoMessage() {}
 
 func (x *Sender) ProtoReflect() protoreflect.Message {
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[15]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1198,7 +1496,7 @@ func (x *Sender) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Sender.ProtoReflect.Descriptor instead.
 func (*Sender) Descriptor() ([]byte, []int) {
-	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{15}
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Sender) GetAddress() string {
@@ -1245,7 +1543,7 @@ type RegisterSenderRequest struct {
 
 func (x *RegisterSenderRequest) Reset() {
 	*x = RegisterSenderRequest{}
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[16]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1257,7 +1555,7 @@ func (x *RegisterSenderRequest) String() string {
 func (*RegisterSenderRequest) ProtoMessage() {}
 
 func (x *RegisterSenderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[16]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1270,7 +1568,7 @@ func (x *RegisterSenderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterSenderRequest.ProtoReflect.Descriptor instead.
 func (*RegisterSenderRequest) Descriptor() ([]byte, []int) {
-	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{16}
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *RegisterSenderRequest) GetAddress() string {
@@ -1289,7 +1587,7 @@ type RegisterSenderResponse struct {
 
 func (x *RegisterSenderResponse) Reset() {
 	*x = RegisterSenderResponse{}
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[17]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1301,7 +1599,7 @@ func (x *RegisterSenderResponse) String() string {
 func (*RegisterSenderResponse) ProtoMessage() {}
 
 func (x *RegisterSenderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[17]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1314,7 +1612,7 @@ func (x *RegisterSenderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterSenderResponse.ProtoReflect.Descriptor instead.
 func (*RegisterSenderResponse) Descriptor() ([]byte, []int) {
-	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{17}
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *RegisterSenderResponse) GetSender() *Sender {
@@ -1333,7 +1631,7 @@ type GetSenderRequest struct {
 
 func (x *GetSenderRequest) Reset() {
 	*x = GetSenderRequest{}
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[18]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1345,7 +1643,7 @@ func (x *GetSenderRequest) String() string {
 func (*GetSenderRequest) ProtoMessage() {}
 
 func (x *GetSenderRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[18]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1358,7 +1656,7 @@ func (x *GetSenderRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSenderRequest.ProtoReflect.Descriptor instead.
 func (*GetSenderRequest) Descriptor() ([]byte, []int) {
-	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{18}
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *GetSenderRequest) GetAddress() string {
@@ -1377,7 +1675,7 @@ type GetSenderResponse struct {
 
 func (x *GetSenderResponse) Reset() {
 	*x = GetSenderResponse{}
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[19]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1389,7 +1687,7 @@ func (x *GetSenderResponse) String() string {
 func (*GetSenderResponse) ProtoMessage() {}
 
 func (x *GetSenderResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[19]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1402,7 +1700,7 @@ func (x *GetSenderResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSenderResponse.ProtoReflect.Descriptor instead.
 func (*GetSenderResponse) Descriptor() ([]byte, []int) {
-	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{19}
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *GetSenderResponse) GetSender() *Sender {
@@ -1420,7 +1718,7 @@ type ListSendersRequest struct {
 
 func (x *ListSendersRequest) Reset() {
 	*x = ListSendersRequest{}
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[20]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1432,7 +1730,7 @@ func (x *ListSendersRequest) String() string {
 func (*ListSendersRequest) ProtoMessage() {}
 
 func (x *ListSendersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[20]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1445,7 +1743,7 @@ func (x *ListSendersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSendersRequest.ProtoReflect.Descriptor instead.
 func (*ListSendersRequest) Descriptor() ([]byte, []int) {
-	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{20}
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{25}
 }
 
 type ListSendersResponse struct {
@@ -1457,7 +1755,7 @@ type ListSendersResponse struct {
 
 func (x *ListSendersResponse) Reset() {
 	*x = ListSendersResponse{}
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[21]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1469,7 +1767,7 @@ func (x *ListSendersResponse) String() string {
 func (*ListSendersResponse) ProtoMessage() {}
 
 func (x *ListSendersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_openoutbox_v1_mail_proto_msgTypes[21]
+	mi := &file_openoutbox_v1_mail_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1482,7 +1780,7 @@ func (x *ListSendersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSendersResponse.ProtoReflect.Descriptor instead.
 func (*ListSendersResponse) Descriptor() ([]byte, []int) {
-	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{21}
+	return file_openoutbox_v1_mail_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *ListSendersResponse) GetSenders() []*Sender {
@@ -1578,7 +1876,26 @@ const file_openoutbox_v1_mail_proto_rawDesc = "" +
 	"\n" +
 	"created_at\x18\x03 \x01(\tR\tcreatedAt\x12\x1d\n" +
 	"\n" +
-	"expires_at\x18\x04 \x01(\tR\texpiresAt\"?\n" +
+	"expires_at\x18\x04 \x01(\tR\texpiresAt\"\x14\n" +
+	"\x12GetIdentityRequest\"\xdf\x01\n" +
+	"\x13GetIdentityResponse\x12$\n" +
+	"\x03app\x18\x01 \x01(\v2\x12.openoutbox.v1.AppR\x03app\x12\x12\n" +
+	"\x04mode\x18\x02 \x01(\tR\x04mode\x12\x16\n" +
+	"\x06scopes\x18\x03 \x03(\tR\x06scopes\x12=\n" +
+	"\fdefault_from\x18\x04 \x01(\v2\x1a.openoutbox.v1.DefaultFromR\vdefaultFrom\x127\n" +
+	"\asenders\x18\x05 \x03(\v2\x1d.openoutbox.v1.IdentitySenderR\asenders\"-\n" +
+	"\x03App\x12\x12\n" +
+	"\x04slug\x18\x01 \x01(\tR\x04slug\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\";\n" +
+	"\vDefaultFrom\x12\x18\n" +
+	"\aaddress\x18\x01 \x01(\tR\aaddress\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\"\xab\x01\n" +
+	"\x0eIdentitySender\x12\x18\n" +
+	"\apattern\x18\x01 \x01(\tR\apattern\x12\x16\n" +
+	"\x06domain\x18\x02 \x01(\tR\x06domain\x123\n" +
+	"\x06status\x18\x03 \x01(\x0e2\x1b.openoutbox.v1.DomainStatusR\x06status\x12\x16\n" +
+	"\x06detail\x18\x04 \x01(\tR\x06detail\x12\x1a\n" +
+	"\bsendable\x18\x05 \x01(\bR\bsendable\"?\n" +
 	"\x11ListEventsRequest\x12\x14\n" +
 	"\x05after\x18\x01 \x01(\tR\x05after\x12\x14\n" +
 	"\x05limit\x18\x02 \x01(\x05R\x05limit\"c\n" +
@@ -1628,7 +1945,7 @@ const file_openoutbox_v1_mail_proto_rawDesc = "" +
 	"\x17DOMAIN_STATUS_VERIFYING\x10\x02\x12\x17\n" +
 	"\x13DOMAIN_STATUS_READY\x10\x03\x12\x18\n" +
 	"\x14DOMAIN_STATUS_BROKEN\x10\x04\x12\x1a\n" +
-	"\x16DOMAIN_STATUS_EXTERNAL\x10\x052\xbb\x03\n" +
+	"\x16DOMAIN_STATUS_EXTERNAL\x10\x052\x91\x04\n" +
 	"\vMailService\x12?\n" +
 	"\x04Send\x12\x1a.openoutbox.v1.SendRequest\x1a\x1b.openoutbox.v1.SendResponse\x12Q\n" +
 	"\n" +
@@ -1636,7 +1953,8 @@ const file_openoutbox_v1_mail_proto_rawDesc = "" +
 	"\n" +
 	"ListEvents\x12 .openoutbox.v1.ListEventsRequest\x1a!.openoutbox.v1.ListEventsResponse\x12f\n" +
 	"\x11RemoveSuppression\x12'.openoutbox.v1.RemoveSuppressionRequest\x1a(.openoutbox.v1.RemoveSuppressionResponse\x12]\n" +
-	"\x0eGetSuppression\x12$.openoutbox.v1.GetSuppressionRequest\x1a%.openoutbox.v1.GetSuppressionResponse2\x94\x02\n" +
+	"\x0eGetSuppression\x12$.openoutbox.v1.GetSuppressionRequest\x1a%.openoutbox.v1.GetSuppressionResponse\x12T\n" +
+	"\vGetIdentity\x12!.openoutbox.v1.GetIdentityRequest\x1a\".openoutbox.v1.GetIdentityResponse2\x94\x02\n" +
 	"\rDomainService\x12]\n" +
 	"\x0eRegisterSender\x12$.openoutbox.v1.RegisterSenderRequest\x1a%.openoutbox.v1.RegisterSenderResponse\x12N\n" +
 	"\tGetSender\x12\x1f.openoutbox.v1.GetSenderRequest\x1a .openoutbox.v1.GetSenderResponse\x12T\n" +
@@ -1655,7 +1973,7 @@ func file_openoutbox_v1_mail_proto_rawDescGZIP() []byte {
 }
 
 var file_openoutbox_v1_mail_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_openoutbox_v1_mail_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_openoutbox_v1_mail_proto_msgTypes = make([]protoimpl.MessageInfo, 30)
 var file_openoutbox_v1_mail_proto_goTypes = []any{
 	(Priority)(0),                     // 0: openoutbox.v1.Priority
 	(Status)(0),                       // 1: openoutbox.v1.Status
@@ -1673,18 +1991,23 @@ var file_openoutbox_v1_mail_proto_goTypes = []any{
 	(*GetSuppressionRequest)(nil),     // 13: openoutbox.v1.GetSuppressionRequest
 	(*GetSuppressionResponse)(nil),    // 14: openoutbox.v1.GetSuppressionResponse
 	(*Suppression)(nil),               // 15: openoutbox.v1.Suppression
-	(*ListEventsRequest)(nil),         // 16: openoutbox.v1.ListEventsRequest
-	(*ListEventsResponse)(nil),        // 17: openoutbox.v1.ListEventsResponse
-	(*Sender)(nil),                    // 18: openoutbox.v1.Sender
-	(*RegisterSenderRequest)(nil),     // 19: openoutbox.v1.RegisterSenderRequest
-	(*RegisterSenderResponse)(nil),    // 20: openoutbox.v1.RegisterSenderResponse
-	(*GetSenderRequest)(nil),          // 21: openoutbox.v1.GetSenderRequest
-	(*GetSenderResponse)(nil),         // 22: openoutbox.v1.GetSenderResponse
-	(*ListSendersRequest)(nil),        // 23: openoutbox.v1.ListSendersRequest
-	(*ListSendersResponse)(nil),       // 24: openoutbox.v1.ListSendersResponse
-	nil,                               // 25: openoutbox.v1.SendRequest.TagsEntry
-	nil,                               // 26: openoutbox.v1.SendRequest.HeadersEntry
-	nil,                               // 27: openoutbox.v1.Message.TagsEntry
+	(*GetIdentityRequest)(nil),        // 16: openoutbox.v1.GetIdentityRequest
+	(*GetIdentityResponse)(nil),       // 17: openoutbox.v1.GetIdentityResponse
+	(*App)(nil),                       // 18: openoutbox.v1.App
+	(*DefaultFrom)(nil),               // 19: openoutbox.v1.DefaultFrom
+	(*IdentitySender)(nil),            // 20: openoutbox.v1.IdentitySender
+	(*ListEventsRequest)(nil),         // 21: openoutbox.v1.ListEventsRequest
+	(*ListEventsResponse)(nil),        // 22: openoutbox.v1.ListEventsResponse
+	(*Sender)(nil),                    // 23: openoutbox.v1.Sender
+	(*RegisterSenderRequest)(nil),     // 24: openoutbox.v1.RegisterSenderRequest
+	(*RegisterSenderResponse)(nil),    // 25: openoutbox.v1.RegisterSenderResponse
+	(*GetSenderRequest)(nil),          // 26: openoutbox.v1.GetSenderRequest
+	(*GetSenderResponse)(nil),         // 27: openoutbox.v1.GetSenderResponse
+	(*ListSendersRequest)(nil),        // 28: openoutbox.v1.ListSendersRequest
+	(*ListSendersResponse)(nil),       // 29: openoutbox.v1.ListSendersResponse
+	nil,                               // 30: openoutbox.v1.SendRequest.TagsEntry
+	nil,                               // 31: openoutbox.v1.SendRequest.HeadersEntry
+	nil,                               // 32: openoutbox.v1.Message.TagsEntry
 }
 var file_openoutbox_v1_mail_proto_depIdxs = []int32{
 	3,  // 0: openoutbox.v1.SendRequest.from:type_name -> openoutbox.v1.Address
@@ -1692,42 +2015,48 @@ var file_openoutbox_v1_mail_proto_depIdxs = []int32{
 	3,  // 2: openoutbox.v1.SendRequest.reply_to:type_name -> openoutbox.v1.Address
 	4,  // 3: openoutbox.v1.SendRequest.attachments:type_name -> openoutbox.v1.Attachment
 	0,  // 4: openoutbox.v1.SendRequest.priority:type_name -> openoutbox.v1.Priority
-	25, // 5: openoutbox.v1.SendRequest.tags:type_name -> openoutbox.v1.SendRequest.TagsEntry
-	26, // 6: openoutbox.v1.SendRequest.headers:type_name -> openoutbox.v1.SendRequest.HeadersEntry
+	30, // 5: openoutbox.v1.SendRequest.tags:type_name -> openoutbox.v1.SendRequest.TagsEntry
+	31, // 6: openoutbox.v1.SendRequest.headers:type_name -> openoutbox.v1.SendRequest.HeadersEntry
 	1,  // 7: openoutbox.v1.SendResponse.status:type_name -> openoutbox.v1.Status
 	0,  // 8: openoutbox.v1.SendResponse.priority:type_name -> openoutbox.v1.Priority
 	9,  // 9: openoutbox.v1.GetMessageResponse.message:type_name -> openoutbox.v1.Message
 	1,  // 10: openoutbox.v1.Message.status:type_name -> openoutbox.v1.Status
 	0,  // 11: openoutbox.v1.Message.priority:type_name -> openoutbox.v1.Priority
-	27, // 12: openoutbox.v1.Message.tags:type_name -> openoutbox.v1.Message.TagsEntry
+	32, // 12: openoutbox.v1.Message.tags:type_name -> openoutbox.v1.Message.TagsEntry
 	10, // 13: openoutbox.v1.Message.events:type_name -> openoutbox.v1.Event
 	15, // 14: openoutbox.v1.GetSuppressionResponse.suppressions:type_name -> openoutbox.v1.Suppression
-	10, // 15: openoutbox.v1.ListEventsResponse.events:type_name -> openoutbox.v1.Event
-	2,  // 16: openoutbox.v1.Sender.status:type_name -> openoutbox.v1.DomainStatus
-	18, // 17: openoutbox.v1.RegisterSenderResponse.sender:type_name -> openoutbox.v1.Sender
-	18, // 18: openoutbox.v1.GetSenderResponse.sender:type_name -> openoutbox.v1.Sender
-	18, // 19: openoutbox.v1.ListSendersResponse.senders:type_name -> openoutbox.v1.Sender
-	5,  // 20: openoutbox.v1.MailService.Send:input_type -> openoutbox.v1.SendRequest
-	7,  // 21: openoutbox.v1.MailService.GetMessage:input_type -> openoutbox.v1.GetMessageRequest
-	16, // 22: openoutbox.v1.MailService.ListEvents:input_type -> openoutbox.v1.ListEventsRequest
-	11, // 23: openoutbox.v1.MailService.RemoveSuppression:input_type -> openoutbox.v1.RemoveSuppressionRequest
-	13, // 24: openoutbox.v1.MailService.GetSuppression:input_type -> openoutbox.v1.GetSuppressionRequest
-	19, // 25: openoutbox.v1.DomainService.RegisterSender:input_type -> openoutbox.v1.RegisterSenderRequest
-	21, // 26: openoutbox.v1.DomainService.GetSender:input_type -> openoutbox.v1.GetSenderRequest
-	23, // 27: openoutbox.v1.DomainService.ListSenders:input_type -> openoutbox.v1.ListSendersRequest
-	6,  // 28: openoutbox.v1.MailService.Send:output_type -> openoutbox.v1.SendResponse
-	8,  // 29: openoutbox.v1.MailService.GetMessage:output_type -> openoutbox.v1.GetMessageResponse
-	17, // 30: openoutbox.v1.MailService.ListEvents:output_type -> openoutbox.v1.ListEventsResponse
-	12, // 31: openoutbox.v1.MailService.RemoveSuppression:output_type -> openoutbox.v1.RemoveSuppressionResponse
-	14, // 32: openoutbox.v1.MailService.GetSuppression:output_type -> openoutbox.v1.GetSuppressionResponse
-	20, // 33: openoutbox.v1.DomainService.RegisterSender:output_type -> openoutbox.v1.RegisterSenderResponse
-	22, // 34: openoutbox.v1.DomainService.GetSender:output_type -> openoutbox.v1.GetSenderResponse
-	24, // 35: openoutbox.v1.DomainService.ListSenders:output_type -> openoutbox.v1.ListSendersResponse
-	28, // [28:36] is the sub-list for method output_type
-	20, // [20:28] is the sub-list for method input_type
-	20, // [20:20] is the sub-list for extension type_name
-	20, // [20:20] is the sub-list for extension extendee
-	0,  // [0:20] is the sub-list for field type_name
+	18, // 15: openoutbox.v1.GetIdentityResponse.app:type_name -> openoutbox.v1.App
+	19, // 16: openoutbox.v1.GetIdentityResponse.default_from:type_name -> openoutbox.v1.DefaultFrom
+	20, // 17: openoutbox.v1.GetIdentityResponse.senders:type_name -> openoutbox.v1.IdentitySender
+	2,  // 18: openoutbox.v1.IdentitySender.status:type_name -> openoutbox.v1.DomainStatus
+	10, // 19: openoutbox.v1.ListEventsResponse.events:type_name -> openoutbox.v1.Event
+	2,  // 20: openoutbox.v1.Sender.status:type_name -> openoutbox.v1.DomainStatus
+	23, // 21: openoutbox.v1.RegisterSenderResponse.sender:type_name -> openoutbox.v1.Sender
+	23, // 22: openoutbox.v1.GetSenderResponse.sender:type_name -> openoutbox.v1.Sender
+	23, // 23: openoutbox.v1.ListSendersResponse.senders:type_name -> openoutbox.v1.Sender
+	5,  // 24: openoutbox.v1.MailService.Send:input_type -> openoutbox.v1.SendRequest
+	7,  // 25: openoutbox.v1.MailService.GetMessage:input_type -> openoutbox.v1.GetMessageRequest
+	21, // 26: openoutbox.v1.MailService.ListEvents:input_type -> openoutbox.v1.ListEventsRequest
+	11, // 27: openoutbox.v1.MailService.RemoveSuppression:input_type -> openoutbox.v1.RemoveSuppressionRequest
+	13, // 28: openoutbox.v1.MailService.GetSuppression:input_type -> openoutbox.v1.GetSuppressionRequest
+	16, // 29: openoutbox.v1.MailService.GetIdentity:input_type -> openoutbox.v1.GetIdentityRequest
+	24, // 30: openoutbox.v1.DomainService.RegisterSender:input_type -> openoutbox.v1.RegisterSenderRequest
+	26, // 31: openoutbox.v1.DomainService.GetSender:input_type -> openoutbox.v1.GetSenderRequest
+	28, // 32: openoutbox.v1.DomainService.ListSenders:input_type -> openoutbox.v1.ListSendersRequest
+	6,  // 33: openoutbox.v1.MailService.Send:output_type -> openoutbox.v1.SendResponse
+	8,  // 34: openoutbox.v1.MailService.GetMessage:output_type -> openoutbox.v1.GetMessageResponse
+	22, // 35: openoutbox.v1.MailService.ListEvents:output_type -> openoutbox.v1.ListEventsResponse
+	12, // 36: openoutbox.v1.MailService.RemoveSuppression:output_type -> openoutbox.v1.RemoveSuppressionResponse
+	14, // 37: openoutbox.v1.MailService.GetSuppression:output_type -> openoutbox.v1.GetSuppressionResponse
+	17, // 38: openoutbox.v1.MailService.GetIdentity:output_type -> openoutbox.v1.GetIdentityResponse
+	25, // 39: openoutbox.v1.DomainService.RegisterSender:output_type -> openoutbox.v1.RegisterSenderResponse
+	27, // 40: openoutbox.v1.DomainService.GetSender:output_type -> openoutbox.v1.GetSenderResponse
+	29, // 41: openoutbox.v1.DomainService.ListSenders:output_type -> openoutbox.v1.ListSendersResponse
+	33, // [33:42] is the sub-list for method output_type
+	24, // [24:33] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_openoutbox_v1_mail_proto_init() }
@@ -1741,7 +2070,7 @@ func file_openoutbox_v1_mail_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_openoutbox_v1_mail_proto_rawDesc), len(file_openoutbox_v1_mail_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   25,
+			NumMessages:   30,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

@@ -43,6 +43,7 @@ Field names are `camelCase` in JSON. Enums are written by name (`PRIORITY_CRITIC
 | `ListEvents` | `read` | The application's events after a cursor, oldest first. |
 | `RemoveSuppression` | `suppressions:write` | Lifts a bounce suppression for the caller's own sender domains. Needs a live token. |
 | `GetSuppression` | `read` | Whether an address is suppressed for the caller's own sender domains, and why: one entry per domain (`sender_domain`, `reason`, `created_at`, `expires_at`, empty when permanent). Not suppressed is an empty list. |
+| `GetIdentity` | `read` | Who the token is and which senders its application may use. See [Identity](#identity). |
 
 ### Send request
 
@@ -71,6 +72,55 @@ current status, for example `SENT` or `DELIVERED`.
 default 100). It returns `events` and `next_cursor`. Pass `next_cursor` as `after` next time. Event types are `queued`,
 `sending` (relay), `sent`, `delivered`, `bounced`, `complained`, `suppressed`, `rejected`, `failed`, `test`, plus
 `delivery_delay` and `ses_accepted` from SES. Any other SES event type is recorded under its own name in lower case.
+
+### Identity
+
+`GetIdentity` takes no fields. An integration calls it with the token it was given, to show which application the token
+belongs to and to let an operator pick a From address. Test and live tokens both work and get the same answer apart from
+`mode` and `scopes`. Only the token's own application is described.
+
+| Field | Notes |
+|---|---|
+| `app` | `slug` and `name` of the token's application. |
+| `mode` | `live` or `test`. |
+| `scopes` | The token's scopes, exactly as stored and in the same order. |
+| `default_from` | `address` and `name` used by a request without a From address or display name. Unset when the application has neither; `address` is empty when only a default name is set. |
+| `senders` | The application's sender rules, in byte order of `pattern`. |
+
+Each sender has:
+
+| Field | Notes |
+|---|---|
+| `pattern` | The rule as stored: an address (`no-reply@acme.example`), every address of a domain (`*@acme.example`) or the addresses with a prefix (`noreply-*@acme.example`). |
+| `domain` | The rule's domain. |
+| `status` | The domain's state, as in [DomainService](#domainservice). `DOMAIN_STATUS_UNSPECIFIED` when the domain was never registered; `detail` is then `domain_not_registered`. |
+| `detail` | Machine-readable reason when the domain is not ready. |
+| `sendable` | `Send` takes a From address of this rule now: the domain is `READY` and the rule allows the address. It is the same check `Send` makes. A paused application (reputation stop, sending paused) still has its senders `sendable`: `Send` accepts and queues, and the queue holds the message. A rule's [priority limits](/concepts/priorities/#priorities-per-sender-rule) still apply per message. |
+
+An exact address that another application [reserved](/concepts/applications/) is left out: `Send` refuses it with
+`sender_reserved` whatever the rule says. An address reserved for the caller is listed as usual. A domain or prefix rule
+is listed even when another application reserved a single address under it; `Send` refuses that one address.
+
+```sh
+curl -sS http://localhost:8080/openoutbox.v1.MailService/GetIdentity \
+  -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1' \
+  -H "Authorization: Bearer $OOBS_SECRET" -d '{}'
+```
+
+```json
+{
+  "app": {"slug": "shop", "name": "Shop"},
+  "mode": "live",
+  "scopes": ["send", "read"],
+  "defaultFrom": {"address": "no-reply@shop.example", "name": "Shop"},
+  "senders": [
+    {"pattern": "*@shop.example", "domain": "shop.example", "status": "DOMAIN_STATUS_READY", "sendable": true},
+    {"pattern": "news@mail.shop.example", "domain": "mail.shop.example", "status": "DOMAIN_STATUS_VERIFYING", "detail": "dkim_pending"}
+  ]
+}
+```
+
+In JSON, fields with their default value are left out (`sendable` false, an empty `detail`).
 
 ## DomainService
 

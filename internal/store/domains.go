@@ -257,6 +257,35 @@ func (s *Store) ListSenders(ctx context.Context, appSlug string) ([]SenderView, 
 	return out, rows.Err()
 }
 
+// RuleView is one of an application's sender rules with the state of its domain.
+type RuleView struct {
+	Rule   string // as stored: an address, "*@domain" or "prefix*@domain"
+	Domain string
+	Status string // a Domain* status; "" when the domain is not registered (no domains row)
+	Detail string
+}
+
+// SenderRuleViews returns every sender rule of the application (exact, domain and prefix), in byte order of the rule,
+// each with its domain's status and detail. Other applications' rules are never read.
+func (s *Store) SenderRuleViews(ctx context.Context, appSlug string) ([]RuleView, error) {
+	rows, err := s.db.Query(ctx, `SELECT r.rule, split_part(r.rule, '@', 2), coalesce(d.status, ''), coalesce(d.detail, '')
+		FROM sender_rules r JOIN apps a ON a.id = r.app_id LEFT JOIN domains d ON d.domain = split_part(r.rule, '@', 2)
+		WHERE a.slug = $1 ORDER BY r.rule COLLATE "C"`, appSlug)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []RuleView{}
+	for rows.Next() {
+		var v RuleView
+		if err := rows.Scan(&v.Rule, &v.Domain, &v.Status, &v.Detail); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
 // DueDomains returns the domains whose next check is due.
 func (s *Store) DueDomains(ctx context.Context, limit int) ([]Domain, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+domainCols+` FROM domains d

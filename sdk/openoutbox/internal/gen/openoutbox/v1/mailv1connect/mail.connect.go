@@ -47,6 +47,8 @@ const (
 	// MailServiceGetSuppressionProcedure is the fully-qualified name of the MailService's
 	// GetSuppression RPC.
 	MailServiceGetSuppressionProcedure = "/openoutbox.v1.MailService/GetSuppression"
+	// MailServiceGetIdentityProcedure is the fully-qualified name of the MailService's GetIdentity RPC.
+	MailServiceGetIdentityProcedure = "/openoutbox.v1.MailService/GetIdentity"
 	// DomainServiceRegisterSenderProcedure is the fully-qualified name of the DomainService's
 	// RegisterSender RPC.
 	DomainServiceRegisterSenderProcedure = "/openoutbox.v1.DomainService/RegisterSender"
@@ -74,6 +76,11 @@ type MailServiceClient interface {
 	// RemoveSuppression): entries of shared domains and of other applications are never returned. An address that is
 	// not suppressed returns an empty list.
 	GetSuppression(context.Context, *connect.Request[v1.GetSuppressionRequest]) (*connect.Response[v1.GetSuppressionResponse], error)
+	// Tells who the calling token is: its application, mode and scopes, the application's default From, and the sender
+	// addresses the application's rules allow, each with its domain's state and whether Send would take it now. Needs
+	// scope read; test and live tokens both work and get the same senders. Only the caller's own application is
+	// returned: other applications' rules, domains and reserved addresses are never shown.
+	GetIdentity(context.Context, *connect.Request[v1.GetIdentityRequest]) (*connect.Response[v1.GetIdentityResponse], error)
 }
 
 // NewMailServiceClient constructs a client for the openoutbox.v1.MailService service. By default,
@@ -117,6 +124,12 @@ func NewMailServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(mailServiceMethods.ByName("GetSuppression")),
 			connect.WithClientOptions(opts...),
 		),
+		getIdentity: connect.NewClient[v1.GetIdentityRequest, v1.GetIdentityResponse](
+			httpClient,
+			baseURL+MailServiceGetIdentityProcedure,
+			connect.WithSchema(mailServiceMethods.ByName("GetIdentity")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -127,6 +140,7 @@ type mailServiceClient struct {
 	listEvents        *connect.Client[v1.ListEventsRequest, v1.ListEventsResponse]
 	removeSuppression *connect.Client[v1.RemoveSuppressionRequest, v1.RemoveSuppressionResponse]
 	getSuppression    *connect.Client[v1.GetSuppressionRequest, v1.GetSuppressionResponse]
+	getIdentity       *connect.Client[v1.GetIdentityRequest, v1.GetIdentityResponse]
 }
 
 // Send calls openoutbox.v1.MailService.Send.
@@ -154,6 +168,11 @@ func (c *mailServiceClient) GetSuppression(ctx context.Context, req *connect.Req
 	return c.getSuppression.CallUnary(ctx, req)
 }
 
+// GetIdentity calls openoutbox.v1.MailService.GetIdentity.
+func (c *mailServiceClient) GetIdentity(ctx context.Context, req *connect.Request[v1.GetIdentityRequest]) (*connect.Response[v1.GetIdentityResponse], error) {
+	return c.getIdentity.CallUnary(ctx, req)
+}
+
 // MailServiceHandler is an implementation of the openoutbox.v1.MailService service.
 type MailServiceHandler interface {
 	// Send validates the message against the token's sender rules and queues it. The same idempotency_key within 24
@@ -171,6 +190,11 @@ type MailServiceHandler interface {
 	// RemoveSuppression): entries of shared domains and of other applications are never returned. An address that is
 	// not suppressed returns an empty list.
 	GetSuppression(context.Context, *connect.Request[v1.GetSuppressionRequest]) (*connect.Response[v1.GetSuppressionResponse], error)
+	// Tells who the calling token is: its application, mode and scopes, the application's default From, and the sender
+	// addresses the application's rules allow, each with its domain's state and whether Send would take it now. Needs
+	// scope read; test and live tokens both work and get the same senders. Only the caller's own application is
+	// returned: other applications' rules, domains and reserved addresses are never shown.
+	GetIdentity(context.Context, *connect.Request[v1.GetIdentityRequest]) (*connect.Response[v1.GetIdentityResponse], error)
 }
 
 // NewMailServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -210,6 +234,12 @@ func NewMailServiceHandler(svc MailServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(mailServiceMethods.ByName("GetSuppression")),
 		connect.WithHandlerOptions(opts...),
 	)
+	mailServiceGetIdentityHandler := connect.NewUnaryHandler(
+		MailServiceGetIdentityProcedure,
+		svc.GetIdentity,
+		connect.WithSchema(mailServiceMethods.ByName("GetIdentity")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/openoutbox.v1.MailService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case MailServiceSendProcedure:
@@ -222,6 +252,8 @@ func NewMailServiceHandler(svc MailServiceHandler, opts ...connect.HandlerOption
 			mailServiceRemoveSuppressionHandler.ServeHTTP(w, r)
 		case MailServiceGetSuppressionProcedure:
 			mailServiceGetSuppressionHandler.ServeHTTP(w, r)
+		case MailServiceGetIdentityProcedure:
+			mailServiceGetIdentityHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -249,6 +281,10 @@ func (UnimplementedMailServiceHandler) RemoveSuppression(context.Context, *conne
 
 func (UnimplementedMailServiceHandler) GetSuppression(context.Context, *connect.Request[v1.GetSuppressionRequest]) (*connect.Response[v1.GetSuppressionResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("openoutbox.v1.MailService.GetSuppression is not implemented"))
+}
+
+func (UnimplementedMailServiceHandler) GetIdentity(context.Context, *connect.Request[v1.GetIdentityRequest]) (*connect.Response[v1.GetIdentityResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("openoutbox.v1.MailService.GetIdentity is not implemented"))
 }
 
 // DomainServiceClient is a client for the openoutbox.v1.DomainService service.
