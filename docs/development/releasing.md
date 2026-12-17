@@ -70,26 +70,53 @@ The workflow publishes only `@openoutbox/node`. The stub package `openoutbox` is
 
 npm trusted publishing (OIDC) can only be set on a package that already exists, and the first publish of a package needs the owner's passkey approval. So both packages are published once by hand, from a clean checkout of the release commit. Trusted publishing applies from the second release on.
 
-1. Publish the SDK. Provenance needs the CI identity, so it is off for this one run:
+Do it after the release pull request is merged and before the tag `sdk-ts-v0.2.0` is pushed, with npm 11.5.1 or
+newer (`npm --version`).
+
+1. Check out the release commit and sign in. `npm login` opens the browser, where you approve with your passkey:
+
+   ```sh
+   git switch --detach <release commit>
+   git status --short                                   # must print nothing
+   npm login
+   npm whoami                                           # your npm user
+   npm org ls openoutbox                                # lists you as owner of the @openoutbox scope
+   ```
+
+2. Publish the SDK. Provenance needs the CI identity, so it is off for this one run (the flag overrides
+   `publishConfig.provenance` in `package.json`):
 
    ```sh
    cd sdk/ts
    npm ci --ignore-scripts && npm test && npm run build
-   npm publish --access public --provenance=false      # @openoutbox/node@0.2.0
+   npm pack --dry-run                                   # LICENSE, README.md, dist/index.js, dist/index.d.ts, package.json
+   npm publish --access public --provenance=false       # @openoutbox/node@0.2.0
    ```
 
-2. Publish the stub that holds the old name, then deprecate it:
+3. Publish the stub that holds the old name, then deprecate it:
 
    ```sh
    cd ../npm-stub
-   npm publish --access public                         # openoutbox@0.2.0
+   npm publish --access public                          # openoutbox@0.2.0
    npm deprecate openoutbox "Moved to @openoutbox/node"
    ```
 
-   npm asks for the passkey approval on each publish and on the deprecate. The stub has no code: importing it throws and its README points to `@openoutbox/node`.
+   npm asks for the passkey on each publish and on the deprecate: it prints an `Authenticate your account at` link,
+   Enter opens it, and you approve in the browser. The stub has no code: importing it throws and its README points to
+   `@openoutbox/node`.
 
-3. On npmjs.com, open the settings of `@openoutbox/node`, and under Trusted Publisher add GitHub Actions with the organization `kodbrew`, the repository `openoutbox`, the workflow filename `release-npm.yml` and the environment `npm`.
-4. In the repository settings, create the `npm` environment (accepts tags `sdk-ts-v*` and `master`) and set the variable `NPM_PUBLISH_ENABLED` to `true`.
+4. Check both from the registry:
+
+   ```sh
+   npm view @openoutbox/node version                    # 0.2.0
+   npm view openoutbox deprecated                       # Moved to @openoutbox/node
+   ```
+
+5. On npmjs.com, open the settings of `@openoutbox/node`, and under Trusted Publisher add GitHub Actions with the organization `kodbrew`, the repository `openoutbox`, the workflow filename `release-npm.yml` and the environment `npm`.
+6. In the repository settings, create the `npm` environment (accepts tags `sdk-ts-v*` and `master`) and set the variable `NPM_PUBLISH_ENABLED` to `true`.
+
+The tag `sdk-ts-v0.2.0` is pushed as usual. If the workflow is already enabled, it builds and tests the tag and skips
+the publish, because 0.2.0 is on npm. 0.2.0 has no provenance; the first version with provenance is the next one.
 
 From then on every release is a tag. The stub stays at 0.2.0 and is not published again.
 
@@ -100,7 +127,8 @@ From then on every release is a tag. The stub stays at 0.2.0 and is not publishe
 ## Checklist
 
 1. `make lint` and `make test` pass; CI is green.
-2. Write the release notes in the GitHub release (there is no changelog file).
+2. Move the `unreleased` section of `CHANGELOG.md` to the release date, and write the release notes in
+   `.github/release-notes/X.Y.Z.md`; paste them into the GitHub release with the image digest filled in.
 3. Server: tag `vX.Y.Z`.
 4. Go SDK: tag `sdk/openoutbox/vX.Y.Z` if the SDK changed.
 5. npm: bump `sdk/ts/package.json`, tag `sdk-ts-vX.Y.Z` if the TypeScript SDK changed.

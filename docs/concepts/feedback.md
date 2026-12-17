@@ -47,8 +47,6 @@ Suppression is kept **per sender domain**.
 
 <Screenshot title="Suppression list">The panel's suppression list, searchable by address, with cause, sender domain and expiry.</Screenshot>
 
-<!-- ASSUMES: the admin panel shows the suppression list (masked addresses) and lets an operator remove an entry. -->
-
 A permanent suppression is deleted 3 years after the address's last bounce or complaint. See
 [Retention](/concepts/retention/).
 

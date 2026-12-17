@@ -30,21 +30,21 @@ Each release is published to GitHub Container Registry for `linux/amd64` and `li
 provenance attestation, and signed with cosign. There is no `latest` tag: pin a version.
 
 ```sh
-docker pull ghcr.io/kodbrew/openoutbox:0.1.0
+docker pull ghcr.io/kodbrew/openoutbox:0.2.0
 ```
 
 Check that an image was built by this repository's release workflow before you run it. This needs cosign v3 or later;
 v2 cannot read the signature format and reports "no signatures found".
 
 ```sh
-cosign verify ghcr.io/kodbrew/openoutbox:0.1.0 \
+cosign verify ghcr.io/kodbrew/openoutbox:0.2.0 \
   --certificate-identity-regexp '^https://github.com/kodbrew/openoutbox/.github/workflows/release-image.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 ## Upgrading
 
-1. Take a backup of the database.
+1. Take a backup of the database, and keep the token pepper with it.
 2. Run the new version's `openoutbox migrate`.
 3. Roll the replicas to the new version, one at a time.
 4. Run `openoutbox admin noop` to check the image, the secrets and the database (optional).
@@ -53,6 +53,23 @@ With several replicas, a rolling restart is safe: a stopping leader releases its
 Mail queued during the restart waits in PostgreSQL.
 
 Read the release notes before you upgrade: a migration may need to run before the new code starts.
+
+### Upgrading from 0.1.0 to 0.2.0
+
+0.2.0 brings everything in the three sections below. Before them:
+
+- **Back up the token pepper together with the database.** 0.2.0 keeps a fingerprint of the pepper in the database and
+  refuses to start with a pepper that does not match it. A database backup is only usable with the pepper it was made
+  with.
+- **Keep `OPENOUTBOX_TOKEN_PEPPER` (or `_FILE`) set, unchanged.** The first start of 0.2.0 records its fingerprint
+  (`pepper fingerprint recorded`). Do not remove the variable: on a database without a fingerprint, `serve` would
+  generate a new pepper, and every existing token, SMTP credential and sealed secret would stop working.
+- Run `openoutbox migrate` with the 0.2.0 image (migrations `00012` to `00026`), or set `OPENOUTBOX_AUTO_MIGRATE=true`
+  on a single machine.
+- Then create the first admin on port 8081, as described below. Passwords need at least 12 characters.
+- No variable is renamed or removed; `KBMAIL_` names are still read. The new ones are in
+  [Configuration](/configuration/).
+- To go back to 0.1.0, restore the database backup taken before the upgrade.
 
 ### Upgrading to the release with the admin UI
 

@@ -6,9 +6,7 @@ description: Run the published OpenOutbox image with the log sender, create an a
 
 This runs OpenOutbox on your machine with Docker, sets up an application in the admin panel, and queues a first message. It uses the `log` sender: mail is accepted, queued and logged, but never sent, so you need no AWS account. Plan for about ten minutes.
 
-You need Docker and `curl`. Nothing is cloned or built: the server is the published image `ghcr.io/kodbrew/openoutbox:0.1.0`, signed with cosign (see [verifying an image](/operations/upgrading/#released-images)).
-
-<!-- ASSUMES: the image tag above is a release that contains the admin panel with its first-run setup screen, OPENOUTBOX_AUTO_MIGRATE and pepper generation. v0.1.0 has none of them (master has all three); update the tag (here and below) when that release is published. -->
+You need Docker and `curl`. Nothing is cloned or built: the server is the published image `ghcr.io/kodbrew/openoutbox:0.2.0`, signed with cosign (see [verifying an image](/operations/upgrading/#released-images)).
 
 ## 1. Start PostgreSQL
 
@@ -32,15 +30,13 @@ docker run -d --name openoutbox --network openoutbox --restart unless-stopped \
   -e OPENOUTBOX_DATABASE_URL='postgres://openoutbox:openoutbox@openoutbox-db:5432/openoutbox?sslmode=disable' \
   -e OPENOUTBOX_AUTO_MIGRATE=true \
   -e OPENOUTBOX_SENDER=log \
-  ghcr.io/kodbrew/openoutbox:0.1.0
+  ghcr.io/kodbrew/openoutbox:0.2.0
 ```
 
 On the first start, OpenOutbox:
 
 - applies the database schema, because of `OPENOUTBOX_AUTO_MIGRATE=true`;
 - creates the token pepper, the server secret that token hashes are made with, and keeps it in the `openoutbox-data` volume at `/var/lib/openoutbox/token_pepper`. The database only gets a fingerprint of it, never the pepper itself. The log says `generated a new token pepper` with the file's path, never the value.
-
-<!-- ASSUMES: (c) the admin panel listens on :8081 (published by the image) and works by IP address or behind a proxy. -->
 
 `--restart unless-stopped` starts it again if PostgreSQL was not ready yet. Port 8080 is the API, 8081 the admin panel. Check that it is up:
 
@@ -101,23 +97,21 @@ Over plain `http` the password crosses the network unencrypted. Open the panel b
 In the panel:
 
 1. **Applications → New application.** Slug `shop`, name "Shop". Leave the priorities and limits as they are.
-2. **Senders → Add.** Allow `no-reply@example.com` for `shop`.
-3. **Domains → Add.** Add `example.com` and mark it **ready** by hand. The `log` sender sends nothing, so no DNS is needed yet; with SES you [set the domain up](/aws-setup/#_1-sender-domain) instead.
-4. **Tokens → New token.** Mode **Test**, scopes `send` and `read`. Copy the secret, which starts with `oobs_test_`: it is shown once and not stored.
+2. **Applications → shop → Sender rules → Add.** Allow `no-reply@example.com`.
+3. **Domains → Add domain.** Add `example.com`, open it, and with **Set status** mark it **ready** by hand. The `log` sender sends nothing, so no DNS is needed yet; with SES you [set the domain up](/aws-setup/#_1-sender-domain) instead.
+4. **API keys → New API key.** Application `shop`, mode **Test**, scopes `send` and `read`. Copy the secret, which starts with `oobs_test_`: it is shown once and not stored.
 
 <Screenshot title="New application form">The panel's Applications page with the form filled in for shop.</Screenshot>
 
 <Screenshot title="New token, secret shown once">The token dialog right after creation, with the secret and the copy button.</Screenshot>
 
-<!-- ASSUMES: the panel has pages for applications, sender rules, domains (with a manual "ready" switch) and tokens, and shows a new token's secret once in every environment. -->
-
 A test token really sends only to the [SES mailbox simulator](/concepts/tokens/#live-and-test) and your own allowlist. Other recipients are recorded with status `test` and not sent.
 
 ## 5. Queue a first message
 
-In the panel, open **Messages → New message**. Send from `no-reply@example.com` to `success@simulator.amazonses.com`, with any subject and text.
+In the panel, open **Applications → shop** and choose **Send test email**. Send from `no-reply@example.com` to `success@simulator.amazonses.com`. The subject and text are filled in for you.
 
-The message appears in the list as `queued`, and a moment later as `sent`. Open it to see its events. The server log has the matching line:
+Open **Messages**: the message appears as `queued`, and a moment later as `sent`. Open it to see its events. The server log has the matching line:
 
 ```sh
 docker logs openoutbox 2>&1 | grep message.dry_run
@@ -126,8 +120,6 @@ docker logs openoutbox 2>&1 | grep message.dry_run
 `message not sent (OPENOUTBOX_SENDER=log)`: the log sender took the message and did not send it.
 
 <Screenshot title="Message list and one message's events">The Messages page with the first message, and its detail with the queued and sent events.</Screenshot>
-
-<!-- ASSUMES: the panel can compose and queue a message for an application (as that application, through the same rules as Send), and lists messages with their events. -->
 
 Your applications send the same way through the API. With the token's secret:
 

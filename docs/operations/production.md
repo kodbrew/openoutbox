@@ -61,8 +61,6 @@ to check. See [Back up the pepper file](#back-up-the-pepper-file), and
 - SMTP (587) does its own STARTTLS: give it a certificate through ACME or files, see [SMTP submission](/sending/smtp-submission/#turn-it-on).
 - Outgoing calls to AWS honour `HTTPS_PROXY`.
 
-<!-- ASSUMES: the admin panel on :8081 (product decision c). -->
-
 ### First admin on Docker Swarm
 
 Swarm's routing mesh publishes a port on every node and every address: `127.0.0.1:8081:8081` is not possible there, and the image has no shell to open a tunnel from inside. Never route the proxy to 8081 while password sign-in is on and no admin exists. Pick one of these:
