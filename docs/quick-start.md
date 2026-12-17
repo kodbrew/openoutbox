@@ -8,7 +8,7 @@ This runs OpenOutbox on your machine with Docker, sets up an application in the 
 
 You need Docker and `curl`. Nothing is cloned or built: the server is the published image `ghcr.io/kodbrew/openoutbox:0.1.0`, signed with cosign (see [verifying an image](/operations/upgrading/#released-images)).
 
-<!-- ASSUMES: the image tag above is a release that contains the admin panel, OPENOUTBOX_AUTO_MIGRATE, pepper generation and `user create`. v0.1.0 has none of them; update the tag (here and below) when that release is published. -->
+<!-- ASSUMES: the image tag above is a release that contains the admin panel with its first-run setup screen, OPENOUTBOX_AUTO_MIGRATE and pepper generation. v0.1.0 has none of them; update the tag (here and below) when that release is published. -->
 
 ## 1. Start PostgreSQL
 
@@ -54,12 +54,44 @@ The answer is `204 No Content`.
 
 ## 3. Create the first admin
 
+Within 15 minutes of starting the container, open the panel at <http://127.0.0.1:8081/admin/>. A server without any
+user shows **Create the first admin** instead of the sign-in. Enter your email, a name and a password of at least 12
+characters, twice. The account is an admin and is signed in right away. No code is printed to the log and nothing
+has to be copied. Until the admin exists, the screen opens only by IP address (such as `127.0.0.1`), `localhost` or
+over `https`; by a host name over plain `http` it asks you to use one of those, so that another website cannot reach it
+through your browser (DNS rebinding).
+
+![The Create the first admin screen: email, name, password and repeat the password fields, with a note saying until when the screen is open.](/screenshots/first-run-light.webp){.oo-light-only}
+![The Create the first admin screen in the dark theme.](/screenshots/first-run-dark.webp){.oo-dark-only}
+
+::: warning Keep port 8081 private until the admin exists
+Until the first admin exists, anyone who can reach port 8081 can create it and own the instance. Keep the port private
+until you have finished this step: published on `127.0.0.1` only, as in the command above, or reached through a VPN,
+an SSH tunnel or a firewall that admits only you. Open it to more people only afterwards. The server logs the
+deadline at start, and logs the creation at `WARN` with the new account's id and the browser. The audit log
+(**Settings → Audit log**) has the email and the client address too; the server log masks them as personal data.
+
 ```sh
-docker exec openoutbox /openoutbox user create --email you@example.com --admin --password-link
+docker logs openoutbox 2>&1 | grep admin.first_run
+```
+:::
+
+The screen accepts the first admin only in the first 15 minutes after the server process started. After that it says
+**Setup timed out. Restart the container to open it again.**
+
+![The Setup timed out screen, telling you to restart the container to open it again.](/screenshots/first-run-timed-out.webp)
+
+Restart it and open the panel again within 15 minutes:
+
+```sh
+docker restart openoutbox
 ```
 
-It prints a one-time link (valid 7 days) of the form `/admin/setup#...`. Open it on port 8081
-(`http://127.0.0.1:8081/admin/setup#...`), choose a password, and sign in at <http://127.0.0.1:8081/admin/>.
+From Portainer, restart the container (or the service). Once an admin exists the screen never comes back, also after a
+restart: the panel shows the sign-in, and further users are invited from **Settings → Users**. On a phone the screen
+fits the narrow width:
+
+![The Create the first admin screen at phone width.](/screenshots/first-run-phone.webp){.oo-phone-shot}
 
 ::: warning
 Over plain `http` the password crosses the network unencrypted. Open the panel by address only on a network you trust

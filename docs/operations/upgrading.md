@@ -57,8 +57,10 @@ Read the release notes before you upgrade: a migration may need to run before th
 - The panel is reachable only where you publish that port. The shipped `compose.yaml` publishes it on `127.0.0.1`
   only; a firewall or your own compose file decides the rest. Publish it beyond the host only behind TLS or on a
   network you trust (see [Admin UI](/configuration/#admin-ui)).
-- There is no default user and no default password. Make the first admin with
-  `openoutbox user create -email you@example.com -admin -password-link` and open the link it prints.
+- There is no default user and no default password. Open the panel within 15 minutes of starting the new release and
+  create the first admin on its first-run screen (see the [quick start](/quick-start/#_3-create-the-first-admin)); if
+  the time has passed, restart the container to open the screen again. Keep port 8081 private until then: anyone
+  who reaches it first can create that admin.
 - Run `openoutbox migrate` first: the panel's tables (users, sessions, audit log, settings) come with this release.
 - **Domain checks now run on every install that sends through SES**, with or without `CLOUDFLARE_TOKEN` (earlier
   releases checked domains only with a token). Migration `00025` keeps every domain that is `ready` at the upgrade

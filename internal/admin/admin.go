@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/kodbrew/openoutbox/internal/admin/ui"
@@ -171,8 +172,13 @@ type Server struct {
 	Retention  retention.Config       // the environment's retention settings (the defaults the table overrides)
 	TestSend   TestSender             // the send path of a test email (api.Server.SubmitWith); nil: test sends are off
 	Now        func() time.Time       // tests
-	limiter    *limiter
-	searches   *rateLimit // searches by address, per user
+	// Started is when this process started: the first-run setup accepts the first admin for FirstRunWindow after it.
+	// Zero: Routes sets it to now.
+	Started       time.Time
+	hasUsers      atomic.Bool // a user exists (cached once seen, for the life of the process)
+	firstRunArmed atomic.Bool // the users table was empty at start (StartFirstRun): the first-run window applies
+	limiter       *limiter
+	searches      *rateLimit // searches by address, per user
 }
 
 func (s *Server) now() time.Time {
@@ -208,6 +214,8 @@ func (s *Server) routes() []route {
 		{"POST", a + "/session/logout", public, s.logout},
 		{"POST", a + "/session/setup/peek", public, s.peekSetup},
 		{"POST", a + "/session/setup", public, s.completeSetup},
+		{"GET", a + "/first-run", public, s.firstRunStatus},
+		{"POST", a + "/first-run", public, s.createFirstAdmin},
 		{"GET", oidcPrefix + "/start", public, s.oidcStart},
 		{"GET", oidcPrefix + "/callback", public, s.oidcCallback},
 		{"GET", a + "/session", viewer, s.me},
@@ -270,6 +278,9 @@ var readOnly = map[string]bool{apiPrefix + "/messages/search": true, apiPrefix +
 // Routes registers the admin UI on mux (the panel's own listener): the API, the OIDC endpoints and the single-page
 // application.
 func (s *Server) Routes(mux *http.ServeMux) {
+	if s.Started.IsZero() {
+		s.Started = s.now()
+	}
 	s.limiter = newLimiter(10 * time.Minute)
 	s.searches = newRateLimit(10*time.Minute, limitSearches)
 	for _, rt := range s.routes() {
