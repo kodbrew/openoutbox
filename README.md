@@ -79,7 +79,7 @@ The [guide](https://kodbrew.github.io/openoutbox/how-it-works/) explains the who
 
 | Path | What |
 |---|---|
-| `proto/openoutbox/v1` | API contract: `MailService` (Send, GetMessage, ListEvents, RemoveSuppression), `DomainService` |
+| `proto/openoutbox/v1` | API contract: `MailService` (Send, GetMessage, ListEvents, RemoveSuppression, GetSuppression), `DomainService` |
 | `cmd/openoutbox` | `serve`, `migrate`, `healthcheck`, `admin …` |
 | `internal/api` | Connect handler (gRPC, gRPC-Web and JSON over HTTP on one endpoint), the SMTP relay's entry points |
 | `internal/smtpsrv` | SMTP submission and relay |

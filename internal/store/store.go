@@ -433,15 +433,44 @@ func (s *Store) SaveCert(ctx context.Context, domain string, certPEM, sealedKey 
 // were removed.
 func (s *Store) Unsuppress(ctx context.Context, appSlug, addr string) (int, error) {
 	tag, err := s.db.Exec(ctx, `DELETE FROM suppressions WHERE address_hash = $1 AND reason IN ('bounce', 'transient')
-		AND sender_domain IN (
-			SELECT split_part(r.rule, '@', 2) FROM sender_rules r JOIN apps a ON a.id = r.app_id WHERE a.slug = $2
-			EXCEPT
-			SELECT split_part(r.rule, '@', 2) FROM sender_rules r JOIN apps a ON a.id = r.app_id WHERE a.slug <> $2)`,
+		AND sender_domain IN (`+ownSenderDomains+`)`,
 		s.addressHash(addr), appSlug)
 	if err != nil {
 		return 0, err
 	}
 	return int(tag.RowsAffected()), nil
+}
+
+// ownSenderDomains selects the sender domains of the application whose slug is $2 that no other application has a
+// sender rule for. Unsuppress and Suppressions share it, so an application reads exactly the entries it may lift
+// (complaints aside) and nothing of a shared domain or of another application.
+const ownSenderDomains = `
+	SELECT split_part(r.rule, '@', 2) FROM sender_rules r JOIN apps a ON a.id = r.app_id WHERE a.slug = $2
+	EXCEPT
+	SELECT split_part(r.rule, '@', 2) FROM sender_rules r JOIN apps a ON a.id = r.app_id WHERE a.slug <> $2`
+
+// Suppressions returns addr's suppression entries for appSlug's own sender domains (ownSenderDomains), sorted by
+// domain, with SenderDomain, Reason, CreatedAt and ExpiresAt set. An expired temporary entry is left out, as sending
+// ignores it. Not suppressed is an empty list.
+func (s *Store) Suppressions(ctx context.Context, appSlug, addr string) ([]Suppression, error) {
+	rows, err := s.db.Query(ctx, `SELECT sender_domain, reason, created_at, expires_at FROM suppressions
+		WHERE address_hash = $1 AND (expires_at IS NULL OR expires_at > now())
+		AND sender_domain IN (`+ownSenderDomains+`)
+		ORDER BY sender_domain`,
+		s.addressHash(addr), appSlug)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Suppression{}
+	for rows.Next() {
+		var e Suppression
+		if err := rows.Scan(&e.SenderDomain, &e.Reason, &e.CreatedAt, &e.ExpiresAt); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // UnsuppressAny is the operator's path (openoutbox admin unsuppress): every entry of addr for senderDomain, complaints

@@ -18,6 +18,11 @@ service MailService {
   // Removes an address's bounce suppression for the caller's own sender domains (the user's "resume delivery"). Needs
   // scope suppressions:write and a live token; complaints and shared domains are an operator's decision.
   rpc RemoveSuppression(RemoveSuppressionRequest) returns (RemoveSuppressionResponse);
+  // Tells whether an address is suppressed for the caller's own sender domains, and why. Needs scope read; test and
+  // live tokens both work. Only domains no other application sends from are covered (the same rule as
+  // RemoveSuppression): entries of shared domains and of other applications are never returned. An address that is
+  // not suppressed returns an empty list.
+  rpc GetSuppression(GetSuppressionRequest) returns (GetSuppressionResponse);
 }
 
 enum Priority {
@@ -118,6 +123,21 @@ message RemoveSuppressionRequest {
 
 message RemoveSuppressionResponse {
   int32 removed = 1; // suppression entries removed (one per sender domain)
+}
+
+message GetSuppressionRequest {
+  string address = 1;
+}
+
+message GetSuppressionResponse {
+  repeated Suppression suppressions = 1; // one per sender domain; empty when the address is not suppressed
+}
+
+message Suppression {
+  string sender_domain = 1;
+  string reason = 2; // bounce, transient, complaint or manual
+  string created_at = 3; // RFC 3339
+  string expires_at = 4; // RFC 3339; empty when permanent
 }
 
 message ListEventsRequest {

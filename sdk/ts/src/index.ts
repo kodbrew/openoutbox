@@ -72,6 +72,17 @@ export interface MailEvent {
   occurredAt: string
 }
 
+/** One suppression entry of an address for one of the application's own sender domains. */
+export interface Suppression {
+  senderDomain: string
+  /** bounce, transient, complaint or manual */
+  reason: string
+  /** RFC 3339 */
+  createdAt: string
+  /** RFC 3339; empty when permanent */
+  expiresAt: string
+}
+
 export interface MailOptions {
   /** oobs_live_… or oobs_test_… (kbms_ secrets of earlier releases are accepted too) */
   apiKey: string
@@ -242,6 +253,21 @@ export class Mail {
   async removeSuppression(address: string): Promise<number> {
     const r = await this.#call<{ removed?: number }>('RemoveSuppression', { address })
     return r.removed ?? 0
+  }
+
+  /**
+   * Whether an address is suppressed for this application's own sender domains, and why: one entry per sender domain,
+   * an empty list when it is not suppressed. Needs scope read (test tokens work too). Shared domains and other
+   * applications' domains are never reported.
+   */
+  async getSuppression(address: string): Promise<Suppression[]> {
+    const r = await this.#call<{ suppressions?: Partial<Suppression>[] }>('GetSuppression', { address })
+    return (r.suppressions ?? []).map((x) => ({
+      senderDomain: x.senderDomain ?? '',
+      reason: x.reason ?? '',
+      createdAt: x.createdAt ?? '',
+      expiresAt: x.expiresAt ?? '',
+    }))
   }
 
   /** The application's message events after `cursor` (empty: from the oldest kept), and the cursor for next time. */

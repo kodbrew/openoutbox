@@ -79,6 +79,16 @@ events, next, err := m.Events(ctx, cursor, 100) // cursor "" starts from the old
 
 Each event has `ID`, `MessageID`, `Type`, `Detail` and `OccurredAt`. Store `next` and pass it on the next call.
 
+## Suppression
+
+```go
+entries, err := m.GetSuppression(ctx, "veli@example.com") // empty when the address is not suppressed
+```
+
+Each entry has `SenderDomain`, `Reason` (`bounce`, `transient`, `complaint` or `manual`), `CreatedAt` and `ExpiresAt`
+(zero when permanent). It needs the `read` scope and covers only the application's own sender domains (see
+[Feedback and suppression](/concepts/feedback/)).
+
 ## Errors
 
 `*openoutbox.Error` has `Code` (the Connect code), `Reason` (see the [API errors](/sending/api/#errors)) and

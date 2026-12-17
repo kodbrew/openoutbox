@@ -7,6 +7,17 @@ The server image (`ghcr.io/kodbrew/openoutbox`), the Go SDK (`github.com/kodbrew
 npm package (`@openoutbox/node`) are released together under the same version when they change. Each has its own tag;
 see [Releasing](docs/development/releasing.md).
 
+## [Unreleased]
+
+### Added
+
+- **`MailService.GetSuppression`**: tells an application whether an address is suppressed and why, so it can show
+  "suppressed, and why" in its own admin. One entry per sender domain with `sender_domain`, `reason`, `created_at`
+  and `expires_at` (RFC 3339; empty when permanent); an empty list when the address is not suppressed. Scope `read`,
+  test or live token. It covers only the caller's own sender domains, the same ones `RemoveSuppression` may touch:
+  entries of shared domains and of other applications are never returned. Expired temporary entries are left out.
+  The Go SDK has `GetSuppression`, the npm package `getSuppression`.
+
 ## [0.2.0] - 2026-12-17
 
 The release with the admin panel. It also adds a generated token pepper, automatic migrations, manual-DNS sender
@@ -162,5 +173,6 @@ relay, per-application sender rules, limits and reputation stops, feedback throu
 retention, and OpenTelemetry. Image `ghcr.io/kodbrew/openoutbox:0.1.0`, multi-platform, signed with cosign, with an
 SBOM and a provenance attestation.
 
+[Unreleased]: https://github.com/kodbrew/openoutbox/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/kodbrew/openoutbox/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/kodbrew/openoutbox/releases/tag/v0.1.0

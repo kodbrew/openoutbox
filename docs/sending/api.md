@@ -42,6 +42,7 @@ Field names are `camelCase` in JSON. Enums are written by name (`PRIORITY_CRITIC
 | `GetMessage` | `read` | Status and event history of one message of the same application. |
 | `ListEvents` | `read` | The application's events after a cursor, oldest first. |
 | `RemoveSuppression` | `suppressions:write` | Lifts a bounce suppression for the caller's own sender domains. Needs a live token. |
+| `GetSuppression` | `read` | Whether an address is suppressed for the caller's own sender domains, and why: one entry per domain (`sender_domain`, `reason`, `created_at`, `expires_at`, empty when permanent). Not suppressed is an empty list. |
 
 ### Send request
 

@@ -117,3 +117,41 @@ func TestCallsTheCurrentServiceName(t *testing.T) {
 		t.Fatalf("path = %q", path)
 	}
 }
+
+func (f *fake) GetSuppression(_ context.Context, r *connect.Request[mailv1.GetSuppressionRequest]) (*connect.Response[mailv1.GetSuppressionResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keys = append(f.keys, r.Msg.Address)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return connect.NewResponse(&mailv1.GetSuppressionResponse{Suppressions: []*mailv1.Suppression{
+		{SenderDomain: "acme.example", Reason: "bounce", CreatedAt: "2026-12-01T10:00:00Z"},
+		{SenderDomain: "mail.acme.example", Reason: "transient", CreatedAt: "2026-12-10T10:00:00Z", ExpiresAt: "2026-12-17T10:00:00.5Z"},
+	}}), nil
+}
+
+func TestGetSuppression(t *testing.T) {
+	f := &fake{}
+	got, err := client(t, f).GetSuppression(context.Background(), "veli@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.keys[0] != "veli@example.com" || len(got) != 2 {
+		t.Fatalf("sent %v, got %+v", f.keys, got)
+	}
+	want0 := openoutbox.Suppression{SenderDomain: "acme.example", Reason: "bounce", CreatedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
+	if !got[0].CreatedAt.Equal(want0.CreatedAt) || got[0].SenderDomain != want0.SenderDomain || got[0].Reason != want0.Reason || !got[0].ExpiresAt.IsZero() {
+		t.Fatalf("permanent = %+v", got[0])
+	}
+	if got[1].Reason != "transient" || !got[1].ExpiresAt.Equal(time.Date(2026, 12, 17, 10, 0, 0, 5e8, time.UTC)) {
+		t.Fatalf("transient = %+v", got[1])
+	}
+
+	f = &fake{err: connect.NewError(connect.CodeInvalidArgument, errors.New("invalid_address"))}
+	_, err = client(t, f).GetSuppression(context.Background(), "x")
+	var e *openoutbox.Error
+	if !errors.As(err, &e) || e.Reason != "invalid_address" || len(f.keys) != 1 {
+		t.Fatalf("err = %#v, attempts %d", err, len(f.keys))
+	}
+}

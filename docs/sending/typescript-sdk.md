@@ -70,9 +70,16 @@ Do not put personal data in `tags`: every admin UI user sees them, and they are 
 ```ts
 const { events, cursor } = await mail.events(savedCursor, 100)
 
+// why an address gets no mail: [] when it is not suppressed (scope read)
+const entries = await mail.getSuppression('veli@example.com')
+// [{ senderDomain: 'example.com', reason: 'bounce', createdAt: '2026-12-01T10:00:00Z', expiresAt: '' }]
+
 // needs a live token with the suppressions:write scope
 const removed = await mail.removeSuppression('veli@example.com')
 ```
+
+`getSuppression` covers only the application's own sender domains (see
+[Feedback and suppression](/concepts/feedback/)). `expiresAt` is empty for a permanent entry.
 
 ## Errors
 
