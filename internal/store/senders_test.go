@@ -228,3 +228,50 @@ func TestClaimSender(t *testing.T) {
 		t.Fatalf("owner after ReserveSender: %q %v", owner, err)
 	}
 }
+
+// SenderRuleViews returns every rule of the one application (exact, domain and prefix) in byte order, each with its
+// domain's state; an unregistered domain has an empty status. Another application's rules never appear.
+func TestSenderRuleViews(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	for _, step := range []error{
+		f.s.AddSenderRule(ctx, f.app.ID, "billing@acme.example"),
+		f.s.AddSenderRule(ctx, f.app.ID, "*@acme.example"),
+		f.s.AddSenderRule(ctx, f.app.ID, "news-*@news.example"),
+		f.s.AddSenderRule(ctx, f.app.ID, "x@nowhere.example"),
+		f.s.AddSenderRule(ctx, f.authApp.ID, "login@acme.example"),
+		f.s.AddSenderRule(ctx, f.authApp.ID, "*@sso.example"),
+		f.s.SetDomainStatus(ctx, "acme.example", "ready", ""),
+		f.s.SetDomainStatus(ctx, "news.example", "verifying", "dkim_pending"),
+		f.s.SetDomainStatus(ctx, "sso.example", "ready", ""),
+	} {
+		if step != nil {
+			t.Fatal(step)
+		}
+	}
+	got, err := f.s.SenderRuleViews(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []store.RuleView{
+		{Rule: "*@acme.example", Domain: "acme.example", Status: "ready"},
+		{Rule: "billing@acme.example", Domain: "acme.example", Status: "ready"},
+		{Rule: "news-*@news.example", Domain: "news.example", Status: "verifying", Detail: "dkim_pending"},
+		{Rule: "x@nowhere.example", Domain: "nowhere.example"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("views = %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("view %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	sso, err := f.s.SenderRuleViews(ctx, "sso")
+	if err != nil || len(sso) != 2 || sso[0].Rule != "*@sso.example" || sso[1].Rule != "login@acme.example" {
+		t.Fatalf("sso views = %+v, %v", sso, err)
+	}
+	if none, err := f.s.SenderRuleViews(ctx, "nobody"); err != nil || len(none) != 0 {
+		t.Fatalf("unknown app = %+v, %v", none, err)
+	}
+}

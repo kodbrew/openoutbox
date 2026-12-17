@@ -23,6 +23,11 @@ service MailService {
   // RemoveSuppression): entries of shared domains and of other applications are never returned. An address that is
   // not suppressed returns an empty list.
   rpc GetSuppression(GetSuppressionRequest) returns (GetSuppressionResponse);
+  // Tells who the calling token is: its application, mode and scopes, the application's default From, and the sender
+  // addresses the application's rules allow, each with its domain's state and whether Send would take it now. Needs
+  // scope read; test and live tokens both work and get the same senders. Only the caller's own application is
+  // returned: other applications' rules, domains and reserved addresses are never shown.
+  rpc GetIdentity(GetIdentityRequest) returns (GetIdentityResponse);
 }
 
 enum Priority {
@@ -138,6 +143,40 @@ message Suppression {
   string reason = 2; // bounce, transient, complaint or manual
   string created_at = 3; // RFC 3339
   string expires_at = 4; // RFC 3339; empty when permanent
+}
+
+message GetIdentityRequest {}
+
+message GetIdentityResponse {
+  App app = 1; // the token's application
+  string mode = 2; // live or test
+  repeated string scopes = 3; // the token's scopes, as stored
+  DefaultFrom default_from = 4; // unset when the application has neither a default address nor a default name
+  // The application's sender rules, by pattern: exact addresses and domain or prefix rules. An exact address reserved
+  // for another application is left out (Send refuses it with sender_reserved).
+  repeated IdentitySender senders = 5;
+}
+
+message App {
+  string slug = 1;
+  string name = 2;
+}
+
+message DefaultFrom {
+  string address = 1; // used by a request without a From address; empty when only a default name is set
+  string name = 2; // used by a request without a display name
+}
+
+message IdentitySender {
+  // The rule as stored: an address (no-reply@acme.example), every address of a domain (*@acme.example) or the
+  // addresses whose local part starts with a prefix (noreply-*@acme.example).
+  string pattern = 1;
+  string domain = 2;
+  DomainStatus status = 3; // UNSPECIFIED when the domain is not registered
+  string detail = 4; // machine-readable reason when not ready (dkim_pending, ...; domain_not_registered)
+  // Send takes a From address of this rule now: the domain is READY and the rule allows the address. Priority limits
+  // of the rule still apply per message (priority_not_allowed_for_sender).
+  bool sendable = 5;
 }
 
 message ListEventsRequest {

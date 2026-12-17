@@ -170,3 +170,56 @@ test('getSuppression maps the entries and fills omitted fields', async () => {
     await s.close()
   }
 })
+
+test('getIdentity maps the identity and fills omitted fields', async () => {
+  const s = await server((_b, req, res) => {
+    if (req.headers.authorization?.includes('bare')) return json(res, 200, { app: { slug: 'acme' }, mode: 'live', scopes: ['read'] })
+    json(res, 200, {
+      app: { slug: 'acme', name: 'Acme' },
+      mode: 'test',
+      scopes: ['read', 'send'],
+      defaultFrom: { address: 'no-reply@acme.example', name: 'Acme' },
+      senders: [
+        { pattern: '*@acme.example', domain: 'acme.example', status: 'DOMAIN_STATUS_READY', sendable: true },
+        { pattern: 'news@mail.acme.example', domain: 'mail.acme.example', status: 'DOMAIN_STATUS_VERIFYING', detail: 'dkim_pending' },
+        { pattern: 'x@new.example', domain: 'new.example', detail: 'domain_not_registered' },
+      ],
+    })
+  })
+  try {
+    const mail = new Mail({ apiKey: KEY, baseUrl: s.url })
+    assert.deepEqual(await mail.getIdentity(), {
+      app: { slug: 'acme', name: 'Acme' },
+      mode: 'test',
+      scopes: ['read', 'send'],
+      defaultFrom: { address: 'no-reply@acme.example', name: 'Acme' },
+      senders: [
+        { pattern: '*@acme.example', domain: 'acme.example', status: 'ready', detail: '', sendable: true },
+        { pattern: 'news@mail.acme.example', domain: 'mail.acme.example', status: 'verifying', detail: 'dkim_pending', sendable: false },
+        { pattern: 'x@new.example', domain: 'new.example', status: '', detail: 'domain_not_registered', sendable: false },
+      ],
+    })
+    assert.equal(s.calls[0].path, '/openoutbox.v1.MailService/GetIdentity')
+    assert.equal(s.calls[0].auth, `Bearer ${KEY}`)
+    assert.deepEqual(s.calls[0].body, {})
+
+    // No default From: the field is absent, and no senders is an empty list.
+    const bare = new Mail({ apiKey: 'oobs_live_bare', baseUrl: s.url })
+    const id = await bare.getIdentity()
+    assert.deepEqual(id, { app: { slug: 'acme', name: '' }, mode: 'live', scopes: ['read'], senders: [] })
+    assert.equal('defaultFrom' in id, false)
+  } finally {
+    await s.close()
+  }
+})
+
+test('getIdentity throws the service reason and does not retry it', async () => {
+  const s = await server((_b, _q, res) => json(res, 403, { code: 'permission_denied', message: 'missing_scope_read' }))
+  try {
+    const mail = new Mail({ apiKey: KEY, baseUrl: s.url, retryBaseMs: 1 })
+    await assert.rejects(mail.getIdentity(), (e: unknown) => e instanceof MailError && e.reason === 'missing_scope_read' && !e.unavailable)
+    assert.equal(s.calls.length, 1)
+  } finally {
+    await s.close()
+  }
+})

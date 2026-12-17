@@ -35,7 +35,7 @@ Scopes are given when the token is created (`-scopes`, comma separated). The def
 | Scope | Allows |
 |---|---|
 | `send` | `MailService.Send`, and SMTP submission |
-| `read` | `GetMessage`, `ListEvents`, `GetSuppression`, `GetSender`, `ListSenders` |
+| `read` | `GetMessage`, `ListEvents`, `GetSuppression`, `GetIdentity`, `GetSender`, `ListSenders` |
 | `suppressions:write` | `RemoveSuppression` (also needs a live token) |
 | `domains:write` | `DomainService.RegisterSender` |
 | `relay` | [SMTP relay](/sending/smtp-relay/) |

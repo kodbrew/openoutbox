@@ -83,6 +83,32 @@ export interface Suppression {
   expiresAt: string
 }
 
+/** A sender domain's state; '' when the domain is not registered (detail is then domain_not_registered). */
+export type DomainStatus = '' | 'pending' | 'verifying' | 'ready' | 'broken' | 'external'
+
+/** One sender rule of the application, as getIdentity returns it. */
+export interface IdentitySender {
+  /** The rule as stored: an address, every address of a domain ("*@acme.example") or a prefix ("noreply-*@acme.example"). */
+  pattern: string
+  domain: string
+  status: DomainStatus
+  /** Machine-readable reason when not ready. */
+  detail: string
+  /** Send takes a From address of this rule now: the domain is ready and the rule allows the address. */
+  sendable: boolean
+}
+
+/** Who the token is and which senders its application may use. */
+export interface Identity {
+  app: { slug: string; name: string }
+  mode: 'live' | 'test'
+  /** The token's scopes, as stored. */
+  scopes: string[]
+  /** Absent when the application has no default; address is '' when only a default name is set. */
+  defaultFrom?: { address: string; name: string }
+  senders: IdentitySender[]
+}
+
 export interface MailOptions {
   /** oobs_live_… or oobs_test_… (kbms_ secrets of earlier releases are accepted too) */
   apiKey: string
@@ -135,6 +161,11 @@ function priorityFromWire(p: string | undefined): Priority {
 
 function statusFromWire(s: string | undefined): Status {
   return (s ?? 'STATUS_QUEUED').replace(/^STATUS_/, '').toLowerCase() as Status
+}
+
+function domainStatusFromWire(s: string | undefined): DomainStatus {
+  const v = (s ?? '').replace(/^DOMAIN_STATUS_/, '').toLowerCase()
+  return (['pending', 'verifying', 'ready', 'broken', 'external'] as const).find((x) => x === v) ?? ''
 }
 
 /** Parses "Name <a@b.c>" or "a@b.c" into the API's address object. */
@@ -268,6 +299,36 @@ export class Mail {
       createdAt: x.createdAt ?? '',
       expiresAt: x.expiresAt ?? '',
     }))
+  }
+
+  /**
+   * Who the token is: its application, mode and scopes, the application's default From, and the application's sender
+   * rules with their domain's state and whether Send would take them now. Needs scope read (test tokens work too). Only
+   * the token's own application is returned; an exact address another application reserved is left out.
+   */
+  async getIdentity(): Promise<Identity> {
+    type Wire = {
+      app?: { slug?: string; name?: string }
+      mode?: string
+      scopes?: string[]
+      defaultFrom?: { address?: string; name?: string }
+      senders?: { pattern?: string; domain?: string; status?: string; detail?: string; sendable?: boolean }[]
+    }
+    const r = await this.#call<Wire>('GetIdentity', {})
+    const out: Identity = {
+      app: { slug: r.app?.slug ?? '', name: r.app?.name ?? '' },
+      mode: r.mode === 'live' ? 'live' : 'test',
+      scopes: r.scopes ?? [],
+      senders: (r.senders ?? []).map((x) => ({
+        pattern: x.pattern ?? '',
+        domain: x.domain ?? '',
+        status: domainStatusFromWire(x.status),
+        detail: x.detail ?? '',
+        sendable: x.sendable ?? false,
+      })),
+    }
+    if (r.defaultFrom) out.defaultFrom = { address: r.defaultFrom.address ?? '', name: r.defaultFrom.name ?? '' }
+    return out
   }
 
   /** The application's message events after `cursor` (empty: from the oldest kept), and the cursor for next time. */
