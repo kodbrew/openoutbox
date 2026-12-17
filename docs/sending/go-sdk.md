@@ -89,6 +89,15 @@ Each entry has `SenderDomain`, `Reason` (`bounce`, `transient`, `complaint` or `
 (zero when permanent). It needs the `read` scope and covers only the application's own sender domains (see
 [Feedback and suppression](/concepts/feedback/)).
 
+To lift a bounce suppression when a user asks for delivery to resume:
+
+```go
+removed, err := m.RemoveSuppression(ctx, "veli@example.com") // 0 when there was nothing to lift
+```
+
+It needs a live token with the `suppressions:write` scope. It removes only bounce and transient entries of the
+application's own sender domains; complaints are an operator's decision.
+
 ## Errors
 
 `*openoutbox.Error` has `Code` (the Connect code), `Reason` (see the [API errors](/sending/api/#errors)) and
