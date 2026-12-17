@@ -204,6 +204,33 @@ func TestFingerprintWithoutPepper(t *testing.T) {
 	}
 }
 
+// An install from before the fingerprint, upgraded without its OPENOUTBOX_TOKEN_PEPPER: serve must not generate a
+// new pepper over data keyed by the old one. With the old pepper set again, the start records its fingerprint.
+func TestExistingDataNeverGetsANewPepper(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	if _, err := pool.Exec(ctx, `INSERT INTO suppressions (address_hash, sender_domain, masked, reason)
+		VALUES ('\x01', 'example.com', 'v***@example.com', 'bounce')`); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if _, err := pepper.Resolve(ctx, pool, pepper.Options{Dir: dir, Generate: true}); !errors.Is(err, pepper.ErrExistingData) {
+		t.Fatalf("err %v, want ErrExistingData", err)
+	}
+	if got := entries(t, dir); len(got) != 0 {
+		t.Fatalf("data directory holds %v, want nothing", got)
+	}
+	if storedFingerprint(t, pool) != nil {
+		t.Fatal("fingerprint recorded")
+	}
+	if _, err := pepper.Resolve(ctx, pool, pepper.Options{Explicit: explicitA, Dir: dir, Generate: true}); err != nil {
+		t.Fatalf("with the old pepper set: %v", err)
+	}
+	if storedFingerprint(t, pool) == nil {
+		t.Fatal("fingerprint not recorded")
+	}
+}
+
 // An operator command never generates: with no pepper and no fingerprint it fails and writes nothing.
 func TestCommandNeverGenerates(t *testing.T) {
 	ctx := context.Background()

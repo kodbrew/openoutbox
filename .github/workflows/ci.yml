@@ -191,9 +191,38 @@ jobs:
           scanned=$(sed -n 's/.* \([0-9][0-9]*\) commits scanned.*/\1/p' gitleaks.log | tail -1)
           if [ -z "$scanned" ] || [ "$scanned" -lt 1 ]; then echo "gitleaks scanned no commits"; exit 1; fi
 
+  image:
+    name: Image (build, no push)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          # The same mirror as the release workflow, so a pull request does not hit Docker Hub's pull limit.
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - name: Build the image for this platform
+        run: docker buildx build --load -t openoutbox:ci .
+      - name: Data directory belongs to the app user, mode 0700
+        run: |
+          set -euo pipefail
+          ctr=$(docker create openoutbox:ci)
+          trap 'docker rm -f "$ctr" >/dev/null' EXIT
+          line=$(docker cp "$ctr:/var/lib/openoutbox" - | tar -tvf - | head -1)
+          echo "$line"
+          case "$line" in
+            "drwx------ 65532/65532 "*) ;;
+            *) echo "::error::/var/lib/openoutbox must be drwx------ 65532/65532"; exit 1 ;;
+          esac
+
   result:
     name: CI result
-    needs: [go, vulncheck, sdk-ts, web, secrets]
+    needs: [go, vulncheck, sdk-ts, web, secrets, image]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     # The same runner choice as the other jobs.
     runs-on: ${{ (vars.CI_RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","kodbrew"]') || 'ubuntu-latest' }}
@@ -202,7 +231,7 @@ jobs:
       # Evaluated by GitHub, so the step needs no tool on the runner (such as jq).
       - env:
           FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-          RESULTS: go=${{ needs.go.result }} vulncheck=${{ needs.vulncheck.result }} sdk-ts=${{ needs.sdk-ts.result }} web=${{ needs.web.result }} secrets=${{ needs.secrets.result }}
+          RESULTS: go=${{ needs.go.result }} vulncheck=${{ needs.vulncheck.result }} sdk-ts=${{ needs.sdk-ts.result }} web=${{ needs.web.result }} secrets=${{ needs.secrets.result }} image=${{ needs.image.result }}
         run: |
           set -eu
           if [ "$FAILED" = "true" ]; then echo "::error::a job failed or was cancelled: $RESULTS"; exit 1; fi
