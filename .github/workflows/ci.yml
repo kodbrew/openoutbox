@@ -161,6 +161,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Test the scan-count guard
+        run: scripts/gitleaks-scanned-ok.test.sh
       - name: gitleaks
         env:
           EVENT: ${{ github.event_name }}
@@ -189,7 +191,7 @@ jobs:
           docker cp "$GITHUB_WORKSPACE/." "$ctr:/repo"
           docker start -a "$ctr" 2>&1 | tee gitleaks.log
           scanned=$(sed -n 's/.* \([0-9][0-9]*\) commits scanned.*/\1/p' gitleaks.log | tail -1)
-          if [ -z "$scanned" ] || [ "$scanned" -lt 1 ]; then echo "gitleaks scanned no commits"; exit 1; fi
+          scripts/gitleaks-scanned-ok.sh "$scanned" "$range"
 
   image:
     name: Image (build, no push)
