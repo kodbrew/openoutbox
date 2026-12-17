@@ -62,6 +62,20 @@ func Get(suffix string) string {
 	return v
 }
 
+// Bool returns the value of suffix as a boolean (1, true, yes, on / 0, false, no, off, any case), or def when it is
+// unset. Any other value is an error naming the variable.
+func Bool(suffix string, def bool) (bool, error) {
+	switch v := strings.ToLower(Get(suffix)); v {
+	case "":
+		return def, nil
+	case "1", "true", "yes", "on":
+		return true, nil
+	case "0", "false", "no", "off":
+		return false, nil
+	}
+	return false, fmt.Errorf("%s must be true or false", Name(suffix))
+}
+
 // Int returns the value of suffix as an integer, or def when it is unset or not a number.
 func Int(suffix string, def int) int {
 	if v, err := strconv.Atoi(Get(suffix)); err == nil {

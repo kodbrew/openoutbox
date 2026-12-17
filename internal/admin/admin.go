@@ -59,18 +59,6 @@ type Config struct {
 	OIDCButtonLabel  string
 }
 
-func boolEnv(suffix string, def bool) (bool, error) {
-	switch v := strings.ToLower(env.Get(suffix)); v {
-	case "":
-		return def, nil
-	case "1", "true", "yes", "on":
-		return true, nil
-	case "0", "false", "no", "off":
-		return false, nil
-	}
-	return false, fmt.Errorf("%s must be true or false", env.Name(suffix))
-}
-
 // DefaultListen is the panel's listener when OPENOUTBOX_ADMIN_LISTEN is unset.
 const DefaultListen = ":8081"
 
@@ -98,7 +86,7 @@ func ConfigFromEnv() (c Config, err error) {
 		}
 		c.SessionTTL = d
 	}
-	if c.LocalAuth, e = boolEnv("ADMIN_AUTH_LOCAL", true); e != nil {
+	if c.LocalAuth, e = env.Bool("ADMIN_AUTH_LOCAL", true); e != nil {
 		errs = append(errs, e)
 	}
 	for _, p := range strings.FieldsFunc(env.Get("ADMIN_TRUSTED_PROXIES"), func(r rune) bool { return r == ',' || r == ' ' }) {
@@ -127,10 +115,10 @@ func ConfigFromEnv() (c Config, err error) {
 	c.OIDC.FlowPath = oidcPrefix
 	c.OIDC.SecureCookie = strings.HasPrefix(c.PublicURL, "https://")
 	c.OIDCAdminGroup = env.Get("OIDC_ADMIN_GROUP")
-	if c.OIDCAutoCreate, e = boolEnv("OIDC_AUTO_CREATE", false); e != nil {
+	if c.OIDCAutoCreate, e = env.Bool("OIDC_AUTO_CREATE", false); e != nil {
 		errs = append(errs, e)
 	}
-	if c.OIDCLinkExisting, e = boolEnv("OIDC_LINK_EXISTING", false); e != nil {
+	if c.OIDCLinkExisting, e = env.Bool("OIDC_LINK_EXISTING", false); e != nil {
 		errs = append(errs, e)
 	}
 	c.OIDCButtonLabel = env.Get("OIDC_BUTTON_LABEL")

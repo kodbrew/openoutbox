@@ -6,6 +6,7 @@
 #
 # The image runs `openoutbox serve` by default. Run `migrate` once before the first start (and after each upgrade):
 #   docker run --rm -e OPENOUTBOX_DATABASE_URL=... openoutbox:dev migrate
+# or set OPENOUTBOX_AUTO_MIGRATE=true so that serve applies pending migrations itself.
 
 # ---- admin UI ----
 # The single-page app (web/), built into internal/admin/ui/dist and embedded with -tags ui.
@@ -31,6 +32,9 @@ ARG VERSION=dev
 ARG TARGETOS TARGETARCH
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -tags ui -ldflags "-s -w -X main.version=${VERSION}" -o /out/openoutbox ./cmd/openoutbox
+# The data directory (OPENOUTBOX_DATA_DIR): the generated token pepper lives here when OPENOUTBOX_TOKEN_PEPPER is not
+# set. Mount a volume on it to keep the pepper across container replacements.
+RUN mkdir -p /out/data
 
 # ---- run ----
 # distroless static: no shell, no package manager. uid/gid 65532 (nonroot).
@@ -42,6 +46,7 @@ LABEL org.opencontainers.image.title="OpenOutbox" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 COPY --from=build /out/openoutbox /openoutbox
+COPY --from=build --chown=65532:65532 --chmod=700 /out/data /var/lib/openoutbox
 USER 65532:65532
 # 8080: API (gRPC, gRPC-Web, JSON) and /healthz. 8081: admin UI. 587: SMTP, only when OPENOUTBOX_SMTP_LISTEN is set.
 EXPOSE 8080 8081 587

@@ -4,6 +4,8 @@ package db
 import (
 	"context"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -56,17 +58,82 @@ func Open(ctx context.Context, url string, opts ...Option) (*pgxpool.Pool, error
 	return pool, nil
 }
 
+// MigrationResult is what one Migrate call did: the schema version before and after, and how many migrations ran.
+type MigrationResult struct {
+	From, To int64
+	Applied  int
+}
+
+// migrateLockKey is the advisory lock that serialises migrations across processes (goose's package-level Up, used
+// here, takes no lock of its own; only its Provider API offers one).
+const migrateLockKey = "openoutbox:migrate"
+
+var (
+	gooseOnce sync.Once
+	gooseErr  error
+	// gooseMu serialises migrations within one process: goose's package-level state is not safe for parallel use, and
+	// the advisory lock orders processes, not goroutines (for the race detector).
+	gooseMu sync.Mutex
+)
+
 // MigrateUp applies every pending migration.
 func MigrateUp(ctx context.Context, pool *pgxpool.Pool) error {
-	goose.SetBaseFS(deploy.Migrations)
-	if err := goose.SetDialect("postgres"); err != nil {
-		return err
+	_, err := Migrate(ctx, pool)
+	return err
+}
+
+// Migrate applies every pending migration while holding a session advisory lock on a dedicated connection of pool, so
+// that several processes migrating one database at once (replicas starting with OPENOUTBOX_AUTO_MIGRATE, or a migrate
+// job beside them) run one after another: the first applies, the next ones find nothing to do. A session lock needs a
+// direct connection: it does not hold through PgBouncer in transaction pooling mode.
+func Migrate(ctx context.Context, pool *pgxpool.Pool) (MigrationResult, error) {
+	gooseOnce.Do(func() {
+		goose.SetBaseFS(deploy.Migrations)
+		goose.SetLogger(goose.NopLogger())
+		gooseErr = goose.SetDialect("postgres")
+	})
+	if gooseErr != nil {
+		return MigrationResult{}, gooseErr
 	}
-	goose.SetLogger(goose.NopLogger())
+	gooseMu.Lock()
+	defer gooseMu.Unlock()
+
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return MigrationResult{}, fmt.Errorf("db: migrate: %w", err)
+	}
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock(hashtextextended($1, 0))`, migrateLockKey); err != nil {
+		conn.Release()
+		return MigrationResult{}, fmt.Errorf("db: migrate lock: %w", err)
+	}
+	defer func() {
+		uctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, migrateLockKey); err != nil {
+			_ = conn.Hijack().Close(uctx) // closing the session releases its locks
+			return
+		}
+		conn.Release()
+	}()
+
 	sqlDB := stdlib.OpenDBFromPool(pool)
 	defer sqlDB.Close()
-	if err := goose.UpContext(ctx, sqlDB, "migrations"); err != nil {
-		return fmt.Errorf("db: migrate: %w", err)
+	var r MigrationResult
+	if r.From, err = goose.GetDBVersionContext(ctx, sqlDB); err != nil {
+		return r, fmt.Errorf("db: migrate: %w", err)
 	}
-	return nil
+	if err := goose.UpContext(ctx, sqlDB, "migrations"); err != nil {
+		return r, fmt.Errorf("db: migrate: %w", err)
+	}
+	if r.To, err = goose.GetDBVersionContext(ctx, sqlDB); err != nil {
+		return r, fmt.Errorf("db: migrate: %w", err)
+	}
+	if r.To > r.From {
+		ms, err := goose.CollectMigrations("migrations", r.From, r.To) // versions in (From, To]
+		if err != nil {
+			return r, fmt.Errorf("db: migrate: %w", err)
+		}
+		r.Applied = len(ms)
+	}
+	return r, nil
 }

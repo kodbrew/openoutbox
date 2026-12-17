@@ -79,3 +79,20 @@ func TestName(t *testing.T) {
 		t.Fatal(env.Name("SMTP_DOMAIN"))
 	}
 }
+
+func TestBool(t *testing.T) {
+	for _, c := range []struct {
+		v    string
+		def  bool
+		want bool
+	}{{"", true, true}, {"", false, false}, {"TRUE", false, true}, {"on", false, true}, {"1", false, true}, {"no", true, false}, {"0", true, false}} {
+		t.Setenv("OPENOUTBOX_TEST_BOOL", c.v)
+		if got, err := env.Bool("TEST_BOOL", c.def); err != nil || got != c.want {
+			t.Errorf("%q (default %v): %v %v", c.v, c.def, got, err)
+		}
+	}
+	t.Setenv("OPENOUTBOX_TEST_BOOL", "maybe")
+	if _, err := env.Bool("TEST_BOOL", false); err == nil || err.Error() != "OPENOUTBOX_TEST_BOOL must be true or false" {
+		t.Fatalf("invalid value: %v", err)
+	}
+}

@@ -14,7 +14,7 @@ openoutbox serve | migrate | healthcheck | user password-link [flags] | admin <c
 | `migrate` | Applies pending database migrations. |
 | `healthcheck` | Calls `/healthz` on `OPENOUTBOX_LISTEN` and exits non-zero on failure. Meant for container health checks. |
 | `user password-link` | Recovery only, for an admin who is locked out. See [Admin UI users](#admin-ui-users). |
-| `admin ...` | Operator commands, below. They need `OPENOUTBOX_DATABASE_URL` and `OPENOUTBOX_TOKEN_PEPPER`. |
+| `admin ...` | Operator commands, below. They need `OPENOUTBOX_DATABASE_URL` and the server's pepper: `OPENOUTBOX_TOKEN_PEPPER`, or the generated one in `OPENOUTBOX_DATA_DIR` (run them in the server's container). They never generate a pepper. |
 
 ## Admin commands
 

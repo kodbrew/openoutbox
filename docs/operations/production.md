@@ -14,24 +14,44 @@ Use a version tag, never a moving one: there is no `latest`. Check the cosign si
 
 The pepper is the server secret that token secrets and stored addresses are hashed with. It also derives the keys that encrypt the SMTP certificate data at rest. Lose it, or change it, and every token stops working.
 
-- **Generated.** Without `OPENOUTBOX_TOKEN_PEPPER`, the server generates a pepper on its first start and keeps it in the data volume at `/var/lib/openoutbox`. The database keeps only a fingerprint of it.
-- **Set by you.** Or set `OPENOUTBOX_TOKEN_PEPPER` (32 characters or more), preferably as a file with `OPENOUTBOX_TOKEN_PEPPER_FILE`.
+- **Generated.** Without `OPENOUTBOX_TOKEN_PEPPER`, `serve` generates a pepper on its first start against a fresh database and keeps it in the data volume at `/var/lib/openoutbox` (`OPENOUTBOX_DATA_DIR`), in the file `token_pepper`. The database keeps only a fingerprint of it. This suits a single machine.
+- **Set by you.** Or set `OPENOUTBOX_TOKEN_PEPPER` (32 characters or more), preferably as a file with `OPENOUTBOX_TOKEN_PEPPER_FILE`. An existing installation that already sets it keeps working unchanged: its next start records the fingerprint.
 
-Either way, the server refuses to start when its pepper does not match the fingerprint, for example after the volume was lost or when one replica has a different pepper. It never replaces a pepper that tokens were already made with. Back up the volume, or set the pepper explicitly, and give every replica the same one.
+Either way, the server refuses to start when its pepper does not match the fingerprint, for example after the pepper file was replaced or when one replica has a different pepper. When the database has a fingerprint and the server has no pepper at all (the volume was lost, or the replica runs on another node), it refuses too, and never generates a new one. Restore the original pepper file or secret to start it again. The admin commands and `user password-link` read the pepper the same way and check it too; they never generate one.
 
-<!-- ASSUMES: pepper generation, the /var/lib/openoutbox volume and the fingerprint check (product decision b). Today OPENOUTBOX_TOKEN_PEPPER is required and nothing is generated. -->
+### Several replicas or Docker Swarm
+
+The generated file lives in one container's volume, and other replicas, or the same service rescheduled on another node, do not see it. Give a multi-replica or Swarm deployment an explicit pepper as a Docker secret, the same for every replica:
+
+```sh
+openssl rand -base64 48 | docker secret create openoutbox_token_pepper -
+```
+
+Mount it in the service and set `OPENOUTBOX_TOKEN_PEPPER_FILE` to its path, for example `/run/secrets/openoutbox_token_pepper`. If several replicas start against a fresh database without a pepper, one of them generates it and the others refuse to start, because they cannot read its file.
+
+To move a single-machine installation with a generated pepper to an explicit one, copy the value from `/var/lib/openoutbox/token_pepper` into the secret. The fingerprint stays the same, so nothing else changes.
+
+### Back up the pepper file
+
+Losing the pepper means every API token, SMTP secret and sealed secret stops working, and none of them can be recovered. Back up `/var/lib/openoutbox/token_pepper` (or your pepper secret) somewhere safe, apart from the server. Restoring a database backup needs the pepper it was made with.
 
 ## Database
 
-- Run `openoutbox migrate` as its own step before each upgrade, over a direct connection. `OPENOUTBOX_AUTO_MIGRATE=true` is convenient on a single machine; with several replicas, migrate once from one place.
+- Run `openoutbox migrate` as its own step before each upgrade, over a direct connection. `OPENOUTBOX_AUTO_MIGRATE=true` is convenient on a single machine; with several replicas, migrate once from one place. (Replicas that auto-migrate together take a lock and apply each migration once, but a separate step lets you watch it and roll back before any replica runs the new version.)
 - Use a strong password, and don't publish PostgreSQL's port beyond the machine or private network.
 - Behind PgBouncer in transaction pooling mode, set `OPENOUTBOX_DB_POOLER=1`.
 
-<!-- ASSUMES: OPENOUTBOX_AUTO_MIGRATE (product decision a). -->
-
 ## Backups
 
-Back up the database and the data volume together. A database without its pepper cannot check tokens, and a pepper without its database has nothing to check.
+Every backup has two parts. Take them together and keep them together:
+
+- the database dump;
+- the pepper: the file `/var/lib/openoutbox/token_pepper` from the data volume, or the value of your
+  `OPENOUTBOX_TOKEN_PEPPER` secret.
+
+A restore needs both: a database without its pepper refuses to start, and a pepper without its database has nothing
+to check. See [Back up the pepper file](#back-up-the-pepper-file), and
+[The pepper is lost and there is no backup](/operations/troubleshooting/#the-pepper-is-lost-and-there-is-no-backup) for the last resort.
 
 ## TLS and the network
 

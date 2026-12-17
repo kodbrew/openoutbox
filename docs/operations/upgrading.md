@@ -15,10 +15,14 @@ openoutbox migrate
 
 - It applies every pending migration and needs only `OPENOUTBOX_DATABASE_URL`.
 - It uses a **direct** database connection, not a pooler.
-- `serve` migrates by itself only with `OPENOUTBOX_AUTO_MIGRATE=true`, which suits a single machine. With several
-  replicas, run `migrate` once as a separate step.
-
-<!-- ASSUMES: OPENOUTBOX_AUTO_MIGRATE (product decision a). Today `serve` never migrates. -->
+- `serve` migrates by itself only with `OPENOUTBOX_AUTO_MIGRATE=true`, which suits a single machine. It runs the same
+  migrations as `migrate`, before anything else, and also needs a direct connection: it is refused together with
+  `OPENOUTBOX_DB_POOLER=1`. With several replicas, run `migrate` once as a separate step.
+- Both hold a PostgreSQL advisory lock while they migrate, so two runs at once apply each migration only once; the
+  second waits and then finds nothing to do. The log line `applied migrations` (`event` `db.migrated`) gives the
+  version before and after and the number applied, `0` when the schema was current.
+- Without `OPENOUTBOX_AUTO_MIGRATE`, `serve` against a database that is not migrated yet stops with "run
+  `openoutbox migrate` first".
 
 ## Released images
 

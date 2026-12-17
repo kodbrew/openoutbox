@@ -26,9 +26,7 @@ file is an error, not a fall-through to the next name.
 | Variable | Meaning |
 |---|---|
 | `OPENOUTBOX_DATABASE_URL` | PostgreSQL connection URL. |
-| `OPENOUTBOX_TOKEN_PEPPER` | 32 or more characters. The HMAC key for tokens and addresses, and the source of the at-rest encryption keys. Do not lose or change it. When it is not set, the server generates one on its first start and keeps it in `/var/lib/openoutbox`; see [Running in production](/operations/production/#the-token-pepper). |
-
-<!-- ASSUMES: pepper generation into /var/lib/openoutbox when OPENOUTBOX_TOKEN_PEPPER is unset (product decision b). Today the variable is required. -->
+| `OPENOUTBOX_TOKEN_PEPPER` | 32 or more characters. The HMAC key for tokens and addresses, and the source of the at-rest encryption keys. Do not lose or change it. When it is not set, `serve` generates one on its first start against a fresh database and keeps it in `OPENOUTBOX_DATA_DIR`. With several replicas (Docker Swarm), set it explicitly, as a secret. See [Running in production](/operations/production/#the-token-pepper). |
 
 ## General
 
@@ -37,9 +35,8 @@ file is an error, not a fall-through to the next name.
 | `OPENOUTBOX_LISTEN` | `:8080` | Address of the API and `/healthz`. Also used by `openoutbox healthcheck`. The admin UI has its own listener (`:8081`, see [Admin UI](#admin-ui)). |
 | `OPENOUTBOX_ENV` | `production` | `development` lets `admin token-create` print the secret in plain text. `KB_ENV=development` is accepted too. |
 | `OPENOUTBOX_DB_POOLER` | unset | `1` when PostgreSQL is behind PgBouncer in transaction pooling mode. |
-| `OPENOUTBOX_AUTO_MIGRATE` | unset | `true`: `serve` applies pending migrations before it starts. |
-
-<!-- ASSUMES: OPENOUTBOX_AUTO_MIGRATE (product decision a). -->
+| `OPENOUTBOX_DATA_DIR` | `/var/lib/openoutbox` | The data directory. The generated token pepper is kept here, in the file `token_pepper` (mode 0600), when `OPENOUTBOX_TOKEN_PEPPER` is not set. Mount a volume on it and back it up. The admin commands read the pepper from the same place. |
+| `OPENOUTBOX_AUTO_MIGRATE` | unset | `true`: `serve` applies pending migrations before it starts, under a database lock, so replicas starting together apply them once. It needs a direct database connection and is refused together with `OPENOUTBOX_DB_POOLER=1`. Unset or `false`: `serve` never migrates; run `openoutbox migrate`. Other values stop the start. The admin commands never migrate. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. One JSON line per event. |
 
 ## Sending

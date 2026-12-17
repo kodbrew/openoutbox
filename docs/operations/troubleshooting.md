@@ -1,8 +1,64 @@
 ---
-description: Fixes for common problems with the admin UI, the first-run setup screen and a locked-out admin.
+description: Fixes for common problems with the token pepper (including a lost one), the admin UI, the first-run setup screen and a locked-out admin.
 ---
 
 # Troubleshooting
+
+## "The token pepper does not match"
+
+The server, or an admin command, refused to start because its pepper is not the one this database was set up with.
+The pepper file in `/var/lib/openoutbox` was replaced, or `OPENOUTBOX_TOKEN_PEPPER` points to another value. Restore
+the original pepper file or secret. Nothing was written: the server never replaces the pepper or the fingerprint, since
+a different pepper would break every token and sealed secret.
+
+If no copy of the pepper exists anywhere, see [The pepper is lost and there is no backup](#the-pepper-is-lost-and-there-is-no-backup).
+
+## "This database was set up with a token pepper, but this server has none"
+
+The database has a pepper fingerprint, but this container has neither `OPENOUTBOX_TOKEN_PEPPER` nor the generated file:
+the data volume was lost or not mounted, or this replica runs on another node than the one that generated the pepper.
+Restore `token_pepper` into `/var/lib/openoutbox` from your backup, or set `OPENOUTBOX_TOKEN_PEPPER` (or `_FILE`) to
+its value. A new pepper is never generated for such a database. Several replicas need an explicit pepper, see
+[Several replicas or Docker Swarm](/operations/production/#several-replicas-or-docker-swarm).
+
+If no copy of the pepper exists anywhere, see [The pepper is lost and there is no backup](#the-pepper-is-lost-and-there-is-no-backup).
+
+## The pepper is lost and there is no backup
+
+The pepper cannot be recovered: neither the database nor the fingerprint contains it. If neither the pepper file nor
+the secret survives anywhere, the only way forward is to start over with a new pepper. The database keeps everything
+else: applications, rules, domains, admin users and the message history. Everything that was keyed or sealed with
+the old pepper stops working:
+
+- **Every API token and SMTP credential.** They can no longer sign in. Create new ones (`admin token-create` or
+  **Tokens** in the admin UI) and update your applications, then revoke the old ones.
+- **The ACME account key and certificate keys** (with `OPENOUTBOX_SMTP_ACME=1`). The SQL below deletes them, so the
+  server registers a new ACME account and issues a new certificate on its next start.
+- **Suppressions and soft-bounce counts.** They are keyed by an address HMAC, so they no longer match any address:
+  addresses that bounced or complained can be sent to again. Keep the Amazon SES account-level suppression list
+  turned on so they are still caught there, and expect bounces to rebuild the list.
+- **Searching old message history by address** finds nothing. The history itself is still there.
+
+Admin sign-in is not affected. Passwords and sessions do not use the pepper.
+
+To start over, stop every OpenOutbox replica, then run on the database:
+
+```sql
+BEGIN;
+DELETE FROM pepper_check;
+DELETE FROM acme_account;
+DELETE FROM acme_certs;
+COMMIT;
+```
+
+Then start one replica. With no `OPENOUTBOX_TOKEN_PEPPER`, it generates a new pepper. With one, it records the new
+value's fingerprint. Back up the new pepper at once (see [Back up the pepper file](/operations/production/#back-up-the-pepper-file)).
+Do this only when the old pepper is truly gone: if a backup turns up later, it no longer matches.
+
+## "The database schema is not up to date"
+
+The pepper check runs after the migrations. Run `openoutbox migrate` first, then start the server, or set
+`OPENOUTBOX_AUTO_MIGRATE=true` so that `serve` applies them itself.
 
 ## "Setup timed out" on a new server
 
@@ -64,10 +120,8 @@ example `http://<server>:8081/admin/setup#<token>`, choose a new password, and y
 working.
 
 The link is a password for 7 days: run the command interactively, not as a job whose output is logged. The command
-needs the server's `OPENOUTBOX_DATABASE_URL` and `OPENOUTBOX_TOKEN_PEPPER`, so run it in the server's container or
-with the same environment.
-
-<!-- ASSUMES: like the admin commands, user password-link reads the generated pepper from /var/lib/openoutbox when OPENOUTBOX_TOKEN_PEPPER is not set. Today it requires OPENOUTBOX_TOKEN_PEPPER. -->
+needs the server's `OPENOUTBOX_DATABASE_URL` and its pepper: `OPENOUTBOX_TOKEN_PEPPER`, or the generated one in
+`/var/lib/openoutbox`. Run it in the server's container or with the same environment and volume.
 
 It is recorded in the admin audit log with actor `cli`. An account that signs in with single sign-on has no password:
 the command refuses it, and that user signs in through the identity provider.

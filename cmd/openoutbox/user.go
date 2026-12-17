@@ -38,7 +38,7 @@ func userCmd(ctx context.Context, args []string, out io.Writer) error {
 	if *email == "" {
 		return errors.New("-email is required")
 	}
-	st, closeDB, err := openStore(ctx)
+	st, _, closeDB, err := openStore(ctx, false, false, cmdLogger())
 	if err != nil {
 		return err
 	}

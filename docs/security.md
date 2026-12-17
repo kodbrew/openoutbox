@@ -17,7 +17,9 @@ how to report a vulnerability.
   `OPENOUTBOX_VAULT_AGE_RECIPIENTS`. Only a development run (`OPENOUTBOX_ENV=development`) prints it in plain text.
 - Tokens have scopes, a mode (live or test) and can be revoked. See [Tokens](/concepts/tokens/).
 - The pepper is also the source of the keys that encrypt the ACME certificate data at rest. Treat it like a master
-  secret and use the `_FILE` form so it does not sit in an environment listing.
+  secret and use the `_FILE` form so it does not sit in an environment listing. A generated pepper is kept in
+  `/var/lib/openoutbox/token_pepper` with mode 0600; the database keeps only a fingerprint of it
+  (HMAC-SHA256 of a fixed label under the pepper), and neither value is ever logged.
 
 ## Addresses in logs and data
 
