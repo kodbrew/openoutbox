@@ -1,8 +1,27 @@
 ---
-description: Fixes for common problems with the admin UI, the first-run setup screen and a locked-out admin.
+description: Fixes for common problems with the token pepper, the admin UI, the first-run setup screen and a locked-out admin.
 ---
 
 # Troubleshooting
+
+## "The token pepper does not match"
+
+The server, or an admin command, refused to start because its pepper is not the one this database was set up with.
+The pepper file in `/var/lib/openoutbox` was replaced, or `OPENOUTBOX_TOKEN_PEPPER` points to another value. Restore
+the original pepper file or secret. Nothing was written: the server never replaces the pepper or the fingerprint, since
+a different pepper would break every token and sealed secret.
+
+## "This database was set up with a token pepper, but this server has none"
+
+The database has a pepper fingerprint, but this container has neither `OPENOUTBOX_TOKEN_PEPPER` nor the generated file:
+the data volume was lost or not mounted, or this replica runs on another node than the one that generated the pepper.
+Restore `token_pepper` into `/var/lib/openoutbox` from your backup, or set `OPENOUTBOX_TOKEN_PEPPER` (or `_FILE`) to
+its value. A new pepper is never generated for such a database. Several replicas need an explicit pepper, see
+[Several replicas or Docker Swarm](/operations/production/#several-replicas-or-docker-swarm).
+
+## "The database schema is not up to date"
+
+The pepper check runs after the migrations. Run `openoutbox migrate` first, then start the server.
 
 ## "Setup timed out" on a new server
 
@@ -64,10 +83,8 @@ example `http://<server>:8081/admin/setup#<token>`, choose a new password, and y
 working.
 
 The link is a password for 7 days: run the command interactively, not as a job whose output is logged. The command
-needs the server's `OPENOUTBOX_DATABASE_URL` and `OPENOUTBOX_TOKEN_PEPPER`, so run it in the server's container or
-with the same environment.
-
-<!-- ASSUMES: like the admin commands, user password-link reads the generated pepper from /var/lib/openoutbox when OPENOUTBOX_TOKEN_PEPPER is not set. Today it requires OPENOUTBOX_TOKEN_PEPPER. -->
+needs the server's `OPENOUTBOX_DATABASE_URL` and its pepper: `OPENOUTBOX_TOKEN_PEPPER`, or the generated one in
+`/var/lib/openoutbox`. Run it in the server's container or with the same environment and volume.
 
 It is recorded in the admin audit log with actor `cli`. An account that signs in with single sign-on has no password:
 the command refuses it, and that user signs in through the identity provider.

@@ -9,6 +9,11 @@
 #      openssl rand -base64 24 | tr -d '/+=' > config/postgres_password
 #      printf 'postgres://openoutbox:%s@postgres:5432/openoutbox?sslmode=disable\n' "$(cat config/postgres_password)" > config/database_url
 #      openssl rand -base64 48 > config/token_pepper    # 32+ bytes; never change it later (it invalidates every token)
+#                                                       # Or leave the token_pepper secret and OPENOUTBOX_TOKEN_PEPPER_FILE
+#                                                       # out: the server then generates the pepper on its first start
+#                                                       # and keeps it in the openoutbox-data volume. Back up that file
+#                                                       # (or config/token_pepper): without it every API token, SMTP
+#                                                       # secret and sealed secret stops working.
 #      chmod 644 config/*                               # the container runs as uid 65532 and must read them
 #      chmod 700 config                                 # other host users cannot reach them; containers still can
 #                                                       # (Docker mounts each file, so only the file mode counts inside)
@@ -36,6 +41,10 @@ x-openoutbox: &openoutbox
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
+  # The data directory (OPENOUTBOX_DATA_DIR): holds the generated token pepper when OPENOUTBOX_TOKEN_PEPPER is not set.
+  # The admin commands (docker compose run) read it from the same volume.
+  volumes:
+    - openoutbox-data:/var/lib/openoutbox
   secrets:
     - source: database_url
       target: /run/openoutbox/database_url
@@ -47,6 +56,8 @@ x-openoutbox: &openoutbox
     #   target: /run/openoutbox/cloudflare_token
   environment: &openoutbox-env
     OPENOUTBOX_DATABASE_URL_FILE: /run/openoutbox/database_url
+    # Set: this pepper is used (32+ characters). Unset: the server generates one into /var/lib/openoutbox. Either way the
+    # database keeps a fingerprint, and a server whose pepper does not match it refuses to start.
     OPENOUTBOX_TOKEN_PEPPER_FILE: /run/openoutbox/token_pepper
     OPENOUTBOX_ENV: production
     LOG_LEVEL: info
@@ -159,3 +170,4 @@ secrets:
 
 volumes:
   pgdata:
+  openoutbox-data:

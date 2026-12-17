@@ -112,7 +112,7 @@ on `127.0.0.1` (as above) or behind a VPN until then. If the screen says the set
 (`docker restart openoutbox`) to open it again. The
 [quick start](https://kodbrew.github.io/openoutbox/quick-start/) walks through a first application, token and message.
 
-<!-- ASSUMES: a release that has the admin panel with its first-run setup screen, OPENOUTBOX_AUTO_MIGRATE and pepper generation (see docs/quick-start.md). -->
+<!-- ASSUMES: a release that has the admin panel with its first-run setup screen and pepper generation (both on master), and OPENOUTBOX_AUTO_MIGRATE (not yet; see docs/quick-start.md). -->
 
 To build from source: `make tools gen lint test build`. Tests start PostgreSQL with Docker (testcontainers), or use
 `OPENOUTBOX_TEST_DATABASE_URL`. The documentation site is in `docs/` (VitePress): `cd docs && npm ci && npm run dev`.
@@ -127,7 +127,8 @@ are set.
 |---|---|---|
 | `OPENOUTBOX_DATABASE_URL` | required | |
 | `OPENOUTBOX_DB_POOLER` | | `1` behind PgBouncer transaction pooling |
-| `OPENOUTBOX_TOKEN_PEPPER` | required | 32+ bytes; HMAC key of tokens and addresses, and the source of the at-rest encryption keys |
+| `OPENOUTBOX_TOKEN_PEPPER` | generated | 32+ bytes; HMAC key of tokens and addresses, and the source of the at-rest encryption keys. Unset: `serve` generates one on a fresh database and keeps it in `OPENOUTBOX_DATA_DIR`. The database keeps a fingerprint and the server refuses a pepper that does not match. With several replicas (Docker Swarm), set it explicitly. Back it up: without it every API token, SMTP secret and sealed secret stops working |
+| `OPENOUTBOX_DATA_DIR` | `/var/lib/openoutbox` | holds the generated pepper (`token_pepper`, mode 0600); mount a volume here |
 | `OPENOUTBOX_LISTEN` | `:8080` | API and `/healthz` |
 | `OPENOUTBOX_ADMIN_LISTEN` | `:8081` | admin UI, always on; open it by address or behind a reverse proxy (plain http sends the password unencrypted) |
 | `OPENOUTBOX_SENDER` | `log` | `ses` to send |
