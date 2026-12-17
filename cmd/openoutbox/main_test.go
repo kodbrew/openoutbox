@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kodbrew/openoutbox/internal/api"
+	"github.com/kodbrew/openoutbox/internal/pepper"
+	"github.com/kodbrew/openoutbox/internal/testdb"
 )
 
 func TestAdminServerTimeouts(t *testing.T) {
@@ -50,5 +56,49 @@ func TestUserCommandIsPasswordLinkOnly(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "usage: openoutbox user password-link") {
 			t.Errorf("user %v: %v", args, err)
 		}
+	}
+}
+
+// A pepper under 32 characters is refused before the database is opened, for serve and the operator commands alike.
+func TestShortPepperRefused(t *testing.T) {
+	t.Setenv("OPENOUTBOX_DATABASE_URL", "postgres://openoutbox@127.0.0.1:1/none?connect_timeout=1")
+	t.Setenv("OPENOUTBOX_TOKEN_PEPPER", "short")
+	t.Setenv("OPENOUTBOX_DATA_DIR", t.TempDir())
+	for _, generate := range []bool{true, false} {
+		_, _, _, err := openStore(t.Context(), generate, cmdLogger())
+		if err == nil || !strings.Contains(err.Error(), "OPENOUTBOX_TOKEN_PEPPER (or _FILE) of 32+ characters is required") {
+			t.Fatalf("generate=%v: %v", generate, err)
+		}
+	}
+}
+
+// serve and the operator commands resolve the pepper through openStore: only serve generates it, and a command then
+// reads the same file from OPENOUTBOX_DATA_DIR.
+func TestOpenStorePepper(t *testing.T) {
+	pool := testdb.New(t)
+	t.Setenv("OPENOUTBOX_DATABASE_URL", pool.Config().ConnString())
+	for _, v := range []string{"OPENOUTBOX_TOKEN_PEPPER", "OPENOUTBOX_TOKEN_PEPPER_FILE", "KBMAIL_TOKEN_PEPPER", "KBMAIL_TOKEN_PEPPER_FILE"} {
+		t.Setenv(v, "")
+	}
+	dir := t.TempDir()
+	t.Setenv("OPENOUTBOX_DATA_DIR", dir)
+	if _, _, _, err := openStore(t.Context(), false, cmdLogger()); !errors.Is(err, pepper.ErrNone) {
+		t.Fatalf("command before the first start: %v, want ErrNone", err)
+	}
+	_, served, closeServe, err := openStore(t.Context(), true, cmdLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeServe()
+	if _, err := os.Stat(filepath.Join(dir, pepper.FileName)); err != nil {
+		t.Fatal(err)
+	}
+	_, cmd, closeCmd, err := openStore(t.Context(), false, cmdLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeCmd()
+	if !bytes.Equal(served, cmd) {
+		t.Fatal("the command resolved another pepper")
 	}
 }
