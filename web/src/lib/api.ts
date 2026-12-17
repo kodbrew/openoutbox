@@ -41,7 +41,7 @@ export function setForbiddenHandler(fn: Listener | null) {
 export type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
 // The public routes answer 401 for a wrong password; that is not an expired session.
-const publicPaths = ['/session/login', '/session/setup', '/session/setup/peek', '/auth/config']
+const publicPaths = ['/session/login', '/session/setup', '/session/setup/peek', '/auth/config', '/first-run']
 
 export interface RequestOptions {
   /** The panel makes this request by itself (a poll): the server does not count it as activity for the idle timeout. */

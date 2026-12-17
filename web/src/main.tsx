@@ -27,6 +27,9 @@ const queryClient = new QueryClient({
 // A session that ended (expired, signed out elsewhere, account changed): back to the sign-in page, then here again.
 setUnauthorizedHandler(() => {
   const here = appPath(window.location.pathname) + window.location.search
+  // Already on a signed-out page: a late 401 (the session check of the page just left) must not clear the queries
+  // that page has in flight, or they never settle (the sign-in form and the first-run check would not appear).
+  if (['/login', '/setup', '/first-run'].some((p) => here.startsWith(p))) return
   // A single sign-on session ends 12 hours after sign-in: go back through the identity provider, which usually signs
   // the user in again without a prompt.
   const idp = ssoReturnUrl(queryClient.getQueryData<Session>(sessionKey), here)
@@ -35,7 +38,7 @@ setUnauthorizedHandler(() => {
     window.location.assign(idp)
     return
   }
-  if (!here.startsWith('/login')) void router.navigate({ to: '/login', search: { return: here } })
+  void router.navigate({ to: '/login', search: { return: here } })
 })
 // A role refusal: the role may have changed since the page loaded. Reload it, so admin-only actions disappear.
 let lastForbidden = 0

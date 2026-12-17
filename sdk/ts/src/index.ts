@@ -1,6 +1,6 @@
-// openoutbox: the small server-side SDK for OpenOutbox, a self-hosted mail sending service on Amazon SES.
+// @openoutbox/node: the small server-side SDK for OpenOutbox, a self-hosted mail sending service on Amazon SES.
 //
-//   import { Mail } from 'openoutbox'
+//   import { Mail } from '@openoutbox/node'
 //   const mail = new Mail({ apiKey: process.env.OPENOUTBOX_API_KEY! })
 //   await mail.send({
 //     from: 'Acme <noreply@acme.example>',

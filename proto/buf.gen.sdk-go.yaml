@@ -1,0 +1,19 @@
+# The Go SDK's own generated client (sdk/openoutbox/internal/gen), from the same proto as the server's gen/.
+# The SDK is a separate Go module, so it cannot import the server's generated code. The M options give the one proto
+# file the SDK module's import path without editing the proto or the descriptor; everything else is identical to
+# buf.gen.yaml, and CI regenerates both and fails if either differs from what is committed.
+# Both register the same proto file name: the server module must never import sdk/openoutbox (not even in a test),
+# or the binary panics at start with a duplicate proto registration.
+version: v2
+clean: false
+plugins:
+  - local: bin/protoc-gen-go
+    out: sdk/openoutbox/internal/gen
+    opt:
+      - paths=source_relative
+      - Mopenoutbox/v1/mail.proto=github.com/kodbrew/openoutbox/sdk/openoutbox/internal/gen/openoutbox/v1;mailv1
+  - local: bin/protoc-gen-connect-go
+    out: sdk/openoutbox/internal/gen
+    opt:
+      - paths=source_relative
+      - Mopenoutbox/v1/mail.proto=github.com/kodbrew/openoutbox/sdk/openoutbox/internal/gen/openoutbox/v1;mailv1

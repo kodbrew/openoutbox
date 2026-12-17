@@ -98,11 +98,15 @@ export default defineConfig({
           { text: 'Health checks', link: '/operations/health/' },
           { text: 'Observability', link: '/operations/observability/' },
           { text: 'Retention jobs', link: '/operations/retention-jobs/' },
+          { text: 'Troubleshooting', link: '/operations/troubleshooting/' },
         ],
       },
       {
         text: 'Development',
-        items: [{ text: 'Repository settings', link: '/development/repository/' }],
+        items: [
+          { text: 'Repository settings', link: '/development/repository/' },
+          { text: 'Releasing', link: '/development/releasing/' },
+        ],
       },
     ],
     socialLinks: [{ icon: 'github', link: 'https://github.com/kodbrew/openoutbox' }],

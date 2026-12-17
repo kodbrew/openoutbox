@@ -5,7 +5,7 @@ description: The openoutbox command line, including the admin commands.
 # Admin commands
 
 ```
-openoutbox serve | migrate | healthcheck | user <command> [flags] | admin <command> [flags]
+openoutbox serve | migrate | healthcheck | user password-link [flags] | admin <command> [flags]
 ```
 
 | Command | What it does |
@@ -13,7 +13,7 @@ openoutbox serve | migrate | healthcheck | user <command> [flags] | admin <comma
 | `serve` | Runs the service: API, SMTP (if enabled), the sender, feedback and retention. |
 | `migrate` | Applies pending database migrations. |
 | `healthcheck` | Calls `/healthz` on `OPENOUTBOX_LISTEN` and exits non-zero on failure. Meant for container health checks. |
-| `user ...` | Admin UI users, below. |
+| `user password-link` | Recovery only, for an admin who is locked out. See [Admin UI users](#admin-ui-users). |
 | `admin ...` | Operator commands, below. They need `OPENOUTBOX_DATABASE_URL` and `OPENOUTBOX_TOKEN_PEPPER`. |
 
 ## Admin commands
@@ -37,23 +37,12 @@ openoutbox serve | migrate | healthcheck | user <command> [flags] | admin <comma
 ## Admin UI users
 
 The admin UI (see [Configuration](/configuration/#admin-ui)) has two roles: `admin` changes things,
-`viewer` only reads (and never sees message content). Create the first admin on the command line; further users are
-invited in the admin UI.
+`viewer` only reads (and never sees message content). No command creates users. The first admin is created on the
+panel's first-run screen (see the [quick start](/quick-start/#_3-create-the-first-admin)), and further users are
+invited in the admin UI under **Settings → Users**.
 
-| Command | Flags | What it does |
-|---|---|---|
-| `user create` | `-email` `-name` `-admin` `-password-link` | Creates a user (a viewer without `-admin`). Asks for the password, or with `-password-link` prints a one-time link (valid 7 days) to set it. |
-| `user password-link` | `-email` | Prints a new one-time link (valid 7 days) to set or reset a user's password. The previous link stops working. |
-
-```sh
-docker compose run --rm openoutbox user create -email you@example.com -admin -password-link
-```
-
-The link is the path `/admin/setup#<token>`: open it on the panel's address, for example
-`http://<server>:8081/admin/setup#<token>`. With `OPENOUTBOX_ADMIN_PUBLIC_URL` set, the full URL is printed too. The
-link goes to standard output: run the command interactively,
-not as a job whose output is logged. With single sign-on, a user created here signs in through the identity provider
-(matched by verified email) and needs no password. Both commands are recorded in the admin audit log (actor `cli`).
+The one user command, `user password-link`, is a recovery tool for a sole admin who is locked out. It is described in
+[Troubleshooting](/operations/troubleshooting/#locked-out-of-the-admin-ui).
 
 ## Creating tokens
 

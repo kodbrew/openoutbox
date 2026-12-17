@@ -1,0 +1,118 @@
+# Publishes the TypeScript SDK (@openoutbox/node, sdk/ts) to npm when a tag like sdk-ts-v0.2.0 is pushed.
+# Uses npm trusted publishing (OIDC): no npm token is stored anywhere, and provenance is attached to the package.
+# The package must list this repository and this workflow file (release-npm.yml) as its trusted publisher on
+# npmjs.com. npm only lets you add a trusted publisher to a package that exists, so the first version of
+# @openoutbox/node (and the one-time stub package "openoutbox", sdk/npm-stub) is published by hand; see
+# docs/development/releasing.md. This workflow never publishes the stub.
+#
+# Two jobs: "build" installs dependencies (without their install scripts), tests, builds and packs the tarball with a
+# read-only token. "publish" is the only job with id-token: write; it installs nothing and runs no package scripts, it
+# only publishes the tarball that "build" produced.
+#
+# Switched off until the repository variable NPM_PUBLISH_ENABLED is "true".
+#
+# A failed run can be repeated with "Run workflow" and the existing tag as input: the workflow file comes from the
+# default branch, the code from the tag. A version that is already on npm is skipped.
+name: Release npm package
+
+on:
+  push:
+    tags: ['sdk-ts-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish, e.g. sdk-ts-v0.2.0'
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    if: vars.NPM_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Check the tag name
+        run: |
+          [[ "$TAG" =~ ^sdk-ts-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "not a TypeScript SDK tag: $TAG"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check the tag matches the package
+        working-directory: sdk/ts
+        run: |
+          want="${TAG#sdk-ts-v}"
+          have=$(node -p "require('./package.json').version")
+          name=$(node -p "require('./package.json').name")
+          [ "$name" = "@openoutbox/node" ] || { echo "sdk/ts is $name, expected @openoutbox/node"; exit 1; }
+          [ "$have" = "$want" ] || { echo "sdk/ts is $have, tag says $want"; exit 1; }
+      # No dependency install scripts: the SDK builds with tsc alone.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: sdk/ts
+      - run: npm test
+        working-directory: sdk/ts
+      - run: npm run build
+        working-directory: sdk/ts
+      - name: Pack the tarball
+        working-directory: sdk/ts
+        run: |
+          mkdir ../../tarballs
+          npm pack --pack-destination ../../tarballs
+          ls -l ../../tarballs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: npm-tarballs
+          path: tarballs/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: vars.NPM_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The environment only accepts sdk-ts-v* tags and master (the manual rerun); see docs/development/repository.md.
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: npm-tarballs
+          path: tarballs
+      - name: Check npm supports trusted publishing
+        run: |
+          # Trusted publishing (OIDC) needs npm 11.5.1 or newer; an older npm fails later with a confusing auth error.
+          v=$(npm --version)
+          if [ "$(printf '%s\n11.5.1\n' "$v" | sort -V | head -1)" != "11.5.1" ]; then
+            echo "npm $v is older than 11.5.1, which trusted publishing needs"; exit 1
+          fi
+          echo "npm $v"
+      - name: Publish the tarball
+        run: |
+          ls -l tarballs
+          # "./" matters: npm reads a bare "tarballs/x.tgz" as a GitHub repository.
+          for t in ./tarballs/*.tgz; do
+            id=$(tar -xOzf "$t" package/package.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const p=JSON.parse(s);console.log(p.name+"@"+p.version)})')
+            if npm view "$id" version >/dev/null 2>&1; then
+              echo "$id is already on npm, skipping"
+              continue
+            fi
+            npm publish "$t" --provenance --access public --ignore-scripts
+          done

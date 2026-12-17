@@ -28,10 +28,10 @@ jobs:
     runs-on: ${{ (vars.CI_RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","kodbrew"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: ${{ runner.environment == 'github-hosted' }}
@@ -59,10 +59,23 @@ jobs:
           echo "OPENOUTBOX_TEST_DATABASE_URL=postgres://openoutbox:openoutbox-ci-test@localhost:5432/openoutbox_test?sslmode=disable" >> "$GITHUB_ENV"
       - name: Tools
         run: make tools
-      - name: Generated code is current
+      # `make gen` writes the server's code (gen/) and the Go SDK's own client (sdk/openoutbox/internal/gen) from the same
+      # proto. Either one differing from what is committed fails the job, so the two cannot drift apart. The status
+      # check also catches a generated file that was never added.
+      - name: Generated code is current (server and Go SDK)
         run: |
           make gen
-          git diff --exit-code -- gen || { echo "::error::run make gen and commit the result"; exit 1; }
+          if [ -n "$(git status --porcelain -- gen sdk/openoutbox/internal/gen)" ]; then
+            git --no-pager diff --stat -- gen sdk/openoutbox/internal/gen
+            echo "::error::run make gen and commit the result"
+            exit 1
+          fi
+      - name: Go modules are tidy (server and Go SDK)
+        run: |
+          for m in . sdk/openoutbox; do
+            (cd "$m" && go mod tidy)
+            git diff --exit-code -- "$m/go.mod" "$m/go.sum" || { echo "::error::run go mod tidy in $m and commit the result"; exit 1; }
+          done
       - name: Lint
         run: make lint
       - name: Test
@@ -84,10 +97,10 @@ jobs:
     runs-on: ${{ (vars.CI_RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","heavy"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: ${{ runner.environment == 'github-hosted' }}
@@ -103,10 +116,10 @@ jobs:
       run:
         working-directory: sdk/ts
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - run: npm ci --no-audit --no-fund
@@ -114,6 +127,9 @@ jobs:
       - run: npm run build
       - name: Declarations compile on TypeScript 5 and 6
         run: ../../scripts/check-sdk-types.sh 5.9.3 6.0.3
+      - name: Stub package for the old npm name packs
+        working-directory: sdk/npm-stub
+        run: npm pack --dry-run
 
   web:
     name: Admin UI (typecheck, test, build)
@@ -121,13 +137,13 @@ jobs:
     runs-on: ${{ (vars.CI_RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","kodbrew"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: ${{ runner.environment == 'github-hosted' }}
@@ -141,7 +157,7 @@ jobs:
     runs-on: ${{ (vars.CI_RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","kodbrew"]') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false

@@ -1,0 +1,22 @@
+{
+  "name": "openoutbox",
+  "version": "0.2.0",
+  "license": "Apache-2.0",
+  "description": "Moved to @openoutbox/node. This package is an empty stub.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kodbrew/openoutbox.git",
+    "directory": "sdk/npm-stub"
+  },
+  "homepage": "https://kodbrew.github.io/openoutbox/sending/typescript-sdk/",
+  "keywords": ["moved", "openoutbox", "@openoutbox/node"],
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": ["index.js"],
+  "publishConfig": {
+    "access": "public"
+  }
+}

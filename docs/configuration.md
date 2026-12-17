@@ -115,8 +115,25 @@ each value with its source (`db` or `env`). Removing the override in the admin U
 The admin UI and its API (`/admin/`, `/admin/api/`) are always on, on their own listener, `:8081` by default, apart
 from the API on `:8080`. Open it by the server's address (`http://<server>:8081/admin/`) or put it behind your reverse
 proxy. No origin has to be configured: the panel serves the host and scheme the browser used, refuses requests whose
-`Origin` is another one, and ties each session to the origin it was signed in on. Create the first user with
-[`openoutbox user create`](/admin-commands/#admin-ui-users).
+`Origin` is another one, and ties each session to the origin it was signed in on.
+
+While there is no user, the panel shows **Create the first admin** instead of the sign-in (see the
+[quick start](/quick-start/#_3-create-the-first-admin)). It accepts the first admin only within 15 minutes of the
+server process starting, and only if there was no user when the process started; after that it says **Setup timed
+out. Restart the container to open it again.** Each replica counts from its own start. Once an admin exists, the
+screen does not come back. Against DNS rebinding, the screen and its API answer only over `https` (directly, or
+through a proxy listed in `OPENOUTBOX_ADMIN_TRUSTED_PROXIES`) or to a host that is an IP address or `localhost`; by a
+host name over plain `http` they answer `403 first_run_host_not_allowed`.
+
+::: warning Keep the admin listener private until the first admin exists
+The first-run screen asks for no code and no token: until the first admin exists, anyone who can reach the admin
+listener (`:8081`) can create it and own the instance. Keep the port private until setup is done: publish it on
+`127.0.0.1` only (as the quick start and the shipped `compose.yaml` do), or reach it through a VPN, an SSH tunnel or a
+firewall that admits only you. Open it to more people only afterwards. At start the server logs at `WARN` until when
+the screen is open (`admin.first_run_open`), and the creation of the first admin is logged at `WARN`
+(`admin.first_run`, with the account's id only). Its row in the audit log (`user.create`, `via: first_run`) keeps the
+email, the client address and the browser.
+:::
 
 ::: warning
 Over plain `http` the password and the session cookie cross the network unencrypted. Open the panel by address only

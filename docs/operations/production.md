@@ -36,11 +36,19 @@ Back up the database and the data volume together. A database without its pepper
 ## TLS and the network
 
 - The API (8080) and the admin panel (8081) speak plain HTTP. Put them behind a proxy that terminates TLS, such as Traefik, Caddy or nginx.
+- On a fresh install, create the first admin over `127.0.0.1` or an SSH tunnel before you route the proxy to 8081. Until the first admin exists, anyone who reaches the panel can create it, for 15 minutes after each start (see [Admin UI](/configuration/#admin-ui)). On Docker Swarm, or wherever the panel is reachable only through the proxy, see [First admin on Docker Swarm](#first-admin-on-docker-swarm).
 - Keep the panel on a private network or behind your single sign-on proxy when you can. Only the API has to be reachable by your applications.
 - SMTP (587) does its own STARTTLS: give it a certificate through ACME or files, see [SMTP submission](/sending/smtp-submission/#turn-it-on).
 - Outgoing calls to AWS honour `HTTPS_PROXY`.
 
 <!-- ASSUMES: the admin panel on :8081 (product decision c). -->
+
+### First admin on Docker Swarm
+
+Swarm's routing mesh publishes a port on every node and every address: `127.0.0.1:8081:8081` is not possible there, and the image has no shell to open a tunnel from inside. Never route the proxy to 8081 while password sign-in is on and no admin exists. Pick one of these:
+
+- **With single sign-on (recommended).** Set `OPENOUTBOX_ADMIN_AUTH_LOCAL=false` together with your `OPENOUTBOX_OIDC_*` settings, `OPENOUTBOX_ADMIN_PUBLIC_URL` and `OPENOUTBOX_OIDC_ADMIN_GROUP` (see [Admin UI](/configuration/#admin-ui)). There is no setup screen; the first member of that group who signs in through the identity provider is the first admin. The proxy route to 8081 can be on from the start. Turn password sign-in back on later if you need it: once an admin exists, the setup screen never comes back.
+- **With password sign-in.** Keep the proxy route to 8081 off until the first admin exists. Run one replica and publish the admin port in host mode on the node that runs it (`ports: [{target: 8081, published: 8081, mode: host}]`), and block 8081 from outside with a firewall in front of the node, such as your cloud provider's (Docker's published ports bypass `ufw`). From your machine open a tunnel, `ssh -L 8081:127.0.0.1:8081 <node>`, and create the admin at <http://127.0.0.1:8081/admin/> within 15 minutes of the start. Then remove the host-mode port, turn the proxy route on and scale back up.
 
 ## Sending for real
 

@@ -23,6 +23,7 @@ var (
 	ErrInvalidLink    = errors.New("store: the link is invalid or has expired")
 	ErrAccountChanged = errors.New("store: the account changed; sign in again")
 	ErrInvalidEmail   = errors.New("store: not a valid email address")
+	ErrAlreadySetUp   = errors.New("store: the first admin exists already")
 )
 
 // User is an admin UI user.
@@ -93,6 +94,44 @@ func (s *Store) CreateUser(ctx context.Context, email, name, role, passwordHash 
 	if IsUniqueViolation(err) {
 		return User{}, ErrUserExists
 	}
+	return u, err
+}
+
+// HasUsers reports whether any user exists (none: the panel offers its first-run setup).
+func (s *Store) HasUsers(ctx context.Context) (bool, error) {
+	var exists bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users)`).Scan(&exists)
+	return exists, err
+}
+
+// HasActiveAdmin reports whether an enabled admin exists.
+func (s *Store) HasActiveAdmin(ctx context.Context) (bool, error) {
+	var exists bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE role = 'admin' AND disabled_at IS NULL)`).Scan(&exists)
+	return exists, err
+}
+
+// CreateFirstAdmin creates the first user, an admin, only while there is no user at all. It takes a
+// transaction-scoped advisory lock and then checks that the users table is still empty, so of two parallel calls one
+// creates the admin and the other gets ErrAlreadySetUp. Call it inside InTx: the lock is held until that transaction
+// ends, so whatever the caller writes with the user (its audit row, its session) commits before another call looks.
+func (s *Store) CreateFirstAdmin(ctx context.Context, email, name, passwordHash string) (User, error) {
+	var u User
+	err := s.InTx(ctx, func(tx *Store) error {
+		if _, err := tx.db.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('openoutbox:first_admin', 0))`); err != nil {
+			return err
+		}
+		// READ COMMITTED: this statement starts after the lock is ours, so it sees the users the previous holder committed.
+		exists, err := tx.HasUsers(ctx)
+		if err != nil {
+			return err
+		}
+		if exists {
+			return ErrAlreadySetUp
+		}
+		u, err = tx.CreateUser(ctx, email, name, RoleAdmin, passwordHash)
+		return err
+	})
 	return u, err
 }
 
