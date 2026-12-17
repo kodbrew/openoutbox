@@ -45,7 +45,9 @@ Suppression is kept **per sender domain**.
 - The SMTP relay refuses a permanently suppressed recipient at `RCPT TO` with `550 5.1.1`. Transient suppressions do not
   stop relayed human mail.
 
-<Screenshot title="Suppression list">The panel's suppression list, searchable by address, with cause, sender domain and expiry.</Screenshot>
+![The Suppressions tab of Reputation and feedback: a search by exact address, sender domain and reason, and a list of masked addresses with their sender domain, reason (bounce, complaint or transient), since, last event and end date or permanent.](/screenshots/suppression-list.webp)
+
+The suppression list. Addresses are shown masked; a search by exact address matches its keyed hash. {.oo-caption}
 
 A permanent suppression is deleted 3 years after the address's last bounce or complaint. See
 [Retention](/concepts/retention/).

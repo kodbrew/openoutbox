@@ -23,7 +23,9 @@ Every piece of software that sends mail through OpenOutbox is an **application**
 The default From, the display name and the Reply-To mode are set in the admin UI (the application's page) or with the
 admin API (`PATCH /admin/api/apps/<slug>`), and every change is in the audit log.
 
-<Screenshot title="Applications">The panel's list of applications with their priorities, limits and reputation.</Screenshot>
+![The Applications page: four applications (accounts, billing, newsletter and shop) with their sender addresses, hourly and daily limits, highest priority and 24-hour reputation. Newsletter is marked stopped.](/screenshots/applications-list.webp)
+
+The applications with their limits, priorities and 24-hour reputation. {.oo-caption}
 
 ## Sender rules
 
