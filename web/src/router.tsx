@@ -1,6 +1,7 @@
 import { createRootRoute, createRoute, createRouter, Outlet, redirect } from '@tanstack/react-router'
 import { AuthGate } from './components/shell'
 import { LoginPage, SetupPage } from './routes/auth'
+import { FirstRunPage } from './routes/first-run'
 import { AppPage, AppsPage } from './routes/apps'
 import { DomainPage, DomainsPage } from './routes/domains'
 import { TokensPage } from './routes/tokens'
@@ -23,6 +24,8 @@ const login = createRoute({
   component: LoginPage,
 })
 const setup = createRoute({ getParentRoute: () => root, path: '/setup', component: SetupPage })
+// No user yet: the first admin is created here (the sign-in page sends a fresh server here).
+const firstRun = createRoute({ getParentRoute: () => root, path: '/first-run', component: FirstRunPage })
 
 const app = createRoute({ getParentRoute: () => root, id: 'app', component: AuthGate })
 const home = createRoute({
@@ -90,6 +93,7 @@ const notFound = createRoute({
 const tree = root.addChildren([
   login,
   setup,
+  firstRun,
   app.addChildren([home, apps, appDetail, domains, domainDetail, tokens, messages, messageDetail, reputation, sending, settings]),
   notFound,
 ])

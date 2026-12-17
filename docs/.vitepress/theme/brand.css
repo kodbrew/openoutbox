@@ -33,6 +33,19 @@
   font-weight: 600;
 }
 
+/* Panel screenshots: a light and a dark capture of the same screen, each shown in its own theme. */
+.vp-doc img[src*='screenshots/'] {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+}
+.dark .vp-doc img.oo-light-only,
+html:not(.dark) .vp-doc img.oo-dark-only {
+  display: none;
+}
+.vp-doc img.oo-phone-shot {
+  max-width: 260px;
+}
+
 /* Home hero: the compact message path sits right of the text on wide
    screens and below it on narrow ones, with the text left-aligned as on a
    hero without an image. The selectors start with html to outrank the
