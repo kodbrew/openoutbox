@@ -7,7 +7,7 @@ The server image (`ghcr.io/kodbrew/openoutbox`), the Go SDK (`github.com/kodbrew
 npm package (`@openoutbox/node`) are released together under the same version when they change. Each has its own tag;
 see [Releasing](docs/development/releasing.md).
 
-## [0.2.0] - unreleased
+## [0.2.0] - 2026-12-17
 
 The release with the admin panel. It also adds a generated token pepper, automatic migrations, manual-DNS sender
 domains, a Reply-To policy and per-rule priorities, and publishes the SDKs as their own packages.
@@ -22,9 +22,9 @@ Read this before you roll out 0.2.0. The full text is in
    with the pepper it was made with, so store and restore them as a pair.
 2. **Keep `OPENOUTBOX_TOKEN_PEPPER` (or `_FILE`) set, unchanged.** On the first start of 0.2.0 the server records the
    fingerprint of the pepper it was given (log line `pepper fingerprint recorded`, event
-   `pepper.fingerprint_recorded`). Do not remove the variable to try the new generated pepper: on a database without
-   a fingerprint, `serve` would then generate a new pepper, and every existing token, SMTP credential and sealed
-   secret would stop working. Generation is meant for new installs only.
+   `pepper.fingerprint_recorded`). Do not remove the variable: generation is meant for new installs only. If it is
+   removed on a database that already has tokens, suppressions or ACME keys, `serve` refuses to start instead of
+   generating a new pepper that would break them; set the variable again.
 3. **Run the migrations** (`00012` to `00026`) before the new code starts: `openoutbox migrate` with the 0.2.0 image,
    once, over a direct database connection. Or set `OPENOUTBOX_AUTO_MIGRATE=true` and let `serve` apply them at start,
    under a database lock (single machine; refused together with `OPENOUTBOX_DB_POOLER=1`). Without either, 0.2.0 stops
@@ -133,6 +133,8 @@ schema.
 
 - **Pepper check at every start.** A pepper that does not match the database's fingerprint is refused before
   anything uses it, so a wrong pepper can no longer silently break every token and sealed secret.
+- **No new pepper over existing data.** A database that already holds tokens, suppressions or ACME keys but no
+  fingerprint never gets a generated pepper: the start is refused until the original one is set.
 - The first-run screen is guarded against DNS rebinding. It answers only over `https`, through a trusted proxy, or to
   an IP address or `localhost` host. It accepts one admin only, within 15 minutes of the start, and is rate limited
   per client address. It logs at `WARN` when it opens and when the admin is created.

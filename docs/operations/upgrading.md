@@ -62,8 +62,8 @@ Read the release notes before you upgrade: a migration may need to run before th
   refuses to start with a pepper that does not match it. A database backup is only usable with the pepper it was made
   with.
 - **Keep `OPENOUTBOX_TOKEN_PEPPER` (or `_FILE`) set, unchanged.** The first start of 0.2.0 records its fingerprint
-  (`pepper fingerprint recorded`). Do not remove the variable: on a database without a fingerprint, `serve` would
-  generate a new pepper, and every existing token, SMTP credential and sealed secret would stop working.
+  (`pepper fingerprint recorded`). Do not remove the variable: on a database that already has tokens, suppressions or
+  ACME keys, `serve` then refuses to start rather than generate a new pepper that would break them.
 - Run `openoutbox migrate` with the 0.2.0 image (migrations `00012` to `00026`), or set `OPENOUTBOX_AUTO_MIGRATE=true`
   on a single machine.
 - Then create the first admin on port 8081, as described below. Passwords need at least 12 characters.
