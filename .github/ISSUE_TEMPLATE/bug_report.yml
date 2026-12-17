@@ -12,7 +12,7 @@ body:
     attributes:
       label: Version
       description: Release tag, image tag or commit.
-      placeholder: v0.2.0
+      placeholder: v0.2.1
     validations:
       required: true
   - type: textarea

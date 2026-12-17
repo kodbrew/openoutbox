@@ -30,14 +30,14 @@ Each release is published to GitHub Container Registry for `linux/amd64` and `li
 provenance attestation, and signed with cosign. There is no `latest` tag: pin a version.
 
 ```sh
-docker pull ghcr.io/kodbrew/openoutbox:0.2.0
+docker pull ghcr.io/kodbrew/openoutbox:0.2.1
 ```
 
 Check that an image was built by this repository's release workflow before you run it. This needs cosign v3 or later;
 v2 cannot read the signature format and reports "no signatures found".
 
 ```sh
-cosign verify ghcr.io/kodbrew/openoutbox:0.2.0 \
+cosign verify ghcr.io/kodbrew/openoutbox:0.2.1 \
   --certificate-identity-regexp '^https://github.com/kodbrew/openoutbox/.github/workflows/release-image.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
