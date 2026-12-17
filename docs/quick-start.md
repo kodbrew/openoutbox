@@ -8,7 +8,7 @@ This runs OpenOutbox on your machine with Docker, sets up an application in the 
 
 You need Docker and `curl`. Nothing is cloned or built: the server is the published image `ghcr.io/kodbrew/openoutbox:0.1.0`, signed with cosign (see [verifying an image](/operations/upgrading/#released-images)).
 
-<!-- ASSUMES: the image tag above is a release that contains the admin panel with its first-run setup screen, OPENOUTBOX_AUTO_MIGRATE and pepper generation. v0.1.0 has none of them, and master has all but OPENOUTBOX_AUTO_MIGRATE; update the tag (here and below) when that release is published. -->
+<!-- ASSUMES: the image tag above is a release that contains the admin panel with its first-run setup screen, OPENOUTBOX_AUTO_MIGRATE and pepper generation. v0.1.0 has none of them (master has all three); update the tag (here and below) when that release is published. -->
 
 ## 1. Start PostgreSQL
 
@@ -40,7 +40,6 @@ On the first start, OpenOutbox:
 - applies the database schema, because of `OPENOUTBOX_AUTO_MIGRATE=true`;
 - creates the token pepper, the server secret that token hashes are made with, and keeps it in the `openoutbox-data` volume at `/var/lib/openoutbox/token_pepper`. The database only gets a fingerprint of it, never the pepper itself. The log says `generated a new token pepper` with the file's path, never the value.
 
-<!-- ASSUMES: (a) OPENOUTBOX_AUTO_MIGRATE=true makes `serve` apply pending migrations before it starts. -->
 <!-- ASSUMES: (c) the admin panel listens on :8081 (published by the image) and works by IP address or behind a proxy. -->
 
 `--restart unless-stopped` starts it again if PostgreSQL was not ready yet. Port 8080 is the API, 8081 the admin panel. Check that it is up:

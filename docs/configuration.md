@@ -36,9 +36,7 @@ file is an error, not a fall-through to the next name.
 | `OPENOUTBOX_ENV` | `production` | `development` lets `admin token-create` print the secret in plain text. `KB_ENV=development` is accepted too. |
 | `OPENOUTBOX_DB_POOLER` | unset | `1` when PostgreSQL is behind PgBouncer in transaction pooling mode. |
 | `OPENOUTBOX_DATA_DIR` | `/var/lib/openoutbox` | The data directory. The generated token pepper is kept here, in the file `token_pepper` (mode 0600), when `OPENOUTBOX_TOKEN_PEPPER` is not set. Mount a volume on it and back it up. The admin commands read the pepper from the same place. |
-| `OPENOUTBOX_AUTO_MIGRATE` | unset | `true`: `serve` applies pending migrations before it starts. |
-
-<!-- ASSUMES: OPENOUTBOX_AUTO_MIGRATE (product decision a). -->
+| `OPENOUTBOX_AUTO_MIGRATE` | unset | `true`: `serve` applies pending migrations before it starts, under a database lock, so replicas starting together apply them once. It needs a direct database connection and is refused together with `OPENOUTBOX_DB_POOLER=1`. Unset or `false`: `serve` never migrates; run `openoutbox migrate`. Other values stop the start. The admin commands never migrate. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. One JSON line per event. |
 
 ## Sending

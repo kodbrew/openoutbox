@@ -21,7 +21,8 @@ its value. A new pepper is never generated for such a database. Several replicas
 
 ## "The database schema is not up to date"
 
-The pepper check runs after the migrations. Run `openoutbox migrate` first, then start the server.
+The pepper check runs after the migrations. Run `openoutbox migrate` first, then start the server, or set
+`OPENOUTBOX_AUTO_MIGRATE=true` so that `serve` applies them itself.
 
 ## "Setup timed out" on a new server
 
