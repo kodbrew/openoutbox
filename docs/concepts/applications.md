@@ -25,8 +25,6 @@ admin API (`PATCH /admin/api/apps/<slug>`), and every change is in the audit log
 
 <Screenshot title="Applications">The panel's list of applications with their priorities, limits and reputation.</Screenshot>
 
-<!-- ASSUMES: the admin panel lists applications and edits their settings. -->
-
 ## Sender rules
 
 An application may only send from addresses its rules allow. A rule has one of three forms:

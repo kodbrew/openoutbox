@@ -103,7 +103,7 @@ docker run -d --name openoutbox-db --network openoutbox -p 127.0.0.1:5432:5432 \
 docker run -d --name openoutbox --network openoutbox --restart unless-stopped \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 -v openoutbox-data:/var/lib/openoutbox \
   -e OPENOUTBOX_DATABASE_URL='postgres://openoutbox:openoutbox@openoutbox-db:5432/openoutbox?sslmode=disable' \
-  -e OPENOUTBOX_AUTO_MIGRATE=true -e OPENOUTBOX_SENDER=log ghcr.io/kodbrew/openoutbox:0.1.0
+  -e OPENOUTBOX_AUTO_MIGRATE=true -e OPENOUTBOX_SENDER=log ghcr.io/kodbrew/openoutbox:0.2.0
 ```
 
 Within 15 minutes, open the admin panel at <http://127.0.0.1:8081/admin/> and create the first admin on its setup
@@ -111,8 +111,6 @@ screen; no command is needed. Until that admin exists, anyone who can reach port
 on `127.0.0.1` (as above) or behind a VPN until then. If the screen says the setup timed out, restart the container
 (`docker restart openoutbox`) to open it again. The
 [quick start](https://kodbrew.github.io/openoutbox/quick-start/) walks through a first application, token and message.
-
-<!-- ASSUMES: a release that has the admin panel with its first-run setup screen, OPENOUTBOX_AUTO_MIGRATE and pepper generation (all on master; v0.1.0 has none of them; see docs/quick-start.md). -->
 
 To build from source: `make tools gen lint test build`. Tests start PostgreSQL with Docker (testcontainers), or use
 `OPENOUTBOX_TEST_DATABASE_URL`. The documentation site is in `docs/` (VitePress): `cd docs && npm ci && npm run dev`.

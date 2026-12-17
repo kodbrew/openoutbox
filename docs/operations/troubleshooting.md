@@ -39,7 +39,7 @@ else: applications, rules, domains, admin users and the message history. Everyth
 the old pepper stops working:
 
 - **Every API token and SMTP credential.** They can no longer sign in. Create new ones (`admin token-create` or
-  **Tokens** in the admin UI) and update your applications, then revoke the old ones.
+  **API keys** in the admin UI) and update your applications, then revoke the old ones.
 - **The ACME account key and certificate keys** (with `OPENOUTBOX_SMTP_ACME=1`). The SQL below deletes them, so the
   server registers a new ACME account and issues a new certificate on its next start.
 - **Suppressions and soft-bounce counts.** They are keyed by an address HMAC, so they no longer match any address:

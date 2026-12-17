@@ -21,8 +21,6 @@ recovered: create a new token and revoke the old one with `admin token-revoke`.
 
 <Screenshot title="Tokens">An application's tokens in the panel: id, mode, scopes, label and the revoke button.</Screenshot>
 
-<!-- ASSUMES: the admin panel lists, creates and revokes tokens. -->
-
 ## Live and test
 
 - A **live** token sends real mail.
