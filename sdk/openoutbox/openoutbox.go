@@ -252,3 +252,17 @@ func (c *Client) GetSuppression(ctx context.Context, address string) ([]Suppress
 	}
 	return out, nil
 }
+
+// RemoveSuppression lifts address's bounce suppression for the application's own sender domains (a user's "resume
+// delivery") and returns how many entries it removed, one per sender domain; 0 when there was nothing to lift. It
+// needs a live token with scope suppressions:write. Complaints, and entries of shared domains or of other
+// applications' domains, are an operator's decision and are never removed. Safe to retry.
+func (c *Client) RemoveSuppression(ctx context.Context, address string) (int, error) {
+	res, err := call(ctx, c, func() (*connect.Response[mailv1.RemoveSuppressionResponse], error) {
+		return c.rpc.RemoveSuppression(ctx, connect.NewRequest(&mailv1.RemoveSuppressionRequest{Address: address}))
+	})
+	if err != nil {
+		return 0, err
+	}
+	return int(res.Msg.Removed), nil
+}

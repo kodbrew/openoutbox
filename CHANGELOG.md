@@ -17,6 +17,8 @@ see [Releasing](docs/development/releasing.md).
   test or live token. It covers only the caller's own sender domains, the same ones `RemoveSuppression` may touch:
   entries of shared domains and of other applications are never returned. Expired temporary entries are left out.
   The Go SDK has `GetSuppression`, the npm package `getSuppression`.
+- **Go SDK `RemoveSuppression`**: the Go client now has the call the npm package already had (`removeSuppression`),
+  so both SDKs cover reading and lifting a suppression. Needs a live token with scope `suppressions:write`.
 
 ## [0.2.0] - 2026-12-17
 

@@ -155,3 +155,28 @@ func TestGetSuppression(t *testing.T) {
 		t.Fatalf("err = %#v, attempts %d", err, len(f.keys))
 	}
 }
+
+func (f *fake) RemoveSuppression(_ context.Context, r *connect.Request[mailv1.RemoveSuppressionRequest]) (*connect.Response[mailv1.RemoveSuppressionResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keys = append(f.keys, r.Msg.Address)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return connect.NewResponse(&mailv1.RemoveSuppressionResponse{Removed: 2}), nil
+}
+
+func TestRemoveSuppression(t *testing.T) {
+	f := &fake{}
+	n, err := client(t, f).RemoveSuppression(context.Background(), "veli@example.com")
+	if err != nil || n != 2 || f.keys[0] != "veli@example.com" {
+		t.Fatalf("n = %d, err = %v, sent %v", n, err, f.keys)
+	}
+
+	f = &fake{err: connect.NewError(connect.CodePermissionDenied, errors.New("live_token_required"))}
+	_, err = client(t, f).RemoveSuppression(context.Background(), "veli@example.com")
+	var e *openoutbox.Error
+	if !errors.As(err, &e) || e.Reason != "live_token_required" || len(f.keys) != 1 {
+		t.Fatalf("err = %#v, attempts %d", err, len(f.keys))
+	}
+}
