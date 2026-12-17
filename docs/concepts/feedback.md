@@ -42,6 +42,11 @@ Suppression is kept **per sender domain**.
 - `RemoveSuppression` lifts a **bounce** suppression for the caller's own sender domains. It needs the
   `suppressions:write` scope and a live token. Complaints and shared domains are an operator's decision
   (`admin unsuppress`).
+- `GetSuppression` tells an application whether an address is suppressed and why (`bounce`, `transient`, `complaint`
+  or `manual`), with when the entry was made and when it ends (empty when permanent). It needs only the `read` scope;
+  test tokens work too. It covers the same domains as `RemoveSuppression`: the caller's own sender domains that no
+  other application sends from. Entries of shared domains and of other applications are never returned, and an
+  expired temporary entry is not reported, since it no longer stops sending. Not suppressed is an empty list.
 - The SMTP relay refuses a permanently suppressed recipient at `RCPT TO` with `550 5.1.1`. Transient suppressions do not
   stop relayed human mail.
 

@@ -267,6 +267,74 @@ func TestSuppression(t *testing.T) {
 	}
 }
 
+// Suppressions shows an application only its own sender domains, the same ones Unsuppress may touch.
+func TestSuppressionsOwnDomainsOnly(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	// acme sends from acme.example and alone.example; example.org is shared with sso; sso.example is sso's own.
+	for _, r := range []string{"*@acme.example", "info@alone.example", "a@example.org"} {
+		if err := f.s.AddSenderRule(ctx, f.app.ID, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, r := range []string{"noreply@example.org", "*@sso.example"} {
+		if err := f.s.AddSenderRule(ctx, f.authApp.ID, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const addr = "kotu@example.com"
+	expires := time.Now().Add(7 * 24 * time.Hour)
+	past := time.Now().Add(-time.Hour)
+	for _, c := range []struct {
+		domain, reason string
+		expires        *time.Time
+	}{
+		{"acme.example", "bounce", nil},
+		{"alone.example", "transient", &expires},
+		{"example.org", "complaint", nil},    // shared
+		{"sso.example", "manual", nil},       // another application's
+		{"elsewhere.example", "bounce", nil}, // nobody's
+	} {
+		if err := f.s.Suppress(ctx, addr, c.domain, c.reason, c.expires); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.s.Suppressions(ctx, "acme", "Kotu@Example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("entries = %+v", got)
+	}
+	if g := got[0]; g.SenderDomain != "acme.example" || g.Reason != "bounce" || g.ExpiresAt != nil ||
+		g.CreatedAt.IsZero() || time.Since(g.CreatedAt) > time.Minute {
+		t.Fatalf("own domain = %+v", g)
+	}
+	if g := got[1]; g.SenderDomain != "alone.example" || g.Reason != "transient" || g.ExpiresAt == nil ||
+		g.ExpiresAt.Sub(expires).Abs() > time.Second {
+		t.Fatalf("transient = %+v", g)
+	}
+
+	// An expired transient entry no longer stops sending, so it is not reported either.
+	if err := f.s.Suppress(ctx, addr, "alone.example", "transient", &past); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = f.s.Suppressions(ctx, "acme", addr); err != nil || len(got) != 1 || got[0].SenderDomain != "acme.example" {
+		t.Fatalf("after expiry = %+v %v", got, err)
+	}
+
+	// sso sees only sso.example: example.org is shared, acme's domains are not its own.
+	if got, err = f.s.Suppressions(ctx, "sso", addr); err != nil || len(got) != 1 || got[0].SenderDomain != "sso.example" ||
+		got[0].Reason != "manual" {
+		t.Fatalf("other app = %+v %v", got, err)
+	}
+
+	// An unknown address is an empty list, not an error.
+	if got, err = f.s.Suppressions(ctx, "acme", "iyi@example.com"); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("unknown address = %#v %v", got, err)
+	}
+}
+
 func TestHourlyLimit(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()

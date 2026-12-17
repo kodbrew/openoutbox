@@ -222,3 +222,33 @@ func (c *Client) Events(ctx context.Context, cursor string, limit int) ([]Event,
 	}
 	return out, res.Msg.NextCursor, nil
 }
+
+// Suppression is one suppression entry of an address for one of the application's own sender domains.
+type Suppression struct {
+	SenderDomain string
+	Reason       string // bounce, transient, complaint or manual
+	CreatedAt    time.Time
+	ExpiresAt    time.Time // zero when permanent
+}
+
+// GetSuppression tells whether address is suppressed for the application's own sender domains, and why: one entry per
+// sender domain, none when it is not suppressed. Needs scope read. Shared domains and other applications' domains are
+// never reported.
+func (c *Client) GetSuppression(ctx context.Context, address string) ([]Suppression, error) {
+	res, err := call(ctx, c, func() (*connect.Response[mailv1.GetSuppressionResponse], error) {
+		return c.rpc.GetSuppression(ctx, connect.NewRequest(&mailv1.GetSuppressionRequest{Address: address}))
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Suppression, 0, len(res.Msg.Suppressions))
+	for _, s := range res.Msg.Suppressions {
+		v := Suppression{SenderDomain: s.SenderDomain, Reason: s.Reason}
+		v.CreatedAt, _ = time.Parse(time.RFC3339Nano, s.CreatedAt)
+		if s.ExpiresAt != "" {
+			v.ExpiresAt, _ = time.Parse(time.RFC3339Nano, s.ExpiresAt)
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}

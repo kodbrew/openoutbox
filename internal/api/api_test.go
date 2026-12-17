@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"connectrpc.com/connect"
 
@@ -411,6 +412,71 @@ func TestHeadersBypassAndUnsuppress(t *testing.T) {
 }
 
 // Clients built against the earlier service name (kodbrew.mail.v1) reach the same handlers, over Connect and gRPC-Web.
+func TestGetSuppression(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	get := func(name, addr string) (*connect.Response[mailv1.GetSuppressionResponse], error) {
+		return e.client(name).GetSuppression(ctx, connect.NewRequest(&mailv1.GetSuppressionRequest{Address: addr}))
+	}
+	// globex's token has only send.
+	if _, err := get("globex", "kotu@example.com"); err == nil {
+		t.Fatal("read with a send-only token")
+	} else if c, r := codeReason(err); c != connect.CodePermissionDenied || r != "missing_scope_read" {
+		t.Fatalf("no read scope = %v %s", c, r)
+	}
+	globex, _ := e.st.AppBySlug(ctx, "globex")
+	// Read-only, so a test token is enough.
+	_, sec, err := e.st.CreateToken(ctx, globex.ID, token.Test, []string{"read"}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.secret["globex-read"] = sec
+
+	if _, err := get("globex-read", "not-an-address"); err == nil {
+		t.Fatal("invalid address accepted")
+	} else if c, r := codeReason(err); c != connect.CodeInvalidArgument || r != "invalid_address" {
+		t.Fatalf("invalid address = %v %s", c, r)
+	}
+
+	// globex.example is globex's own; example.org is shared with sso; acme.example is platform's.
+	for d, why := range map[string]string{"globex.example": "bounce", "example.org": "complaint", "acme.example": "bounce"} {
+		if err := e.st.Suppress(ctx, "kotu@example.com", d, why, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := get("globex-read", "Kotu@Example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Msg.Suppressions) != 1 {
+		t.Fatalf("entries = %v", res.Msg.Suppressions)
+	}
+	g := res.Msg.Suppressions[0]
+	if g.SenderDomain != "globex.example" || g.Reason != "bounce" || g.ExpiresAt != "" {
+		t.Fatalf("entry = %v", g)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, g.CreatedAt); err != nil {
+		t.Fatalf("created_at %q: %v", g.CreatedAt, err)
+	}
+
+	// A transient entry carries its end.
+	until := time.Now().Add(7 * 24 * time.Hour)
+	if err := e.st.Suppress(ctx, "yumusak@example.com", "globex.example", "transient", &until); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = get("globex-read", "yumusak@example.com"); err != nil || len(res.Msg.Suppressions) != 1 {
+		t.Fatalf("transient = %v %v", res, err)
+	}
+	if x, err := time.Parse(time.RFC3339Nano, res.Msg.Suppressions[0].ExpiresAt); err != nil || x.Sub(until).Abs() > time.Second {
+		t.Fatalf("expires_at %q: %v", res.Msg.Suppressions[0].ExpiresAt, err)
+	}
+
+	// Not suppressed is an empty answer, not an error.
+	if res, err = get("globex-read", "iyi@example.com"); err != nil || len(res.Msg.Suppressions) != 0 {
+		t.Fatalf("not suppressed = %v %v", res, err)
+	}
+}
+
 func TestLegacyServiceNameStillAnswers(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()

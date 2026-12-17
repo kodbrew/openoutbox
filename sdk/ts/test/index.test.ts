@@ -146,3 +146,27 @@ test('headers, bypassSuppression and removeSuppression', async () => {
     await s.close()
   }
 })
+
+test('getSuppression maps the entries and fills omitted fields', async () => {
+  const s = await server((b, _q, res) => {
+    if (b.address === 'iyi@example.com') return json(res, 200, {})
+    json(res, 200, {
+      suppressions: [
+        { senderDomain: 'acme.example', reason: 'bounce', createdAt: '2026-12-01T10:00:00Z' },
+        { senderDomain: 'mail.acme.example', reason: 'transient', createdAt: '2026-12-10T10:00:00Z', expiresAt: '2026-12-17T10:00:00Z' },
+      ],
+    })
+  })
+  try {
+    const mail = new Mail({ apiKey: KEY, baseUrl: s.url })
+    assert.deepEqual(await mail.getSuppression('veli@example.com'), [
+      { senderDomain: 'acme.example', reason: 'bounce', createdAt: '2026-12-01T10:00:00Z', expiresAt: '' },
+      { senderDomain: 'mail.acme.example', reason: 'transient', createdAt: '2026-12-10T10:00:00Z', expiresAt: '2026-12-17T10:00:00Z' },
+    ])
+    assert.equal(s.calls[0].path, '/openoutbox.v1.MailService/GetSuppression')
+    assert.deepEqual(s.calls[0].body, { address: 'veli@example.com' })
+    assert.deepEqual(await mail.getSuppression('iyi@example.com'), [])
+  } finally {
+    await s.close()
+  }
+})

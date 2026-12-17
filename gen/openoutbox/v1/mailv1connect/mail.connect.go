@@ -44,6 +44,9 @@ const (
 	// MailServiceRemoveSuppressionProcedure is the fully-qualified name of the MailService's
 	// RemoveSuppression RPC.
 	MailServiceRemoveSuppressionProcedure = "/openoutbox.v1.MailService/RemoveSuppression"
+	// MailServiceGetSuppressionProcedure is the fully-qualified name of the MailService's
+	// GetSuppression RPC.
+	MailServiceGetSuppressionProcedure = "/openoutbox.v1.MailService/GetSuppression"
 	// DomainServiceRegisterSenderProcedure is the fully-qualified name of the DomainService's
 	// RegisterSender RPC.
 	DomainServiceRegisterSenderProcedure = "/openoutbox.v1.DomainService/RegisterSender"
@@ -66,6 +69,11 @@ type MailServiceClient interface {
 	// Removes an address's bounce suppression for the caller's own sender domains (the user's "resume delivery"). Needs
 	// scope suppressions:write and a live token; complaints and shared domains are an operator's decision.
 	RemoveSuppression(context.Context, *connect.Request[v1.RemoveSuppressionRequest]) (*connect.Response[v1.RemoveSuppressionResponse], error)
+	// Tells whether an address is suppressed for the caller's own sender domains, and why. Needs scope read; test and
+	// live tokens both work. Only domains no other application sends from are covered (the same rule as
+	// RemoveSuppression): entries of shared domains and of other applications are never returned. An address that is
+	// not suppressed returns an empty list.
+	GetSuppression(context.Context, *connect.Request[v1.GetSuppressionRequest]) (*connect.Response[v1.GetSuppressionResponse], error)
 }
 
 // NewMailServiceClient constructs a client for the openoutbox.v1.MailService service. By default,
@@ -103,6 +111,12 @@ func NewMailServiceClient(httpClient connect.HTTPClient, baseURL string, opts ..
 			connect.WithSchema(mailServiceMethods.ByName("RemoveSuppression")),
 			connect.WithClientOptions(opts...),
 		),
+		getSuppression: connect.NewClient[v1.GetSuppressionRequest, v1.GetSuppressionResponse](
+			httpClient,
+			baseURL+MailServiceGetSuppressionProcedure,
+			connect.WithSchema(mailServiceMethods.ByName("GetSuppression")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -112,6 +126,7 @@ type mailServiceClient struct {
 	getMessage        *connect.Client[v1.GetMessageRequest, v1.GetMessageResponse]
 	listEvents        *connect.Client[v1.ListEventsRequest, v1.ListEventsResponse]
 	removeSuppression *connect.Client[v1.RemoveSuppressionRequest, v1.RemoveSuppressionResponse]
+	getSuppression    *connect.Client[v1.GetSuppressionRequest, v1.GetSuppressionResponse]
 }
 
 // Send calls openoutbox.v1.MailService.Send.
@@ -134,6 +149,11 @@ func (c *mailServiceClient) RemoveSuppression(ctx context.Context, req *connect.
 	return c.removeSuppression.CallUnary(ctx, req)
 }
 
+// GetSuppression calls openoutbox.v1.MailService.GetSuppression.
+func (c *mailServiceClient) GetSuppression(ctx context.Context, req *connect.Request[v1.GetSuppressionRequest]) (*connect.Response[v1.GetSuppressionResponse], error) {
+	return c.getSuppression.CallUnary(ctx, req)
+}
+
 // MailServiceHandler is an implementation of the openoutbox.v1.MailService service.
 type MailServiceHandler interface {
 	// Send validates the message against the token's sender rules and queues it. The same idempotency_key within 24
@@ -146,6 +166,11 @@ type MailServiceHandler interface {
 	// Removes an address's bounce suppression for the caller's own sender domains (the user's "resume delivery"). Needs
 	// scope suppressions:write and a live token; complaints and shared domains are an operator's decision.
 	RemoveSuppression(context.Context, *connect.Request[v1.RemoveSuppressionRequest]) (*connect.Response[v1.RemoveSuppressionResponse], error)
+	// Tells whether an address is suppressed for the caller's own sender domains, and why. Needs scope read; test and
+	// live tokens both work. Only domains no other application sends from are covered (the same rule as
+	// RemoveSuppression): entries of shared domains and of other applications are never returned. An address that is
+	// not suppressed returns an empty list.
+	GetSuppression(context.Context, *connect.Request[v1.GetSuppressionRequest]) (*connect.Response[v1.GetSuppressionResponse], error)
 }
 
 // NewMailServiceHandler builds an HTTP handler from the service implementation. It returns the path
@@ -179,6 +204,12 @@ func NewMailServiceHandler(svc MailServiceHandler, opts ...connect.HandlerOption
 		connect.WithSchema(mailServiceMethods.ByName("RemoveSuppression")),
 		connect.WithHandlerOptions(opts...),
 	)
+	mailServiceGetSuppressionHandler := connect.NewUnaryHandler(
+		MailServiceGetSuppressionProcedure,
+		svc.GetSuppression,
+		connect.WithSchema(mailServiceMethods.ByName("GetSuppression")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/openoutbox.v1.MailService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case MailServiceSendProcedure:
@@ -189,6 +220,8 @@ func NewMailServiceHandler(svc MailServiceHandler, opts ...connect.HandlerOption
 			mailServiceListEventsHandler.ServeHTTP(w, r)
 		case MailServiceRemoveSuppressionProcedure:
 			mailServiceRemoveSuppressionHandler.ServeHTTP(w, r)
+		case MailServiceGetSuppressionProcedure:
+			mailServiceGetSuppressionHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -212,6 +245,10 @@ func (UnimplementedMailServiceHandler) ListEvents(context.Context, *connect.Requ
 
 func (UnimplementedMailServiceHandler) RemoveSuppression(context.Context, *connect.Request[v1.RemoveSuppressionRequest]) (*connect.Response[v1.RemoveSuppressionResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("openoutbox.v1.MailService.RemoveSuppression is not implemented"))
+}
+
+func (UnimplementedMailServiceHandler) GetSuppression(context.Context, *connect.Request[v1.GetSuppressionRequest]) (*connect.Response[v1.GetSuppressionResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("openoutbox.v1.MailService.GetSuppression is not implemented"))
 }
 
 // DomainServiceClient is a client for the openoutbox.v1.DomainService service.

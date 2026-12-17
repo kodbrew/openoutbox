@@ -519,3 +519,31 @@ func (s *Server) RemoveSuppression(ctx context.Context, req *connect.Request[mai
 		slog.String("token", token.Redact(p.TokenID)), slog.String("rcpt_domain", policy.DomainOf(addr)), slog.Int("removed", n))
 	return connect.NewResponse(&mailv1.RemoveSuppressionResponse{Removed: int32(n)}), nil
 }
+
+// GetSuppression implements MailService.GetSuppression: whether addr is suppressed for the caller's own sender
+// domains, and why (an application's admin page shows it). Read-only, so scope read and any token mode. It sees only
+// the domains RemoveSuppression may touch (store.Suppressions); a shared domain's or another application's entry is
+// never returned, so the answer says nothing about the address elsewhere.
+func (s *Server) GetSuppression(ctx context.Context, req *connect.Request[mailv1.GetSuppressionRequest]) (*connect.Response[mailv1.GetSuppressionResponse], error) {
+	p, err := s.auth(ctx, req.Header(), "read")
+	if err != nil {
+		return nil, err
+	}
+	addr, err := policy.NormalizeAddress(req.Msg.GetAddress())
+	if err != nil {
+		return nil, reason(connect.CodeInvalidArgument, "invalid_address")
+	}
+	list, err := s.Store.Suppressions(ctx, p.AppSlug, addr)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
+	}
+	out := &mailv1.GetSuppressionResponse{}
+	for _, e := range list {
+		v := &mailv1.Suppression{SenderDomain: e.SenderDomain, Reason: e.Reason, CreatedAt: rfc3339(e.CreatedAt)}
+		if e.ExpiresAt != nil {
+			v.ExpiresAt = rfc3339(*e.ExpiresAt)
+		}
+		out.Suppressions = append(out.Suppressions, v)
+	}
+	return connect.NewResponse(out), nil
+}
