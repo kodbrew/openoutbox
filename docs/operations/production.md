@@ -43,7 +43,15 @@ Losing the pepper means every API token, SMTP secret and sealed secret stops wor
 
 ## Backups
 
-Back up the database and the data volume (or your pepper secret) together. A database without its pepper cannot check tokens, and a pepper without its database has nothing to check. See [Back up the pepper file](#back-up-the-pepper-file).
+Every backup has two parts. Take them together and keep them together:
+
+- the database dump;
+- the pepper: the file `/var/lib/openoutbox/token_pepper` from the data volume, or the value of your
+  `OPENOUTBOX_TOKEN_PEPPER` secret.
+
+A restore needs both: a database without its pepper refuses to start, and a pepper without its database has nothing
+to check. See [Back up the pepper file](#back-up-the-pepper-file), and
+[The pepper is lost and there is no backup](/operations/troubleshooting/#the-pepper-is-lost-and-there-is-no-backup) for the last resort.
 
 ## TLS and the network
 
