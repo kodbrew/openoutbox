@@ -2,16 +2,24 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/pressly/goose/v3"
+
+	"github.com/kodbrew/openoutbox/deploy"
 	"github.com/kodbrew/openoutbox/internal/api"
+	"github.com/kodbrew/openoutbox/internal/db"
 	"github.com/kodbrew/openoutbox/internal/pepper"
 	"github.com/kodbrew/openoutbox/internal/testdb"
 )
@@ -65,7 +73,7 @@ func TestShortPepperRefused(t *testing.T) {
 	t.Setenv("OPENOUTBOX_TOKEN_PEPPER", "short")
 	t.Setenv("OPENOUTBOX_DATA_DIR", t.TempDir())
 	for _, generate := range []bool{true, false} {
-		_, _, _, err := openStore(t.Context(), generate, cmdLogger())
+		_, _, _, err := openStore(t.Context(), generate, false, cmdLogger())
 		if err == nil || !strings.Contains(err.Error(), "OPENOUTBOX_TOKEN_PEPPER (or _FILE) of 32+ characters is required") {
 			t.Fatalf("generate=%v: %v", generate, err)
 		}
@@ -82,10 +90,10 @@ func TestOpenStorePepper(t *testing.T) {
 	}
 	dir := t.TempDir()
 	t.Setenv("OPENOUTBOX_DATA_DIR", dir)
-	if _, _, _, err := openStore(t.Context(), false, cmdLogger()); !errors.Is(err, pepper.ErrNone) {
+	if _, _, _, err := openStore(t.Context(), false, false, cmdLogger()); !errors.Is(err, pepper.ErrNone) {
 		t.Fatalf("command before the first start: %v, want ErrNone", err)
 	}
-	_, served, closeServe, err := openStore(t.Context(), true, cmdLogger())
+	_, served, closeServe, err := openStore(t.Context(), true, false, cmdLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,12 +101,146 @@ func TestOpenStorePepper(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, pepper.FileName)); err != nil {
 		t.Fatal(err)
 	}
-	_, cmd, closeCmd, err := openStore(t.Context(), false, cmdLogger())
+	_, cmd, closeCmd, err := openStore(t.Context(), false, false, cmdLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
 	closeCmd()
 	if !bytes.Equal(served, cmd) {
 		t.Fatal("the command resolved another pepper")
+	}
+}
+
+// freshDatabase is an empty database (no schema, no goose version table) for serve's start path; the URL is set as
+// OPENOUTBOX_DATABASE_URL, with no explicit pepper and an empty data directory.
+func freshDatabase(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	pool := testdb.New(t)
+	if _, err := pool.Exec(context.Background(), `DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENOUTBOX_DATABASE_URL", pool.Config().ConnString())
+	for _, v := range []string{"OPENOUTBOX_TOKEN_PEPPER", "OPENOUTBOX_TOKEN_PEPPER_FILE", "KBMAIL_TOKEN_PEPPER", "KBMAIL_TOKEN_PEPPER_FILE",
+		"OPENOUTBOX_DB_POOLER", "KBMAIL_DB_POOLER", "KBMAIL_AUTO_MIGRATE"} {
+		t.Setenv(v, "")
+	}
+	dir := t.TempDir()
+	t.Setenv("OPENOUTBOX_DATA_DIR", dir)
+	return pool, dir
+}
+
+func schemaVersion(t *testing.T, pool *pgxpool.Pool) int64 {
+	t.Helper()
+	var v int64
+	if err := pool.QueryRow(context.Background(), `SELECT max(version_id) FROM goose_db_version WHERE is_applied`).Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func latestMigration(t *testing.T) int64 {
+	t.Helper()
+	files, err := fs.Glob(deploy.Migrations, "migrations/*.sql")
+	if err != nil || len(files) == 0 {
+		t.Fatal(files, err)
+	}
+	v, err := goose.NumericComponent(files[len(files)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// OPENOUTBOX_AUTO_MIGRATE=true: serve's start path migrates a fresh database, then generates the pepper; a second
+// start changes nothing.
+func TestAutoMigrateFreshDatabase(t *testing.T) {
+	pool, dir := freshDatabase(t)
+	t.Setenv("OPENOUTBOX_AUTO_MIGRATE", "true")
+	_, first, closeFirst, err := openServeStore(t.Context(), cmdLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeFirst()
+	want := latestMigration(t)
+	if got := schemaVersion(t, pool); got != want {
+		t.Fatalf("schema version %d, want %d", got, want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, pepper.FileName)); err != nil {
+		t.Fatalf("pepper not generated: %v", err)
+	}
+	_, second, closeSecond, err := openServeStore(t.Context(), cmdLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeSecond()
+	if !bytes.Equal(first, second) || schemaVersion(t, pool) != want {
+		t.Fatal("the second start changed the pepper or the schema")
+	}
+	r, err := db.Migrate(t.Context(), pool)
+	if err != nil || r.Applied != 0 || r.From != want || r.To != want {
+		t.Fatalf("migrate again: %+v %v, want a no-op", r, err)
+	}
+}
+
+// Parallel starts with OPENOUTBOX_AUTO_MIGRATE=true on one fresh database all succeed, and the schema is current.
+func TestAutoMigrateConcurrent(t *testing.T) {
+	pool, _ := freshDatabase(t)
+	t.Setenv("OPENOUTBOX_AUTO_MIGRATE", "true")
+	t.Setenv("OPENOUTBOX_TOKEN_PEPPER", "explicit-pepper-explicit-pepper-explicit")
+	const n = 3
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			_, _, closeDB, err := openServeStore(t.Context(), cmdLogger())
+			if err == nil {
+				closeDB()
+			}
+			errs[i] = err
+		})
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("start %d: %v", i, err)
+		}
+	}
+	if got, want := schemaVersion(t, pool), latestMigration(t); got != want {
+		t.Fatalf("schema version %d, want %d", got, want)
+	}
+	var rows int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM goose_db_version WHERE version_id > 0`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if files, _ := fs.Glob(deploy.Migrations, "migrations/*.sql"); rows != len(files) {
+		t.Fatalf("%d migrations recorded, want %d (each once)", rows, len(files))
+	}
+}
+
+// Without OPENOUTBOX_AUTO_MIGRATE, serve never migrates: an unmigrated database stops the start with the migrate hint.
+func TestNoAutoMigrateOnUnmigratedDatabase(t *testing.T) {
+	_, dir := freshDatabase(t)
+	for _, v := range []string{"", "false"} {
+		t.Setenv("OPENOUTBOX_AUTO_MIGRATE", v)
+		_, _, _, err := openServeStore(t.Context(), cmdLogger())
+		if !errors.Is(err, pepper.ErrNotMigrated) || !strings.Contains(err.Error(), "run `openoutbox migrate` first") {
+			t.Fatalf("AUTO_MIGRATE=%q: %v", v, err)
+		}
+	}
+	if es, _ := os.ReadDir(dir); len(es) != 0 {
+		t.Fatal("something was written to the data directory")
+	}
+}
+
+func TestAutoMigrateRefusals(t *testing.T) {
+	freshDatabase(t)
+	t.Setenv("OPENOUTBOX_AUTO_MIGRATE", "maybe")
+	if _, _, _, err := openServeStore(t.Context(), cmdLogger()); err == nil || err.Error() != "OPENOUTBOX_AUTO_MIGRATE must be true or false" {
+		t.Fatalf("invalid value: %v", err)
+	}
+	t.Setenv("OPENOUTBOX_AUTO_MIGRATE", "true")
+	t.Setenv("OPENOUTBOX_DB_POOLER", "1")
+	if _, _, _, err := openServeStore(t.Context(), cmdLogger()); err == nil || !strings.Contains(err.Error(), "direct database connection") {
+		t.Fatalf("with the pooler: %v", err)
 	}
 }

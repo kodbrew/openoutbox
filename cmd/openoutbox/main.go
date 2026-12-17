@@ -131,9 +131,24 @@ func sharedControl(st *store.Store, log *slog.Logger) *sendctl.Shared {
 		Margin: 0.03, RelayDaily: env.Int("RELAY_DAILY", 5000), FallbackAccount: env.Float("ACCOUNT_DAILY", 50000)}}
 }
 
+// openServeStore is serve's openStore: with OPENOUTBOX_AUTO_MIGRATE=true it applies pending migrations first (before
+// the pepper check, which needs its table), and it may generate the pepper. The operator commands never migrate.
+func openServeStore(ctx context.Context, log *slog.Logger, extra ...db.Option) (*store.Store, []byte, func(), error) {
+	autoMigrate, err := env.Bool("AUTO_MIGRATE", false)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if autoMigrate && env.Get("DB_POOLER") == "1" {
+		return nil, nil, nil, errors.New("OPENOUTBOX_AUTO_MIGRATE needs a direct database connection, not a pooler: " +
+			"unset OPENOUTBOX_DB_POOLER, or run `openoutbox migrate` over a direct connection instead")
+	}
+	return openStore(ctx, true, autoMigrate, log, extra...)
+}
+
 // openStore opens the database and the store with the resolved token pepper (resolvePepper), which it also returns
-// for the other keys derived from it (secretbox). Only serve passes generate; operator commands never create a pepper.
-func openStore(ctx context.Context, generate bool, log *slog.Logger, extra ...db.Option) (*store.Store, []byte, func(), error) {
+// for the other keys derived from it (secretbox). Only serve passes generate and migrate; operator commands never
+// create a pepper or change the schema.
+func openStore(ctx context.Context, generate, migrate bool, log *slog.Logger, extra ...db.Option) (*store.Store, []byte, func(), error) {
 	url, err := env.String("DATABASE_URL", "")
 	if err != nil || url == "" {
 		return nil, nil, nil, errors.Join(errors.New("OPENOUTBOX_DATABASE_URL (or _FILE) is required"), err)
@@ -152,6 +167,12 @@ func openStore(ctx context.Context, generate bool, log *slog.Logger, extra ...db
 	pool, err := db.Open(ctx, url, opts...)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if migrate {
+		if err := applyMigrations(ctx, pool, log); err != nil {
+			pool.Close()
+			return nil, nil, nil, err
+		}
 	}
 	p, err := resolvePepper(ctx, pool, generate, log)
 	if err != nil {
@@ -181,6 +202,18 @@ func cmdLogger() *slog.Logger {
 	return obs.NewLogger(os.Stderr, obs.ParseLevel(os.Getenv("LOG_LEVEL")))
 }
 
+// applyMigrations is the one migration path of `migrate` and of serve's OPENOUTBOX_AUTO_MIGRATE (db.Migrate: under a
+// session advisory lock, so parallel starts apply them once). It logs the versions at INFO, also when nothing ran.
+func applyMigrations(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) error {
+	r, err := db.Migrate(ctx, pool)
+	if err != nil {
+		return err
+	}
+	log.InfoContext(ctx, "applied migrations", slog.Int64("from_version", r.From), slog.Int64("to_version", r.To),
+		slog.Int("migration_count", r.Applied), slog.String("event", "db.migrated"))
+	return nil
+}
+
 func migrate(ctx context.Context) error {
 	url, err := env.String("DATABASE_URL", "")
 	if err != nil || url == "" {
@@ -191,7 +224,7 @@ func migrate(ctx context.Context) error {
 		return err
 	}
 	defer pool.Close()
-	return db.MigrateUp(ctx, pool)
+	return applyMigrations(ctx, pool, cmdLogger())
 }
 
 // logSender is the sender for development and the test environment: it logs and never calls SES.
@@ -221,7 +254,7 @@ func serve(ctx context.Context) error {
 	}
 	metrics := obs.NewMetrics(tel.MeterProvider(), metricsPrefix)
 
-	st, tokenPepper, closeDB, err := openStore(ctx, true, log, db.WithTracer(obs.DBTracer()))
+	st, tokenPepper, closeDB, err := openServeStore(ctx, log, db.WithTracer(obs.DBTracer()))
 	if err != nil {
 		return err
 	}
@@ -520,7 +553,7 @@ func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 		usage()
 		return errors.New("admin: command required")
 	}
-	st, _, closeDB, err := openStore(ctx, false, cmdLogger())
+	st, _, closeDB, err := openStore(ctx, false, false, cmdLogger())
 	if err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@
 #
 # The image runs `openoutbox serve` by default. Run `migrate` once before the first start (and after each upgrade):
 #   docker run --rm -e OPENOUTBOX_DATABASE_URL=... openoutbox:dev migrate
+# or set OPENOUTBOX_AUTO_MIGRATE=true so that serve applies pending migrations itself.
 
 # ---- admin UI ----
 # The single-page app (web/), built into internal/admin/ui/dist and embedded with -tags ui.
