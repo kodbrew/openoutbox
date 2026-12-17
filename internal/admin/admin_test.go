@@ -270,6 +270,137 @@ func TestRoutePermissions(t *testing.T) {
 	}
 }
 
+// publicRoutes is every route that answers without a session. A route added as public by mistake fails
+// TestPublicRoutesAreKnown; one added here must also get a case in TestNoSessionWithoutLocalAuth.
+var publicRoutes = map[string]bool{
+	"GET /admin/api/auth/config":         true,
+	"POST /admin/api/session/login":      true,
+	"POST /admin/api/session/logout":     true,
+	"POST /admin/api/session/setup/peek": true,
+	"POST /admin/api/session/setup":      true,
+	"GET /admin/api/first-run":           true,
+	"POST /admin/api/first-run":          true,
+	"GET /admin/auth/oidc/start":         true,
+	"GET /admin/auth/oidc/callback":      true,
+}
+
+func TestPublicRoutesAreKnown(t *testing.T) {
+	seen := map[string]bool{}
+	for _, rt := range (&Server{}).routes() {
+		k := rt.method + " " + rt.path
+		if rt.role == public {
+			seen[k] = true
+			if !publicRoutes[k] {
+				t.Errorf("%s is public but not in publicRoutes", k)
+			}
+		}
+	}
+	for k := range publicRoutes {
+		if !seen[k] {
+			t.Errorf("%s is in publicRoutes but not a public route", k)
+		}
+	}
+}
+
+// TestNoSessionWithoutLocalAuth: with password sign-in off (single sign-on only), the whole route table, without a
+// session and with a forged cookie, gives no data: every viewer and admin route is 401, the password routes are 403,
+// the sign-on routes redirect to the sign-in, and only the sign-in's own settings and screen state answer 200. Both
+// before any user exists (first-run says "sso") and after (it says "done").
+func TestNoSessionWithoutLocalAuth(t *testing.T) {
+	seeded := newEnv(t)
+	seeded.srv.Cfg.LocalAuth = false
+	empty, _, _ := newFirstRunEnv(t, false)
+	for _, c := range []struct {
+		name      string
+		e         *tenv
+		users     int
+		firstRun  string
+		firstPost int
+	}{
+		{"no users", empty, 0, "sso", 403},
+		{"seeded", seeded, 2, "done", 409},
+	} {
+		e := c.e
+		want := map[string]int{
+			"GET /admin/api/auth/config":         200,
+			"POST /admin/api/session/login":      403,
+			"POST /admin/api/session/logout":     200, // clears the cookie; there is nothing to return
+			"POST /admin/api/session/setup/peek": 403,
+			"POST /admin/api/session/setup":      403,
+			"GET /admin/api/first-run":           200,
+			"POST /admin/api/first-run":          c.firstPost,
+			"GET /admin/auth/oidc/start":         302,
+			"GET /admin/auth/oidc/callback":      302,
+		}
+		before := e.auditCount()
+		for _, rt := range e.srv.routes() {
+			k := rt.method + " " + rt.path
+			path := samplePath(rt.path)
+			var body any
+			if rt.method != "GET" {
+				body = map[string]any{"token": "x", "email": "root@example.org", "password": "correct horse battery"}
+			}
+			for _, s := range []session{{}, {cookie: "forged"}} {
+				w := e.do(s, rt.method, path, body)
+				code := http.StatusUnauthorized
+				if rt.role == public {
+					code = want[k]
+				}
+				if w.Code != code {
+					t.Errorf("%s: %s (cookie %q): %d %s, want %d", c.name, k, s.cookie, w.Code, w.Body, code)
+				}
+				if b := w.Body.String(); strings.Contains(b, "acme") || strings.Contains(b, "@example.org") {
+					t.Errorf("%s: %s (cookie %q) leaks data: %s", c.name, k, s.cookie, b)
+				}
+				if w.Code == 302 && !strings.HasPrefix(w.Header().Get("Location"), "/admin/login?error=") {
+					t.Errorf("%s: %s redirects to %q", c.name, k, w.Header().Get("Location"))
+				}
+			}
+		}
+		if w := e.do(session{}, "GET", "/admin/api/first-run", nil); !strings.Contains(w.Body.String(), `"`+c.firstRun+`"`) {
+			t.Errorf("%s: first-run: %s, want %q", c.name, w.Body, c.firstRun)
+		}
+		if n := e.auditCount(); n != before {
+			t.Errorf("%s: requests without a session wrote %d audit rows", c.name, n-before)
+		}
+		if n := e.userCount(); n != c.users {
+			t.Errorf("%s: users = %d, want %d", c.name, n, c.users)
+		}
+	}
+}
+
+// TestPeekSetup: a valid link tells whose it is, also after many page loads; wrong links are limited per link like
+// the setup; with password sign-in off the peek is 403 even for a valid link.
+func TestPeekSetup(t *testing.T) {
+	e := newEnv(t)
+	peek := func(tok string) *httptest.ResponseRecorder {
+		return e.do(session{}, "POST", "/admin/api/session/setup/peek", map[string]string{"token": tok})
+	}
+	s := e.login("root@example.org")
+	var inv struct {
+		Path string `json:"setup_path"`
+	}
+	decodeBody(t, e.do(s, "POST", "/admin/api/users", map[string]any{"email": "peek@example.org", "role": "viewer"}), &inv)
+	tok := strings.TrimPrefix(inv.Path, "/admin/setup#")
+	for i := range limitPerAccount + 2 {
+		if w := peek(tok); w.Code != 200 || !strings.Contains(w.Body.String(), "peek@example.org") {
+			t.Fatalf("valid link, load %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	for i := range limitPerAccount {
+		if w := peek("not-a-link"); w.Code != 400 {
+			t.Fatalf("wrong link %d: %d %s", i, w.Code, w.Body)
+		}
+	}
+	if w := peek("not-a-link"); w.Code != 429 {
+		t.Fatalf("over the link limit: %d %s", w.Code, w.Body)
+	}
+	e.srv.Cfg.LocalAuth = false
+	if w := peek(tok); w.Code != 403 || strings.Contains(w.Body.String(), "peek@example.org") {
+		t.Fatalf("password sign-in off: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestCSRFAndOrigin(t *testing.T) {
 	e := newEnv(t)
 	s := e.login("root@example.org")

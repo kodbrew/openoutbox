@@ -20,6 +20,12 @@ see [Releasing](docs/development/releasing.md).
 - **Go SDK `RemoveSuppression`**: the Go client now has the call the npm package already had (`removeSuppression`),
   so both SDKs cover reading and lifting a suppression. Needs a live token with scope `suppressions:write`.
 
+### Security
+
+- Admin UI: the setup-link preview (`POST /admin/api/session/setup/peek`) answers 403 when password sign-in is off,
+  like the setup itself, and a wrong link counts against the client and the link (10 per link, 30 per client per
+  10 minutes). A valid link is not counted, so reloading the setup page does not use it up.
+
 ## [0.2.0] - 2026-12-17
 
 The release with the admin panel. It also adds a generated token pepper, automatic migrations, manual-DNS sender

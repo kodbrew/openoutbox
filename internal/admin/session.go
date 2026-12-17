@@ -134,17 +134,30 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) error {
 
 // peekSetup tells the setup page whose link it is. The token travels in the body (and in the page's URL fragment),
 // never in a URL path or query, so it stays out of access logs and traces.
+//
+// It gets the same gate and limits as completeSetup: with password sign-in off a link is useless, so it answers 403
+// and says nothing about the link; otherwise a wrong link counts against the client and the link like a wrong setup.
 func (s *Server) peekSetup(w http.ResponseWriter, r *http.Request) error {
+	if !s.Cfg.LocalAuth {
+		return errForbidden("password sign-in is disabled")
+	}
 	var b struct {
 		Token string `json:"token"`
 	}
 	if err := decode(r, &b); err != nil {
 		return err
 	}
-	u, purpose, err := s.Store.PeekPasswordLink(r.Context(), auth.HashToken(b.Token))
+	ip, linkHash := clientIP(r, s.Cfg.TrustedProxies), auth.HashToken(b.Token)
+	key := "link:" + hex.EncodeToString(linkHash)
+	if s.limiter.take(ip, key, false) != allowed {
+		return errRateLimited()
+	}
+	u, purpose, err := s.Store.PeekPasswordLink(r.Context(), linkHash)
 	if err != nil {
 		return err
 	}
+	// A valid link is not a guess: reloading the setup page must not use up the link's attempts.
+	s.limiter.succeeded(ip, key, false)
 	return ok(w, map[string]any{"email": u.Email, "name": u.Name, "purpose": purpose})
 }
 
