@@ -51,6 +51,11 @@ var (
 	// ErrNone: no pepper anywhere and this command may not generate one (operator commands).
 	ErrNone = errors.New("no token pepper: set OPENOUTBOX_TOKEN_PEPPER (or _FILE), " +
 		"or start the server once so that it generates one in the data directory")
+	// ErrExistingData: no pepper and no fingerprint, but the database already holds data keyed by a pepper (an install
+	// from before the fingerprint, whose operator dropped OPENOUTBOX_TOKEN_PEPPER). A generated pepper would break it.
+	ErrExistingData = errors.New("this database already has tokens or other data keyed by a token pepper, " +
+		"but no pepper is set: set OPENOUTBOX_TOKEN_PEPPER (or _FILE) to the pepper it was set up with; " +
+		"a new pepper is never generated for a database that is already in use")
 	// ErrNotMigrated: the fingerprint table does not exist yet.
 	ErrNotMigrated = errors.New("the database schema is not up to date: run `openoutbox migrate` first")
 )
@@ -163,6 +168,13 @@ func generate(ctx context.Context, pool *pgxpool.Pool, path string, log *slog.Lo
 			out = p
 			return record(ctx, tx, p, log)
 		}
+		used, err := pepperedData(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if used {
+			return ErrExistingData
+		}
 		b := make([]byte, 32)
 		if _, err := rand.Read(b); err != nil {
 			return err
@@ -193,6 +205,19 @@ type querier interface {
 }
 
 // fingerprint returns the stored fingerprint, or nil when there is none.
+
+// pepperedData reports whether the database holds anything keyed or sealed with a pepper: token hashes, suppression
+// and soft-bounce address hashes, or ACME keys. Such a database predates the fingerprint and needs its old pepper.
+func pepperedData(ctx context.Context, q querier) (bool, error) {
+	var used bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tokens) OR EXISTS (SELECT 1 FROM suppressions)
+		OR EXISTS (SELECT 1 FROM transient_bounces) OR EXISTS (SELECT 1 FROM acme_account)
+		OR EXISTS (SELECT 1 FROM acme_certs)`).Scan(&used)
+	if err != nil {
+		return false, schemaErr(err)
+	}
+	return used, nil
+}
 func fingerprint(ctx context.Context, q querier) ([]byte, error) {
 	var fp []byte
 	err := q.QueryRow(ctx, `SELECT fingerprint FROM pepper_check WHERE id`).Scan(&fp)

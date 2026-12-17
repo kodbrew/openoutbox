@@ -23,6 +23,14 @@ its value. A new pepper is never generated for such a database. Several replicas
 
 If no copy of the pepper exists anywhere, see [The pepper is lost and there is no backup](#the-pepper-is-lost-and-there-is-no-backup).
 
+## "This database already has tokens or other data keyed by a token pepper, but no pepper is set"
+
+The server found no pepper and no pepper fingerprint, but the database already holds tokens, suppressions or ACME keys.
+That happens when an install from before 0.2.0 is upgraded without its `OPENOUTBOX_TOKEN_PEPPER`. Generating a new
+pepper here would break every token, so the server refuses. Set `OPENOUTBOX_TOKEN_PEPPER` (or `_FILE`) to the pepper
+the database was set up with; the next start records its fingerprint. If that pepper is gone, see
+[The pepper is lost and there is no backup](#the-pepper-is-lost-and-there-is-no-backup).
+
 ## The pepper is lost and there is no backup
 
 The pepper cannot be recovered: neither the database nor the fingerprint contains it. If neither the pepper file nor
