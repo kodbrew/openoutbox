@@ -103,6 +103,14 @@ func Resolve(ctx context.Context, pool *pgxpool.Pool, o Options) ([]byte, error)
 		return nil, err
 	}
 	if fp != nil {
+		// A start sharing this directory may have generated the pepper between the file read above and this
+		// fingerprint read. It writes the file before it commits the fingerprint, so read the file once more.
+		if p, err = readFile(path); err != nil {
+			return nil, err
+		}
+		if p != nil {
+			return p, match(fp, p)
+		}
 		return nil, ErrMissing
 	}
 	if !o.Generate {
