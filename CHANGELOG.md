@@ -9,6 +9,11 @@ see [Releasing](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-18
+
+Two read calls for integrations, `GetSuppression` and `GetIdentity`, and a fix for the admin setup-link preview.
+Upgrading from 0.2.0 needs no migration and no configuration change: roll out the new image.
+
 ### Added
 
 - **`MailService.GetSuppression`**: tells an application whether an address is suppressed and why, so it can show
@@ -188,6 +193,7 @@ relay, per-application sender rules, limits and reputation stops, feedback throu
 retention, and OpenTelemetry. Image `ghcr.io/kodbrew/openoutbox:0.1.0`, multi-platform, signed with cosign, with an
 SBOM and a provenance attestation.
 
-[Unreleased]: https://github.com/kodbrew/openoutbox/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/kodbrew/openoutbox/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/kodbrew/openoutbox/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kodbrew/openoutbox/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/kodbrew/openoutbox/releases/tag/v0.1.0
