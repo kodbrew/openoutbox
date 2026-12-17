@@ -9,7 +9,6 @@ import SenderStates from './diagrams/SenderStates.vue'
 import ReputationGate from './diagrams/ReputationGate.vue'
 import RetentionTimeline from './diagrams/RetentionTimeline.vue'
 import DomainSetup from './diagrams/DomainSetup.vue'
-import Screenshot from './Screenshot.vue'
 import Layout from './Layout.vue'
 
 export default {
@@ -23,6 +22,5 @@ export default {
     app.component('ReputationGate', ReputationGate)
     app.component('RetentionTimeline', RetentionTimeline)
     app.component('DomainSetup', DomainSetup)
-    app.component('Screenshot', Screenshot)
   },
 } satisfies Theme

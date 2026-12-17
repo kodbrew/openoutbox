@@ -101,9 +101,13 @@ In the panel:
 3. **Domains → Add domain.** Add `example.com`, open it, and with **Set status** mark it **ready** by hand. The `log` sender sends nothing, so no DNS is needed yet; with SES you [set the domain up](/aws-setup/#_1-sender-domain) instead.
 4. **API keys → New API key.** Application `shop`, mode **Test**, scopes `send` and `read`. Copy the secret, which starts with `oobs_test_`: it is shown once and not stored.
 
-<Screenshot title="New application form">The panel's Applications page with the form filled in for shop.</Screenshot>
+![The New application form on the Applications page, filled in with slug shop and name Shop. Highest and default priority are 2 · Transactional, the hourly limit 1000, the daily limit 10000 and the weight 1.](/screenshots/new-application.webp)
 
-<Screenshot title="New token, secret shown once">The token dialog right after creation, with the secret and the copy button.</Screenshot>
+The **New application** form for `shop`, with the default priorities and limits. {.oo-caption}
+
+![The Copy the secret now dialog right after a new API key is created: the secret starting with oobs_test_, a Copy secret button, and a note to store it in the application's secret store.](/screenshots/new-api-key-secret.webp)
+
+The secret of a new API key, shown once. {.oo-caption}
 
 A test token really sends only to the [SES mailbox simulator](/concepts/tokens/#live-and-test) and your own allowlist. Other recipients are recorded with status `test` and not sent.
 
@@ -119,7 +123,13 @@ docker logs openoutbox 2>&1 | grep message.dry_run
 
 `message not sent (OPENOUTBOX_SENDER=log)`: the log sender took the message and did not send it.
 
-<Screenshot title="Message list and one message's events">The Messages page with the first message, and its detail with the queued and sent events.</Screenshot>
+![The Messages page: a search form, and a list of messages with their creation time, application, subject, sender, masked recipient domain and status, such as queued, sent, delivered and bounced.](/screenshots/messages-list.webp)
+
+The **Messages** page, newest first. The first message is the one marked `sent` and `test`. {.oo-caption}
+
+![The detail page of the first message: application shop, mode test, path API, priority 2 · Transactional, and the Events panel with queued and sent.](/screenshots/message-events.webp)
+
+The message's detail page with its `queued` and `sent` events. {.oo-caption}
 
 Your applications send the same way through the API. With the token's secret:
 

@@ -41,7 +41,9 @@ until an operator lifts it with `admin reputation-reset -app <slug>` or with **R
 The lower lines (2% and 0.05%) only decide when a stop may lift. There is no separate warning; watch the rates on your
 dashboards instead. The thresholds are fixed, not settings.
 
-<Screenshot title="Application reputation">An application's page in the panel with its bounce and complaint rates and the stopped state.</Screenshot>
+![The page of the application newsletter, stopped by the reputation gate: a red banner says it was stopped at complaints 0.12% of 840 sent in 24 hours (stop line 0.08%), with a Reset reputation button. Below it, the live 24-hour bounce and complaint rates with their stop lines.](/screenshots/application-reputation-stopped.webp)
+
+An application stopped for its complaint rate: the snapshot of the stop at the top, the live rates below. {.oo-caption}
 
 ## Rates per domain
 

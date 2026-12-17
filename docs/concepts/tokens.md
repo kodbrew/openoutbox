@@ -19,7 +19,9 @@ still accepted, and keep working. New tokens always get `oobk_` and `oobs_`.
 Only an HMAC-SHA256 of the secret, under the server's `OPENOUTBOX_TOKEN_PEPPER`, is stored. A lost secret cannot be
 recovered: create a new token and revoke the old one with `admin token-revoke`.
 
-<Screenshot title="Tokens">An application's tokens in the panel: id, mode, scopes, label and the revoke button.</Screenshot>
+![The API keys page filtered to the application shop, with revoked keys shown: each key has its label, id, application, mode (test or live), scopes, when it was last used and created, and a Revoke button. One key is revoked.](/screenshots/application-api-keys.webp)
+
+The API keys of one application, with a revoked key shown. {.oo-caption}
 
 ## Live and test
 
