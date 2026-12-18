@@ -34,6 +34,8 @@ is now required in the npm package and the Go SDK; the old default `http://openo
 
 #### Breaking: npm package `@openoutbox/node`
 
+- Needs Node.js 20.3 or newer (was 20): the `signal` option uses `AbortSignal.any`.
+
 | 0.2.x | 0.3.0 |
 |---|---|
 | `Mail` | `OpenOutbox` |

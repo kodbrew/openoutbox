@@ -1,6 +1,6 @@
 # @openoutbox/node
 
-The server-side TypeScript SDK for [OpenOutbox](https://github.com/kodbrew/openoutbox), a self-hosted mail sending service on Amazon SES. Node.js 20 or newer, no runtime dependencies.
+The server-side TypeScript SDK for [OpenOutbox](https://github.com/kodbrew/openoutbox), a self-hosted mail sending service on Amazon SES. Node.js 20.3 or newer, no runtime dependencies.
 
 ```sh
 npm install @openoutbox/node

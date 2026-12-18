@@ -5,7 +5,7 @@ description: Send mail from Node.js with the @openoutbox/node package.
 # TypeScript SDK
 
 The TypeScript SDK is published as the npm package [`@openoutbox/node`](https://www.npmjs.com/package/@openoutbox/node)
-(source: `sdk/ts`). It needs Node.js 20 or newer, has no runtime dependencies, and is licensed under Apache 2.0.
+(source: `sdk/ts`). It needs Node.js 20.3 or newer (for `AbortSignal.any`), has no runtime dependencies, and is licensed under Apache 2.0.
 
 ```sh
 npm install @openoutbox/node
