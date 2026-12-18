@@ -1,15 +1,24 @@
-// Package openoutbox is the small Go SDK for OpenOutbox.
+// Package openoutbox is the Go SDK for OpenOutbox, a self-hosted mail sending service on Amazon SES.
 //
-//	m := openoutbox.New(openoutbox.Config{APIKey: os.Getenv("OPENOUTBOX_API_KEY")})
-//	res, err := m.Send(ctx, openoutbox.Message{
-//		From: openoutbox.Address{Email: "no-reply@acme.example", Name: "Acme"},
-//		To:   []openoutbox.Address{{Email: "veli@example.com"}},
-//		Subject: "Ödemeniz alındı", HTML: html, Text: text,
+//	c, err := openoutbox.New(openoutbox.Config{
+//		APIKey:  os.Getenv("OPENOUTBOX_API_KEY"),
+//		BaseURL: "https://mail.example.com",
+//	})
+//	if err != nil {
+//		return err
+//	}
+//	res, err := c.Send(ctx, openoutbox.Message{
+//		From:     openoutbox.Address{Email: "no-reply@acme.example", Name: "Acme"},
+//		To:       []openoutbox.Address{{Email: "veli@example.com"}},
+//		Subject:  "Ödemeniz alındı",
+//		HTML:     html,
+//		Text:     text,
 //		Priority: openoutbox.Transactional,
 //	})
 //
-// The SDK generates the idempotency key (unless given), retries network errors and "unavailable" answers with the
-// same key, and returns one error type. The application keeps no queue, retry or state of its own.
+// The SDK generates the idempotency key (unless given), retries network errors, timeouts and the codes unavailable,
+// deadline_exceeded, unknown and aborted with the same key, and returns one error type, [*Error]. The application
+// keeps no queue, retry or state of its own. The SDK never logs.
 package openoutbox
 
 import (
@@ -17,7 +26,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	mathrand "math/rand/v2"
+	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"connectrpc.com/connect"
@@ -26,94 +40,212 @@ import (
 	"github.com/kodbrew/openoutbox/sdk/openoutbox/internal/gen/openoutbox/v1/mailv1connect"
 )
 
-// DefaultBaseURL is the service's host name on a shared container network (a service named openoutbox). Set
-// Config.BaseURL explicitly, with https outside a private network: the token travels as a bearer header.
-const DefaultBaseURL = "http://openoutbox:8080"
+// Version is this SDK's version. It is sent in the User-Agent header.
+const Version = "0.3.0"
 
-type Priority int
-
+// The defaults New uses for a zero Config field.
 const (
-	Default       Priority = 0
-	Critical      Priority = 1
-	Transactional Priority = 2
-	Bulk          Priority = 3
+	DefaultRetries   = 3
+	DefaultRetryBase = 200 * time.Millisecond
+	DefaultTimeout   = 10 * time.Second
 )
 
+// Priority is how urgent a message is. The server lowers it to the token's ceiling when it is above it.
+type Priority int
+
+// The priorities. Default leaves the choice to the token's default priority.
+const (
+	Default       Priority = 0 // the token's default priority
+	Critical      Priority = 1 // password reset, invitation, sign-in code
+	Transactional Priority = 2 // receipt, failed payment, trial ending
+	Bulk          Priority = 3 // bulk notification; sent from spare capacity only
+)
+
+// Address is an email address with an optional display name.
 type Address struct{ Email, Name string }
 
+// Attachment is a file attached to a message. All attachments of a message together may be 5 MB at most.
 type Attachment struct {
 	Filename    string
 	ContentType string
 	Content     []byte
 }
 
+// Message is a message to send.
 type Message struct {
-	IdempotencyKey string  // optional; generated when empty. Pass your own event id to make retries across restarts safe.
-	From           Address // optional when the application has a default From; an empty Name takes the default name
-	To             []Address
-	ReplyTo        Address
-	Subject        string
-	HTML           string
-	Text           string
-	Attachments    []Attachment
-	Priority       Priority
-	Tags           map[string]string
-	OnBehalfOf     string // platform applications only (acts_for)
+	// IdempotencyKey is optional; it is generated when empty. Pass your own event id to make retries across restarts
+	// safe.
+	IdempotencyKey string
+	// From is optional when the application has a default From; an empty Name takes the default name.
+	From        Address
+	To          []Address // 1 to 50 recipients
+	ReplyTo     Address
+	Subject     string
+	HTML        string // HTML or Text (or both) is required
+	Text        string
+	Attachments []Attachment
+	Priority    Priority
+	// Tags are shown in the admin UI and in events, never sent to the recipient. Do not put personal data in them.
+	Tags       map[string]string
+	OnBehalfOf string // platform applications only (acts_for): the application the message belongs to
+	// Headers are allow-listed extra headers: List-Unsubscribe, List-Unsubscribe-Post ("List-Unsubscribe=One-Click")
+	// and List-Id.
+	Headers map[string]string
+	// BypassSuppression sends even to suppressed recipients. Only with Priority Critical (account and moderation mail).
+	BypassSuppression bool
 }
 
-type Result struct {
+// SendResult is the answer to Send.
+type SendResult struct {
 	MessageID string
-	Status    string // queued, test, suppressed
+	Status    string // queued, test (test token: recorded, not sent) or suppressed
 	Priority  Priority
 }
 
-// Error is every error the SDK returns. Reason is the service's machine-readable reason (sender_not_allowed,
-// domain_not_ready, hourly_limit, ...); Unavailable is true when the service could not be reached after the retries.
+// Error is every error the SDK returns. Code is the Connect code. Reason is the service's machine-readable reason
+// (sender_not_allowed, domain_not_ready, hourly_limit, ...). Unavailable is true when the service could not be
+// reached, or kept answering with a retryable code, after the retries; nothing was queued twice.
+//
+// Errors that did not come from the service use the same vocabulary as the other OpenOutbox SDKs:
+//   - a network error is Code "unavailable", Reason "unreachable";
+//   - a timeout of the HTTP client is Code "deadline_exceeded", Reason "timeout";
+//   - the caller's context ending is Code "canceled", Reason "canceled" or "deadline_exceeded". It is never retried,
+//     and errors.Is(err, context.Canceled) (or context.DeadlineExceeded) holds;
+//   - a Config that New refuses is Code "invalid_argument".
 type Error struct {
 	Code        string
 	Reason      string
 	Unavailable bool
+	msg         string
 	err         error
 }
 
-func (e *Error) Error() string { return "openoutbox: " + e.Code + ": " + e.Reason }
+// Error returns "openoutbox: <code>: <reason>", or a fuller message for a refused Config.
+func (e *Error) Error() string {
+	if e.msg != "" {
+		return e.msg
+	}
+	return "openoutbox: " + e.Code + ": " + e.Reason
+}
+
+// Unwrap returns the underlying error: the transport's error, the context's error or the Connect error.
 func (e *Error) Unwrap() error { return e.err }
 
+// Config configures a Client.
 type Config struct {
-	APIKey     string
-	BaseURL    string        // default DefaultBaseURL
-	HTTPClient *http.Client  // default: 10 s timeout
-	Retries    int           // extra attempts after the first (default 3)
-	RetryBase  time.Duration // first backoff (default 200 ms, then ×4)
+	// APIKey is the token secret: oobs_live_... or oobs_test_... (the kbms_ secrets of earlier releases are accepted).
+	// It never appears in fmt output of a Config.
+	APIKey string
+	// BaseURL is the service's URL, for example https://mail.example.com. Required. It must use https, because the
+	// token travels in the Authorization header of every request; plain http is accepted only for localhost,
+	// 127.0.0.1 and ::1, or with AllowInsecureHTTP.
+	BaseURL string
+	// AllowInsecureHTTP accepts a plain http BaseURL on any host, for example http://openoutbox:8080 on a private
+	// container network.
+	AllowInsecureHTTP bool
+	// HTTPClient makes the requests. Default: an http.Client with a DefaultTimeout timeout per attempt.
+	HTTPClient *http.Client
+	// Retries is the number of extra attempts after the first for retryable failures. 0 means DefaultRetries; use
+	// DisableRetries for a single attempt.
+	Retries int
+	// DisableRetries makes every call a single attempt.
+	DisableRetries bool
+	// RetryBase is the first backoff, multiplied by 4 for each further retry, with ±20 % jitter. 0 means
+	// DefaultRetryBase.
+	RetryBase time.Duration
 }
 
+// String formats the Config with the API key redacted, so %v and %+v never print the secret.
+func (c Config) String() string {
+	key := `""`
+	if c.APIKey != "" {
+		key = "[redacted]"
+	}
+	return fmt.Sprintf("openoutbox.Config{APIKey:%s, BaseURL:%q, AllowInsecureHTTP:%t, Retries:%d, DisableRetries:%t, "+
+		"RetryBase:%s}", key, c.BaseURL, c.AllowInsecureHTTP, c.Retries, c.DisableRetries, c.RetryBase)
+}
+
+// GoString formats the Config like String, so %#v never prints the secret either.
+func (c Config) GoString() string { return c.String() }
+
+// Client calls OpenOutbox. It is safe for concurrent use. It does not keep the API key in a field: fmt cannot print it.
 type Client struct {
-	cfg Config
-	rpc mailv1connect.MailServiceClient
+	retries   int
+	retryBase time.Duration
+	rpc       mailv1connect.MailServiceClient
 }
 
-func New(cfg Config) *Client {
-	if cfg.BaseURL == "" {
-		cfg.BaseURL = DefaultBaseURL
+// New checks cfg and returns a Client. It returns an *Error with Code "invalid_argument" when the API key does not
+// look like a token secret (Reason "api_key_format"), when BaseURL is missing or not an http(s) URL (Reason
+// "base_url_format"), when BaseURL uses plain http without AllowInsecureHTTP on a host that is not loopback (Reason
+// "insecure_base_url"), or when Retries or RetryBase is negative (Reason "invalid_config").
+func New(cfg Config) (*Client, error) {
+	if !validAPIKey(cfg.APIKey) {
+		return nil, configError("api_key_format", "openoutbox: api_key_format: the API key must start with oobs_live_ or "+
+			"oobs_test_")
 	}
-	if cfg.HTTPClient == nil {
-		cfg.HTTPClient = &http.Client{Timeout: 10 * time.Second}
+	base, err := checkBaseURL(cfg.BaseURL, cfg.AllowInsecureHTTP)
+	if err != nil {
+		return nil, err
 	}
-	if cfg.Retries == 0 {
-		cfg.Retries = 3
+	if cfg.Retries < 0 || cfg.RetryBase < 0 {
+		return nil, configError("invalid_config", "openoutbox: Retries and RetryBase must not be negative")
 	}
-	if cfg.RetryBase == 0 {
-		cfg.RetryBase = 200 * time.Millisecond
+	c := &Client{retries: cfg.Retries, retryBase: cfg.RetryBase}
+	switch {
+	case cfg.DisableRetries:
+		c.retries = 0
+	case c.retries == 0:
+		c.retries = DefaultRetries
+	}
+	if c.retryBase == 0 {
+		c.retryBase = DefaultRetryBase
+	}
+	hc := cfg.HTTPClient
+	if hc == nil {
+		hc = &http.Client{Timeout: DefaultTimeout}
 	}
 	key := cfg.APIKey
 	auth := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
 		return func(ctx context.Context, r connect.AnyRequest) (connect.AnyResponse, error) {
 			r.Header().Set("Authorization", "Bearer "+key)
-			r.Header().Set("User-Agent", "openoutbox-go/1")
+			r.Header().Set("User-Agent", "openoutbox-go/"+Version)
 			return next(ctx, r)
 		}
 	})
-	return &Client{cfg: cfg, rpc: mailv1connect.NewMailServiceClient(cfg.HTTPClient, cfg.BaseURL, connect.WithInterceptors(auth))}
+	c.rpc = mailv1connect.NewMailServiceClient(hc, base, connect.WithInterceptors(auth))
+	return c, nil
+}
+
+func configError(reason, msg string) *Error {
+	return &Error{Code: "invalid_argument", Reason: reason, msg: msg}
+}
+
+func validAPIKey(k string) bool {
+	for _, p := range []string{"oobs_live_", "oobs_test_", "kbms_live_", "kbms_test_"} {
+		if strings.HasPrefix(k, p) {
+			return true
+		}
+	}
+	return false
+}
+
+var loopbackHosts = map[string]bool{"localhost": true, "127.0.0.1": true, "::1": true}
+
+// checkBaseURL accepts https, and plain http only on a loopback host or with allowInsecureHTTP: the same rule in every
+// OpenOutbox SDK. It returns the URL without a trailing slash.
+func checkBaseURL(baseURL string, allowInsecureHTTP bool) (string, error) {
+	u, err := url.Parse(baseURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return "", configError("base_url_format",
+			fmt.Sprintf("openoutbox: baseUrl must be an http(s) URL with a host, got %q", baseURL))
+	}
+	if u.Scheme == "http" && !allowInsecureHTTP && !loopbackHosts[strings.ToLower(u.Hostname())] {
+		return "", configError("insecure_base_url", fmt.Sprintf("openoutbox: baseUrl must use https, got %q. "+
+			"Plain http is allowed only for localhost, 127.0.0.1 and ::1, or when you opt in with "+
+			"AllowInsecureHTTP: true (for a private network only).", baseURL))
+	}
+	return strings.TrimRight(baseURL, "/"), nil
 }
 
 func newKey() string {
@@ -124,41 +256,61 @@ func newKey() string {
 	return "sdk-" + hex.EncodeToString(b)
 }
 
-func retryable(err error) bool {
-	var ce *connect.Error
-	if !errors.As(err, &ce) {
-		return true
-	}
-	switch ce.Code() {
-	case connect.CodeUnavailable, connect.CodeDeadlineExceeded, connect.CodeUnknown, connect.CodeAborted:
-		return true
-	}
-	return false
-}
+var retryableCodes = map[string]bool{"unavailable": true, "deadline_exceeded": true, "unknown": true, "aborted": true}
 
-func wrap(err error, exhausted bool) error {
+// classify turns a failed attempt into an *Error with the shared vocabulary (see Error).
+func classify(ctx context.Context, err error) *Error {
+	if ctx.Err() != nil {
+		return canceled(ctx.Err())
+	}
+	// A network error or a timeout of the HTTP client: no answer came from the service.
+	var ne net.Error
+	if errors.As(err, &ne) {
+		if ne.Timeout() {
+			return &Error{Code: "deadline_exceeded", Reason: "timeout", err: err}
+		}
+		return &Error{Code: "unavailable", Reason: "unreachable", err: err}
+	}
 	var ce *connect.Error
 	if errors.As(err, &ce) {
-		return &Error{Code: ce.Code().String(), Reason: ce.Message(), Unavailable: exhausted && retryable(err), err: err}
+		return &Error{Code: ce.Code().String(), Reason: ce.Message(), err: err}
 	}
-	return &Error{Code: "unavailable", Reason: "unreachable", Unavailable: true, err: err}
+	return &Error{Code: "unavailable", Reason: "unreachable", err: err}
+}
+
+func canceled(ctxErr error) *Error {
+	reason := "canceled"
+	if errors.Is(ctxErr, context.DeadlineExceeded) {
+		reason = "deadline_exceeded"
+	}
+	return &Error{Code: "canceled", Reason: reason, err: ctxErr}
+}
+
+// jitter spreads a backoff by ±20 %, so clients that failed together do not retry in step.
+func jitter(d time.Duration) time.Duration {
+	return time.Duration(float64(d) * (0.8 + 0.4*mathrand.Float64()))
 }
 
 func call[T any](ctx context.Context, c *Client, f func() (T, error)) (T, error) {
 	var zero T
-	delay := c.cfg.RetryBase
+	delay := c.retryBase
 	for attempt := 0; ; attempt++ {
 		res, err := f()
 		if err == nil {
 			return res, nil
 		}
-		if !retryable(err) || attempt >= c.cfg.Retries || ctx.Err() != nil {
-			return zero, wrap(err, attempt >= c.cfg.Retries)
+		e := classify(ctx, err)
+		retryable := retryableCodes[e.Code]
+		if !retryable || attempt >= c.retries {
+			e.Unavailable = retryable // a retryable failure here means the retries are used up
+			return zero, e
 		}
+		t := time.NewTimer(jitter(delay))
 		select {
 		case <-ctx.Done():
-			return zero, wrap(ctx.Err(), true)
-		case <-time.After(delay):
+			t.Stop()
+			return zero, canceled(ctx.Err())
+		case <-t.C:
 		}
 		delay *= 4
 	}
@@ -172,55 +324,144 @@ func addr(a Address) *mailv1.Address {
 }
 
 var statusNames = map[mailv1.Status]string{
-	mailv1.Status_STATUS_QUEUED: "queued", mailv1.Status_STATUS_TEST: "test", mailv1.Status_STATUS_SUPPRESSED: "suppressed",
-	mailv1.Status_STATUS_SENDING: "sending", mailv1.Status_STATUS_SENT: "sent", mailv1.Status_STATUS_DELIVERED: "delivered",
-	mailv1.Status_STATUS_BOUNCED: "bounced", mailv1.Status_STATUS_COMPLAINED: "complained", mailv1.Status_STATUS_REJECTED: "rejected",
-	mailv1.Status_STATUS_FAILED: "failed",
+	mailv1.Status_STATUS_QUEUED:     "queued",
+	mailv1.Status_STATUS_SENDING:    "sending",
+	mailv1.Status_STATUS_SENT:       "sent",
+	mailv1.Status_STATUS_DELIVERED:  "delivered",
+	mailv1.Status_STATUS_BOUNCED:    "bounced",
+	mailv1.Status_STATUS_COMPLAINED: "complained",
+	mailv1.Status_STATUS_SUPPRESSED: "suppressed",
+	mailv1.Status_STATUS_REJECTED:   "rejected",
+	mailv1.Status_STATUS_FAILED:     "failed",
+	mailv1.Status_STATUS_TEST:       "test",
 }
 
 // Send queues a message. Retries reuse one idempotency key, so a message is queued at most once.
-func (c *Client) Send(ctx context.Context, m Message) (Result, error) {
+func (c *Client) Send(ctx context.Context, m Message) (SendResult, error) {
 	if m.IdempotencyKey == "" {
 		m.IdempotencyKey = newKey()
 	}
 	req := &mailv1.SendRequest{
-		IdempotencyKey: m.IdempotencyKey, From: addr(m.From), ReplyTo: addr(m.ReplyTo), Subject: m.Subject,
-		Html: m.HTML, Text: m.Text, Priority: mailv1.Priority(m.Priority), Tags: m.Tags, OnBehalfOf: m.OnBehalfOf,
+		IdempotencyKey:    m.IdempotencyKey,
+		From:              addr(m.From),
+		ReplyTo:           addr(m.ReplyTo),
+		Subject:           m.Subject,
+		Html:              m.HTML,
+		Text:              m.Text,
+		Priority:          mailv1.Priority(m.Priority),
+		Tags:              m.Tags,
+		OnBehalfOf:        m.OnBehalfOf,
+		Headers:           m.Headers,
+		BypassSuppression: m.BypassSuppression,
 	}
 	for _, t := range m.To {
 		req.To = append(req.To, addr(t))
 	}
 	for _, a := range m.Attachments {
-		req.Attachments = append(req.Attachments, &mailv1.Attachment{Filename: a.Filename, ContentType: a.ContentType, Content: a.Content})
+		req.Attachments = append(req.Attachments, &mailv1.Attachment{
+			Filename:    a.Filename,
+			ContentType: a.ContentType,
+			Content:     a.Content,
+		})
 	}
 	res, err := call(ctx, c, func() (*connect.Response[mailv1.SendResponse], error) {
 		return c.rpc.Send(ctx, connect.NewRequest(req))
 	})
 	if err != nil {
-		return Result{}, err
+		return SendResult{}, err
 	}
-	return Result{MessageID: res.Msg.MessageId, Status: statusNames[res.Msg.Status], Priority: Priority(res.Msg.Priority)}, nil
+	return SendResult{
+		MessageID: res.Msg.MessageId,
+		Status:    statusNames[res.Msg.Status],
+		Priority:  Priority(res.Msg.Priority),
+	}, nil
 }
 
+// Event is one event of a message.
 type Event struct {
-	ID, MessageID, Type, Detail string
-	OccurredAt                  time.Time
+	EventID    string // also the cursor for ListEvents
+	MessageID  string
+	Type       string // queued, sent, delivered, bounced, complained, suppressed, rejected, failed, test, ...
+	Detail     string // for example the bounce type; never an address
+	OccurredAt time.Time
 }
 
-// Events returns the events after cursor (empty: from the oldest kept) and the cursor to pass next time.
-func (c *Client) Events(ctx context.Context, cursor string, limit int) ([]Event, string, error) {
+func eventFromWire(e *mailv1.Event) Event {
+	t, _ := time.Parse(time.RFC3339Nano, e.OccurredAt)
+	return Event{EventID: e.EventId, MessageID: e.MessageId, Type: e.Type, Detail: e.Detail, OccurredAt: t}
+}
+
+// EventPage is a page of events and the cursor to pass next time.
+type EventPage struct {
+	Events []Event
+	// NextCursor is the cursor to pass next time; it equals the cursor you passed when there are no new events.
+	NextCursor string
+}
+
+// ListEvents returns the application's message events after cursor (empty: from the oldest kept), oldest first, and
+// the cursor to pass next time. limit is 1 to 500. Needs scope read.
+func (c *Client) ListEvents(ctx context.Context, cursor string, limit int) (EventPage, error) {
 	res, err := call(ctx, c, func() (*connect.Response[mailv1.ListEventsResponse], error) {
-		return c.rpc.ListEvents(ctx, connect.NewRequest(&mailv1.ListEventsRequest{After: cursor, Limit: int32(limit)}))
+		req := &mailv1.ListEventsRequest{After: cursor, Limit: int32(limit)}
+		return c.rpc.ListEvents(ctx, connect.NewRequest(req))
 	})
 	if err != nil {
-		return nil, cursor, err
+		return EventPage{}, err
 	}
-	out := make([]Event, 0, len(res.Msg.Events))
+	page := EventPage{Events: make([]Event, 0, len(res.Msg.Events)), NextCursor: res.Msg.NextCursor}
 	for _, e := range res.Msg.Events {
-		t, _ := time.Parse(time.RFC3339Nano, e.OccurredAt)
-		out = append(out, Event{ID: e.EventId, MessageID: e.MessageId, Type: e.Type, Detail: e.Detail, OccurredAt: t})
+		page.Events = append(page.Events, eventFromWire(e))
 	}
-	return out, res.Msg.NextCursor, nil
+	if page.NextCursor == "" {
+		page.NextCursor = cursor
+	}
+	return page, nil
+}
+
+// MessageInfo is a message's current state and event history, as GetMessage returns it.
+type MessageInfo struct {
+	MessageID       string
+	Status          string // queued, sending, sent, delivered, bounced, complained, suppressed, rejected, failed, test
+	Priority        Priority
+	From            string
+	RecipientDomain string // the recipient's domain; the full address is not returned
+	OnBehalfOf      string
+	Tags            map[string]string
+	CreatedAt       time.Time
+	SentAt          time.Time // zero until sent
+	SESMessageID    string
+	Events          []Event
+}
+
+// GetMessage returns the current status and the event history of one message sent with the same application. Needs
+// scope read.
+func (c *Client) GetMessage(ctx context.Context, messageID string) (MessageInfo, error) {
+	res, err := call(ctx, c, func() (*connect.Response[mailv1.GetMessageResponse], error) {
+		return c.rpc.GetMessage(ctx, connect.NewRequest(&mailv1.GetMessageRequest{MessageId: messageID}))
+	})
+	if err != nil {
+		return MessageInfo{}, err
+	}
+	m := res.Msg.GetMessage()
+	out := MessageInfo{
+		MessageID:       m.GetMessageId(),
+		Status:          statusNames[m.GetStatus()],
+		Priority:        Priority(m.GetPriority()),
+		From:            m.GetFrom(),
+		RecipientDomain: m.GetRecipientDomain(),
+		OnBehalfOf:      m.GetOnBehalfOf(),
+		Tags:            m.GetTags(),
+		SESMessageID:    m.GetSesMessageId(),
+		Events:          make([]Event, 0, len(m.GetEvents())),
+	}
+	out.CreatedAt, _ = time.Parse(time.RFC3339Nano, m.GetCreatedAt())
+	if s := m.GetSentAt(); s != "" {
+		out.SentAt, _ = time.Parse(time.RFC3339Nano, s)
+	}
+	for _, e := range m.GetEvents() {
+		out.Events = append(out.Events, eventFromWire(e))
+	}
+	return out, nil
 }
 
 // Suppression is one suppression entry of an address for one of the application's own sender domains.
@@ -280,9 +521,11 @@ type Identity struct {
 }
 
 var domainStatusNames = map[mailv1.DomainStatus]string{
-	mailv1.DomainStatus_DOMAIN_STATUS_PENDING: "pending", mailv1.DomainStatus_DOMAIN_STATUS_VERIFYING: "verifying",
-	mailv1.DomainStatus_DOMAIN_STATUS_READY: "ready", mailv1.DomainStatus_DOMAIN_STATUS_BROKEN: "broken",
-	mailv1.DomainStatus_DOMAIN_STATUS_EXTERNAL: "external",
+	mailv1.DomainStatus_DOMAIN_STATUS_PENDING:   "pending",
+	mailv1.DomainStatus_DOMAIN_STATUS_VERIFYING: "verifying",
+	mailv1.DomainStatus_DOMAIN_STATUS_READY:     "ready",
+	mailv1.DomainStatus_DOMAIN_STATUS_BROKEN:    "broken",
+	mailv1.DomainStatus_DOMAIN_STATUS_EXTERNAL:  "external",
 }
 
 // GetIdentity tells who the token is: its application, mode and scopes, the application's default From, and the
@@ -307,8 +550,13 @@ func (c *Client) GetIdentity(ctx context.Context) (Identity, error) {
 		out.DefaultFrom = &Address{Email: d.Address, Name: d.Name}
 	}
 	for _, s := range m.Senders {
-		out.Senders = append(out.Senders, IdentitySender{Pattern: s.Pattern, Domain: s.Domain, Status: domainStatusNames[s.Status],
-			Detail: s.Detail, Sendable: s.Sendable})
+		out.Senders = append(out.Senders, IdentitySender{
+			Pattern:  s.Pattern,
+			Domain:   s.Domain,
+			Status:   domainStatusNames[s.Status],
+			Detail:   s.Detail,
+			Sendable: s.Sendable,
+		})
 	}
 	return out, nil
 }

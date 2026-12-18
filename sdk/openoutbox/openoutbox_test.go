@@ -3,9 +3,11 @@ package openoutbox_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,14 +25,29 @@ type fake struct {
 	failures int // Unavailable answers before success
 	keys     []string
 	auth     []string
+	ua       []string
+	last     *mailv1.SendRequest
 	err      error
+	block    chan struct{} // when set, Send waits for it (or the request's end) before answering
 }
 
-func (f *fake) Send(_ context.Context, r *connect.Request[mailv1.SendRequest]) (*connect.Response[mailv1.SendResponse], error) {
+func (f *fake) Send(ctx context.Context, r *connect.Request[mailv1.SendRequest]) (*connect.Response[mailv1.SendResponse], error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.keys = append(f.keys, r.Msg.IdempotencyKey)
 	f.auth = append(f.auth, r.Header().Get("Authorization"))
+	f.ua = append(f.ua, r.Header().Get("User-Agent"))
+	f.last = r.Msg
+	block := f.block
+	f.mu.Unlock()
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -38,19 +55,54 @@ func (f *fake) Send(_ context.Context, r *connect.Request[mailv1.SendRequest]) (
 		f.failures--
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
 	}
-	return connect.NewResponse(&mailv1.SendResponse{MessageId: "m1", Status: mailv1.Status_STATUS_QUEUED, Priority: mailv1.Priority_PRIORITY_CRITICAL}), nil
+	return connect.NewResponse(&mailv1.SendResponse{
+		MessageId: "m1",
+		Status:    mailv1.Status_STATUS_QUEUED,
+		Priority:  mailv1.Priority_PRIORITY_CRITICAL,
+	}), nil
+}
+
+func (f *fake) attempts() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.keys)
+}
+
+func serve(t *testing.T, h mailv1connect.MailServiceHandler) string {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.Handle(mailv1connect.NewMailServiceHandler(h))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+func newClient(t *testing.T, cfg openoutbox.Config) *openoutbox.Client {
+	t.Helper()
+	if cfg.APIKey == "" {
+		cfg.APIKey = "oobs_test_x"
+	}
+	if cfg.RetryBase == 0 {
+		cfg.RetryBase = time.Millisecond
+	}
+	c, err := openoutbox.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func client(t *testing.T, f *fake) *openoutbox.Client {
-	mux := http.NewServeMux()
-	mux.Handle(mailv1connect.NewMailServiceHandler(f))
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return openoutbox.New(openoutbox.Config{APIKey: "oobs_test_x", BaseURL: srv.URL, RetryBase: time.Millisecond})
+	return newClient(t, openoutbox.Config{BaseURL: serve(t, f)})
 }
 
 func msg() openoutbox.Message {
-	return openoutbox.Message{From: openoutbox.Address{Email: "noreply@example.org"}, To: []openoutbox.Address{{Email: "a@example.com"}}, Subject: "s", Text: "t"}
+	return openoutbox.Message{
+		From:    openoutbox.Address{Email: "noreply@example.org"},
+		To:      []openoutbox.Address{{Email: "a@example.com"}},
+		Subject: "s",
+		Text:    "t",
+	}
 }
 
 func TestRetriesReuseKey(t *testing.T) {
@@ -71,7 +123,7 @@ func TestGivesUpUnavailable(t *testing.T) {
 	f := &fake{failures: 10}
 	_, err := client(t, f).Send(context.Background(), msg())
 	var e *openoutbox.Error
-	if !errors.As(err, &e) || !e.Unavailable {
+	if !errors.As(err, &e) || !e.Unavailable || e.Code != "unavailable" || e.Reason != "store unavailable" {
 		t.Fatalf("err = %#v", err)
 	}
 	if len(f.keys) != 4 { // first + 3 retries
@@ -110,7 +162,7 @@ func TestCallsTheCurrentServiceName(t *testing.T) {
 	mux.Handle(p, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { path = r.URL.Path; h.ServeHTTP(w, r) }))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	c := openoutbox.New(openoutbox.Config{APIKey: "oobs_test_x", BaseURL: srv.URL, RetryBase: time.Millisecond})
+	c := newClient(t, openoutbox.Config{BaseURL: srv.URL})
 	if _, err := c.Send(context.Background(), msg()); err != nil {
 		t.Fatal(err)
 	}
@@ -141,8 +193,13 @@ func TestGetSuppression(t *testing.T) {
 	if f.keys[0] != "veli@example.com" || len(got) != 2 {
 		t.Fatalf("sent %v, got %+v", f.keys, got)
 	}
-	want0 := openoutbox.Suppression{SenderDomain: "acme.example", Reason: "bounce", CreatedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)}
-	if !got[0].CreatedAt.Equal(want0.CreatedAt) || got[0].SenderDomain != want0.SenderDomain || got[0].Reason != want0.Reason || !got[0].ExpiresAt.IsZero() {
+	want0 := openoutbox.Suppression{
+		SenderDomain: "acme.example",
+		Reason:       "bounce",
+		CreatedAt:    time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+	}
+	if !got[0].CreatedAt.Equal(want0.CreatedAt) || got[0].SenderDomain != want0.SenderDomain ||
+		got[0].Reason != want0.Reason || !got[0].ExpiresAt.IsZero() {
 		t.Fatalf("permanent = %+v", got[0])
 	}
 	if got[1].Reason != "transient" || !got[1].ExpiresAt.Equal(time.Date(2026, 12, 17, 10, 0, 0, 5e8, time.UTC)) {
@@ -238,16 +295,285 @@ func (b *bareIdentity) GetIdentity(context.Context, *connect.Request[mailv1.GetI
 }
 
 func TestGetIdentityWithoutDefaultFrom(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.Handle(mailv1connect.NewMailServiceHandler(&bareIdentity{}))
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	c := openoutbox.New(openoutbox.Config{APIKey: "oobs_live_x", BaseURL: srv.URL, RetryBase: time.Millisecond})
+	c := newClient(t, openoutbox.Config{APIKey: "oobs_live_x", BaseURL: serve(t, &bareIdentity{})})
 	got, err := c.GetIdentity(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.DefaultFrom != nil || got.Senders == nil || len(got.Senders) != 0 || got.Mode != "live" {
 		t.Fatalf("identity = %+v", got)
+	}
+}
+
+func TestHeadersBypassSuppressionAndUserAgent(t *testing.T) {
+	f := &fake{}
+	m := msg()
+	m.Priority = openoutbox.Critical
+	m.BypassSuppression = true
+	m.Headers = map[string]string{
+		"List-Unsubscribe":      "<https://globex.example/u/1>",
+		"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+	}
+	if _, err := client(t, f).Send(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	if !f.last.BypassSuppression || !reflect.DeepEqual(f.last.Headers, m.Headers) {
+		t.Fatalf("request = %+v", f.last)
+	}
+	if f.ua[0] != "openoutbox-go/"+openoutbox.Version {
+		t.Fatalf("User-Agent = %q", f.ua[0])
+	}
+}
+
+func (f *fake) GetMessage(_ context.Context, r *connect.Request[mailv1.GetMessageRequest]) (*connect.Response[mailv1.GetMessageResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keys = append(f.keys, r.Msg.MessageId)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return connect.NewResponse(&mailv1.GetMessageResponse{Message: &mailv1.Message{
+		MessageId:       r.Msg.MessageId,
+		Status:          mailv1.Status_STATUS_DELIVERED,
+		Priority:        mailv1.Priority_PRIORITY_CRITICAL,
+		From:            "no-reply@acme.example",
+		RecipientDomain: "example.com",
+		Tags:            map[string]string{"kind": "reset"},
+		CreatedAt:       "2026-12-01T10:00:00Z",
+		SentAt:          "2026-12-01T10:00:01Z",
+		SesMessageId:    "ses-1",
+		Events: []*mailv1.Event{
+			{EventId: "7", MessageId: r.Msg.MessageId, Type: "delivered", OccurredAt: "2026-12-01T10:00:02Z"},
+		},
+	}}), nil
+}
+
+func TestGetMessage(t *testing.T) {
+	f := &fake{}
+	got, err := client(t, f).GetMessage(context.Background(), "m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := openoutbox.MessageInfo{
+		MessageID:       "m1",
+		Status:          "delivered",
+		Priority:        openoutbox.Critical,
+		From:            "no-reply@acme.example",
+		RecipientDomain: "example.com",
+		Tags:            map[string]string{"kind": "reset"},
+		CreatedAt:       time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+		SentAt:          time.Date(2026, 12, 1, 10, 0, 1, 0, time.UTC),
+		SESMessageID:    "ses-1",
+		Events: []openoutbox.Event{{
+			EventID:    "7",
+			MessageID:  "m1",
+			Type:       "delivered",
+			OccurredAt: time.Date(2026, 12, 1, 10, 0, 2, 0, time.UTC),
+		}},
+	}
+	if !reflect.DeepEqual(got, want) || f.keys[0] != "m1" {
+		t.Fatalf("message = %+v\nwant %+v", got, want)
+	}
+
+	f = &fake{err: connect.NewError(connect.CodeNotFound, errors.New("message_not_found"))}
+	_, err = client(t, f).GetMessage(context.Background(), "nope")
+	var e *openoutbox.Error
+	if !errors.As(err, &e) || e.Code != "not_found" || e.Reason != "message_not_found" || e.Unavailable || len(f.keys) != 1 {
+		t.Fatalf("err = %#v, attempts %d", err, len(f.keys))
+	}
+}
+
+func (f *fake) ListEvents(_ context.Context, r *connect.Request[mailv1.ListEventsRequest]) (*connect.Response[mailv1.ListEventsResponse], error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.keys = append(f.keys, fmt.Sprintf("%s/%d", r.Msg.After, r.Msg.Limit))
+	if r.Msg.After == "43" {
+		return connect.NewResponse(&mailv1.ListEventsResponse{}), nil // nothing new
+	}
+	return connect.NewResponse(&mailv1.ListEventsResponse{
+		Events: []*mailv1.Event{
+			{EventId: "42", MessageId: "m", Type: "bounced", Detail: "bounce_type=Permanent", OccurredAt: "2026-12-01T10:00:00Z"},
+			{EventId: "43", MessageId: "m", Type: "delivered", OccurredAt: "2026-12-01T10:00:00.5Z"},
+		},
+		NextCursor: "43",
+	}), nil
+}
+
+func TestListEvents(t *testing.T) {
+	f := &fake{}
+	c := client(t, f)
+	page, err := c.ListEvents(context.Background(), "41", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := openoutbox.EventPage{
+		Events: []openoutbox.Event{
+			{EventID: "42", MessageID: "m", Type: "bounced", Detail: "bounce_type=Permanent",
+				OccurredAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)},
+			{EventID: "43", MessageID: "m", Type: "delivered", OccurredAt: time.Date(2026, 12, 1, 10, 0, 0, 5e8, time.UTC)},
+		},
+		NextCursor: "43",
+	}
+	if !reflect.DeepEqual(page, want) || f.keys[0] != "41/100" {
+		t.Fatalf("page = %+v\nwant %+v (sent %v)", page, want, f.keys)
+	}
+	page, err = c.ListEvents(context.Background(), "43", 10)
+	if err != nil || len(page.Events) != 0 || page.Events == nil || page.NextCursor != "43" {
+		t.Fatalf("empty page = %+v, %v", page, err)
+	}
+}
+
+func TestConfigNeverPrintsTheAPIKey(t *testing.T) {
+	const secret = "oobs_live_s3cr3t-never-printed"
+	cfg := openoutbox.Config{APIKey: secret, BaseURL: "https://mail.example.com"}
+	c, err := openoutbox.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		for name, v := range map[string]any{"Config": cfg, "*Config": &cfg, "*Client": c, "Client": *c} {
+			out := fmt.Sprintf(verb, v)
+			if strings.Contains(out, "s3cr3t") {
+				t.Errorf("%s of %s prints the key: %s", verb, name, out)
+			}
+		}
+	}
+	if out := fmt.Sprintf("%+v", cfg); !strings.Contains(out, "[redacted]") || !strings.Contains(out, "mail.example.com") {
+		t.Errorf("%%+v = %s", out)
+	}
+}
+
+func TestNewChecksTheAPIKey(t *testing.T) {
+	for _, key := range []string{"", "kbs_live_nope", "oobk_live_0000"} {
+		_, err := openoutbox.New(openoutbox.Config{APIKey: key, BaseURL: "https://mail.example.com"})
+		var e *openoutbox.Error
+		if !errors.As(err, &e) || e.Code != "invalid_argument" || e.Reason != "api_key_format" {
+			t.Errorf("key %q: err = %v", key, err)
+		}
+	}
+	for _, key := range []string{"oobs_live_x", "oobs_test_x", "kbms_live_x", "kbms_test_x"} {
+		if _, err := openoutbox.New(openoutbox.Config{APIKey: key, BaseURL: "https://mail.example.com"}); err != nil {
+			t.Errorf("key %q: %v", key, err)
+		}
+	}
+}
+
+func TestBaseURLMustUseHTTPS(t *testing.T) {
+	cases := []struct {
+		url    string
+		allow  bool
+		reason string // "" when accepted
+	}{
+		{"https://mail.example.com", false, ""},
+		{"http://localhost:8080", false, ""},
+		{"http://127.0.0.1:8080", false, ""},
+		{"http://[::1]:8080", false, ""},
+		{"http://openoutbox:8080", true, ""},
+		{"http://openoutbox:8080", false, "insecure_base_url"},
+		{"http://mail.example.com", false, "insecure_base_url"},
+		{"", false, "base_url_format"},
+		{"mail.example.com", false, "base_url_format"},
+		{"ftp://mail.example.com", false, "base_url_format"},
+	}
+	for _, tc := range cases {
+		_, err := openoutbox.New(openoutbox.Config{APIKey: "oobs_test_x", BaseURL: tc.url, AllowInsecureHTTP: tc.allow})
+		if tc.reason == "" {
+			if err != nil {
+				t.Errorf("%q (allow %v): %v", tc.url, tc.allow, err)
+			}
+			continue
+		}
+		var e *openoutbox.Error
+		if !errors.As(err, &e) || e.Code != "invalid_argument" || e.Reason != tc.reason {
+			t.Errorf("%q (allow %v): err = %v", tc.url, tc.allow, err)
+			continue
+		}
+		if tc.reason == "insecure_base_url" && !strings.Contains(err.Error(), "AllowInsecureHTTP: true") {
+			t.Errorf("the message does not say how to opt in: %v", err)
+		}
+	}
+}
+
+func TestRetriesConfig(t *testing.T) {
+	f := &fake{failures: 10}
+	_, err := newClient(t, openoutbox.Config{BaseURL: serve(t, f), DisableRetries: true}).Send(context.Background(), msg())
+	var e *openoutbox.Error
+	if !errors.As(err, &e) || !e.Unavailable || f.attempts() != 1 {
+		t.Fatalf("DisableRetries: err = %v, attempts %d", err, f.attempts())
+	}
+
+	f = &fake{failures: 10}
+	_, _ = newClient(t, openoutbox.Config{BaseURL: serve(t, f), Retries: 1}).Send(context.Background(), msg())
+	if f.attempts() != 2 {
+		t.Fatalf("Retries 1: attempts %d", f.attempts())
+	}
+
+	_, err = openoutbox.New(openoutbox.Config{APIKey: "oobs_test_x", BaseURL: "https://mail.example.com", Retries: -1})
+	if !errors.As(err, &e) || e.Reason != "invalid_config" {
+		t.Fatalf("Retries -1: err = %v", err)
+	}
+}
+
+func TestNetworkErrorIsUnreachable(t *testing.T) {
+	c := newClient(t, openoutbox.Config{BaseURL: "http://127.0.0.1:1", Retries: 1})
+	_, err := c.Send(context.Background(), msg())
+	var e *openoutbox.Error
+	if !errors.As(err, &e) || e.Code != "unavailable" || e.Reason != "unreachable" || !e.Unavailable {
+		t.Fatalf("err = %#v", err)
+	}
+}
+
+func TestHTTPClientTimeoutIsTimeout(t *testing.T) {
+	f := &fake{block: make(chan struct{})}
+	defer close(f.block)
+	c := newClient(t, openoutbox.Config{
+		BaseURL:    serve(t, f),
+		HTTPClient: &http.Client{Timeout: 50 * time.Millisecond},
+		Retries:    1,
+	})
+	_, err := c.Send(context.Background(), msg())
+	var e *openoutbox.Error
+	if !errors.As(err, &e) || e.Code != "deadline_exceeded" || e.Reason != "timeout" || !e.Unavailable {
+		t.Fatalf("err = %#v", err)
+	}
+	if f.attempts() != 2 {
+		t.Fatalf("attempts = %d", f.attempts())
+	}
+}
+
+func TestCallerCancelIsCanceledAndNotRetried(t *testing.T) {
+	// Canceled while the request is in flight.
+	f := &fake{block: make(chan struct{})}
+	defer close(f.block)
+	c := client(t, f)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for f.attempts() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+	_, err := c.Send(ctx, msg())
+	var e *openoutbox.Error
+	if !errors.As(err, &e) || e.Code != "canceled" || e.Reason != "canceled" || e.Unavailable ||
+		!errors.Is(err, context.Canceled) {
+		t.Fatalf("in flight: err = %#v", err)
+	}
+	if f.attempts() != 1 {
+		t.Fatalf("in flight: attempts = %d", f.attempts())
+	}
+
+	// The caller's deadline passes during the backoff before a retry.
+	f2 := &fake{failures: 10}
+	c2 := newClient(t, openoutbox.Config{BaseURL: serve(t, f2), RetryBase: time.Hour})
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel2()
+	_, err = c2.Send(ctx2, msg())
+	if !errors.As(err, &e) || e.Code != "canceled" || e.Reason != "deadline_exceeded" || e.Unavailable ||
+		!errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("backoff: err = %#v", err)
+	}
+	if f2.attempts() != 1 {
+		t.Fatalf("backoff: attempts = %d", f2.attempts())
 	}
 }
