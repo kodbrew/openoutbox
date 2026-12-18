@@ -1,0 +1,113 @@
+# Uploads the Kotlin/JVM SDK, com.kodbrew:openoutbox (sdk/kotlin), to Maven Central when a tag like sdk-kotlin-v0.1.0 is
+# pushed, signed with the release GPG key.
+#
+# Two jobs: "build" checks the tag, validates the Gradle wrapper, checks that the build file carries the tag's version,
+# and builds and tests the library with a read-only token and no secret. "publish" runs only after it, in the "maven"
+# environment, which holds the Central Portal token and the signing key. The secrets reach Gradle only in the publish
+# step, as ORG_GRADLE_PROJECT_* variables.
+#
+# publishToMavenCentral uploads and stops: the deployment waits on the Central Portal as "validated" until someone
+# checks it and presses "Publish" there (or "Drop" to throw it away). Nothing reaches Maven Central without that.
+#
+# No Gradle cache and no build cache: a release build must not restore anything a branch run saved.
+#
+# Switched off until the repository variable MAVEN_PUBLISH_ENABLED is "true".
+#
+# A failed run can be repeated with "Run workflow": pick the tag itself as "Use workflow from" (the "maven"
+# environment accepts only sdk-kotlin-v* tags, not master) and enter the same tag as input.
+name: Release Maven package
+
+on:
+  push:
+    tags: ['sdk-kotlin-v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish, e.g. sdk-kotlin-v0.1.0 (choose the same tag under "Use workflow from")'
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-maven
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: vars.MAVEN_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/kotlin
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      REF: ${{ github.ref }}
+    steps:
+      - name: Check the tag name
+        working-directory: .
+        run: |
+          [[ "$TAG" =~ ^sdk-kotlin-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "not a Kotlin SDK tag: $TAG"; exit 1; }
+          # The publish job's environment accepts only the tag, so a manual run from another ref would fail there,
+          # after the build. Fail now instead.
+          [ "$REF" = "refs/tags/$TAG" ] || { echo "run the workflow from the tag $TAG (Use workflow from), not $REF"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Check the tag matches the build file
+        run: |
+          want="${TAG#sdk-kotlin-v}"
+          have=$(sed -n 's/^version = "\(.*\)"$/\1/p' build.gradle.kts)
+          [ "$have" = "$want" ] || { echo "sdk/kotlin/build.gradle.kts is '$have', tag says $want"; exit 1; }
+      - run: ./gradlew --no-daemon --no-build-cache build test
+
+  publish:
+    needs: build
+    if: vars.MAVEN_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The environment only accepts sdk-kotlin-v* tags; see docs/development/repository.md.
+    environment: maven
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: sdk/kotlin
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Check the tag name
+        working-directory: .
+        run: |
+          [[ "$TAG" =~ ^sdk-kotlin-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "not a Kotlin SDK tag: $TAG"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Upload to the Central Portal
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.MAVEN_SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.MAVEN_SIGNING_KEY_PASSWORD }}
+        run: |
+          # The build file signs only when a key is given; an unsigned upload would be refused by the Portal only after
+          # the upload. Stop here instead.
+          for v in ORG_GRADLE_PROJECT_mavenCentralUsername ORG_GRADLE_PROJECT_mavenCentralPassword ORG_GRADLE_PROJECT_signingInMemoryKey; do
+            [ -n "${!v}" ] || { echo "$v is empty: check the secrets of the maven environment"; exit 1; }
+          done
+          ./gradlew --no-daemon --no-build-cache publishToMavenCentral

@@ -9,6 +9,13 @@ see [Releasing](docs/development/releasing.md).
 
 ## [Unreleased]
 
+### Added
+
+- **Kotlin/JVM SDK**, `com.kodbrew:openoutbox` (`sdk/kotlin`), for Kotlin and Java on Java 11 or newer: `send`,
+  `getMessage`, `listEvents`, `getSuppression`, `removeSuppression` and `getIdentity`, with a blocking client for Java.
+  It behaves like the TypeScript SDK (retries with the same idempotency key, one exception type) and accepts only
+  `https` outside localhost. It has its own version and tag, `sdk-kotlin-vX.Y.Z`; 0.1.0 is not published yet.
+
 ## [0.2.1] - 2026-12-18
 
 Two read calls for integrations, `GetSuppression` and `GetIdentity`, and a fix for the admin setup-link preview.

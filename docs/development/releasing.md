@@ -1,16 +1,17 @@
 ---
-description: How the server image, the Go SDK and the npm package are released.
+description: How the server image, the Go SDK, the npm package and the Kotlin SDK are released.
 ---
 
 # Releasing
 
-How OpenOutbox's pieces are released: the Docker image, the Go SDK and the npm package. It is for maintainers. Each piece has its own version and its own tag.
+How OpenOutbox's pieces are released: the Docker image, the Go SDK, the npm package and the Kotlin SDK. It is for maintainers. Each piece has its own version and its own tag.
 
 | Piece | Tag | Workflow |
 |---|---|---|
 | Server (Docker image) | `vX.Y.Z` | `release-image.yml` |
 | Go SDK, module `github.com/kodbrew/openoutbox/sdk/openoutbox` | `sdk/openoutbox/vX.Y.Z` | `release-go.yml` |
 | TypeScript SDK, npm package `@openoutbox/node` | `sdk-ts-vX.Y.Z` | `release-npm.yml` |
+| Kotlin/JVM SDK, Maven package `com.kodbrew:openoutbox` | `sdk-kotlin-vX.Y.Z` | `release-maven.yml` |
 | Documentation site | `vX.Y.Z` (the server tag) | `docs.yml` |
 
 Before any release run `make lint` and `make test`, and make sure CI is green on the commit you are tagging. Only admins can create these tags, and tags cannot be moved or deleted (see [Repository settings](/development/repository/)).
@@ -120,6 +121,72 @@ the publish, because 0.2.0 is on npm. 0.2.0 has no provenance; the first version
 
 From then on every release is a tag. The stub stays at 0.2.0 and is not published again.
 
+## Kotlin SDK
+
+`com.kodbrew:openoutbox`, the Kotlin/JVM SDK (`sdk/kotlin`, a Gradle project of its own), goes to Maven Central. The
+build file sets up publishing with the `com.vanniktech.maven.publish` plugin: sources jar, javadoc jar from Dokka, the
+POM (license, SCM, developer), and signing when a signing key is given. Changes go in `sdk/kotlin/CHANGELOG.md`.
+
+To release:
+
+1. Set `version` in `sdk/kotlin/build.gradle.kts`, add the version to `sdk/kotlin/CHANGELOG.md`, update the
+   coordinates in `sdk/kotlin/README.md` and `docs/sending/kotlin-sdk.md` if they changed, and merge.
+2. Set the repository variable `MAVEN_PUBLISH_ENABLED` to `true`, just before the release (see "Switched off by
+   default" below).
+3. Tag the release commit and push the tag (admin only):
+
+   ```sh
+   git tag -s sdk-kotlin-v0.1.0 <commit>
+   git push origin sdk-kotlin-v0.1.0
+   ```
+
+The `release tags` ruleset must cover `refs/tags/sdk-kotlin-v*` before the first tag, so that only admins can create
+these tags and nobody can move them. Its `sdk-*` pattern covers them today; check that it still does.
+
+The workflow `.github/workflows/release-maven.yml` runs on tags matching `sdk-kotlin-v*`. It has two jobs.
+
+**`build`** has a read-only token (`contents: read`) and no secret. It:
+
+1. checks that the tag looks like `sdk-kotlin-vX.Y.Z`, and, for a manual run, that the run was started from that tag;
+2. checks out the tag (without keeping the checkout credentials) and sets up Java 21;
+3. validates the Gradle wrapper (`gradle/actions/wrapper-validation`), so a changed `gradle-wrapper.jar` cannot run;
+4. **checks that the tag matches** the `version` in `sdk/kotlin/build.gradle.kts`, and fails otherwise;
+5. runs `./gradlew --no-daemon --no-build-cache build test`, the unit tests of the `sdk-kotlin` CI job.
+
+**`publish`** runs after `build`, in the `maven` environment, which holds the four secrets `MAVEN_CENTRAL_USERNAME`,
+`MAVEN_CENTRAL_PASSWORD` (a Central Portal user token), `MAVEN_SIGNING_KEY` (the ASCII-armored private key) and
+`MAVEN_SIGNING_KEY_PASSWORD`. It checks out the tag again, validates the wrapper and runs
+`./gradlew --no-daemon --no-build-cache publishToMavenCentral`. The secrets are given to that one step only, as
+`ORG_GRADLE_PROJECT_mavenCentralUsername`, `…Password`, `…signingInMemoryKey` and `…signingInMemoryKeyPassword`; the
+step stops first if the user name, the password or the key is empty, because the build file signs only when a key is
+given and the Portal would refuse an unsigned upload only after it arrived.
+
+Neither job uses a Gradle cache or the build cache, so a release build never restores anything a branch run saved.
+
+### Publishing on the Central Portal
+
+`publishToMavenCentral` uploads and stops (`USER_MANAGED`). The plugin waits until the Central Portal has validated
+the upload (a failed validation fails the job) and prints the deployment id. Then, on
+[central.sonatype.com](https://central.sonatype.com/publishing/deployments), signed in with the account that owns the
+`com.kodbrew` namespace:
+
+1. Open the deployment. Check that it has `openoutbox` with the POM, the `.module` file, the jar, `-sources.jar`,
+   `-javadoc.jar` and an `.asc` signature for each file.
+2. Press **Publish**. Or press **Drop** to throw the upload away; nothing has reached Maven Central until **Publish**.
+
+A version on Maven Central can never be changed or deleted. After **Publish** a mistake means a new version.
+
+To repeat a failed run, choose **Run workflow**, pick the tag itself (for example `sdk-kotlin-v0.1.0`) under **Use
+workflow from**, and enter the same tag. The `maven` environment accepts only `sdk-kotlin-v*` tags, so a run from
+`master` cannot publish; the `build` job stops such a run at once. If a run uploaded a deployment and was then
+repeated, drop the extra deployment on the Portal.
+
+### Switched off by default
+
+Both jobs have the condition `vars.MAVEN_PUBLISH_ENABLED == 'true'`. Until the variable is `true`, a pushed tag does
+nothing. Before the first release, create the `maven` environment (accepts tags `sdk-kotlin-v*` only) with the four
+secrets above.
+
 ## Documentation
 
 `.github/workflows/docs.yml` builds the site and deploys it to GitHub Pages when a `v*` tag is pushed; pull requests that touch `docs/` only build it, so a dead link shows up before the release. It is switched off until the repository variable `PAGES_ENABLED` is `true`.
@@ -132,4 +199,6 @@ From then on every release is a tag. The stub stays at 0.2.0 and is not publishe
 3. Server: tag `vX.Y.Z`.
 4. Go SDK: tag `sdk/openoutbox/vX.Y.Z` if the SDK changed.
 5. npm: bump `sdk/ts/package.json`, tag `sdk-ts-vX.Y.Z` if the TypeScript SDK changed.
-6. Check that the docs describe any new behaviour, and that the SDK READMEs match the code.
+6. Kotlin: bump `sdk/kotlin/build.gradle.kts` and `sdk/kotlin/CHANGELOG.md`, set `MAVEN_PUBLISH_ENABLED` to `true`,
+   tag `sdk-kotlin-vX.Y.Z` if the Kotlin SDK changed, then **Publish** on the Central Portal.
+7. Check that the docs describe any new behaviour, and that the SDK READMEs match the code.

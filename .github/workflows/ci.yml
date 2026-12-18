@@ -131,6 +131,96 @@ jobs:
         working-directory: sdk/npm-stub
         run: npm pack --dry-run
 
+  sdk-kotlin:
+    name: Kotlin SDK (test, integration)
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ${{ (vars.CI_RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","kodbrew"]') || 'ubuntu-latest' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: ${{ runner.environment == 'github-hosted' && 'gradle' || '' }}
+          cache-dependency-path: |
+            sdk/kotlin/*.gradle.kts
+            sdk/kotlin/gradle/wrapper/gradle-wrapper.properties
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: ${{ runner.environment == 'github-hosted' }}
+      # Unit tests against a stub server, and the Java test; the integration tests skip themselves here.
+      - name: Build and unit tests
+        working-directory: sdk/kotlin
+        run: ./gradlew --no-daemon build test
+      - name: Postgres sidecar
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          name="ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-pg"
+          docker rm -f "$name" >/dev/null 2>&1 || true
+          if [ "$RUNNER_KIND" = "github-hosted" ]; then
+            net=(-p 127.0.0.1:5432:5432)
+          else
+            net=(--network "container:$(cat /etc/hostname)")
+          fi
+          docker run -d --name "$name" "${net[@]}" --memory 512m --label kodbrew.ci=true --tmpfs /var/lib/postgresql \
+            -e POSTGRES_USER=openoutbox -e POSTGRES_PASSWORD=openoutbox-ci-test -e POSTGRES_DB=openoutbox_test \
+            mirror.gcr.io/library/postgres:18-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d -c shared_buffers=128MB -c fsync=off >/dev/null
+          for i in $(seq 1 60); do
+            if docker exec "$name" pg_isready -h localhost -U openoutbox -d openoutbox_test >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$name" pg_isready -h localhost -U openoutbox -d openoutbox_test
+          echo "CI_PG_CONTAINER=$name" >> "$GITHUB_ENV"
+      # The server built from this commit, with the log sender (nothing is sent), an application whose sender domain is
+      # set ready by hand, a sender rule and a test token. Then the integration tests run against it.
+      - name: Integration tests against the server
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/openoutbox-it"
+          mkdir -p "$dir/data"
+          chmod 700 "$dir/data"
+          CGO_ENABLED=0 go build -trimpath -o "$dir/openoutbox" ./cmd/openoutbox
+          export OPENOUTBOX_DATABASE_URL='postgres://openoutbox:openoutbox-ci-test@localhost:5432/openoutbox_test?sslmode=disable'
+          export OPENOUTBOX_AUTO_MIGRATE=true
+          export OPENOUTBOX_SENDER=log
+          OPENOUTBOX_TOKEN_PEPPER=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
+          export OPENOUTBOX_TOKEN_PEPPER
+          export OPENOUTBOX_DATA_DIR="$dir/data"
+          export OPENOUTBOX_LISTEN=127.0.0.1:18080
+          export OPENOUTBOX_ADMIN_LISTEN=127.0.0.1:18081
+          export OPENOUTBOX_ENV=development # lets token-create print the test token
+          "$dir/openoutbox" serve > "$dir/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS -o /dev/null http://127.0.0.1:18080/healthz; then break; fi
+            kill -0 "$pid" 2>/dev/null || { echo "::error::the server stopped"; cat "$dir/server.log"; exit 1; }
+            sleep 1
+          done
+          curl -fsS -o /dev/null http://127.0.0.1:18080/healthz
+          "$dir/openoutbox" admin app-create -app kotlin-it -name "Kotlin SDK CI"
+          "$dir/openoutbox" admin domain-set -domain example.com -status ready
+          "$dir/openoutbox" admin rule-add -app kotlin-it -value no-reply@example.com
+          key=$("$dir/openoutbox" admin token-create -app kotlin-it -mode test -scopes send,read -label kotlin-it)
+          echo "::add-mask::$key"
+          cd sdk/kotlin
+          OPENOUTBOX_IT_URL=http://127.0.0.1:18080 OPENOUTBOX_IT_KEY="$key" OPENOUTBOX_IT_FROM=no-reply@example.com \
+            ./gradlew --no-daemon test --tests 'com.kodbrew.openoutbox.IntegrationTest'
+          # A test that skipped itself would pass silently: every integration test must have run.
+          report=build/test-results/test/TEST-com.kodbrew.openoutbox.IntegrationTest.xml
+          grep -q 'skipped="0"' "$report" || { echo "::error::integration tests were skipped"; cat "$report"; exit 1; }
+          grep -o 'tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' "$report"
+      - name: Remove the Postgres sidecar
+        if: always() && env.CI_PG_CONTAINER != ''
+        run: docker rm -f "$CI_PG_CONTAINER" >/dev/null 2>&1 || true
+
   web:
     name: Admin UI (typecheck, test, build)
     if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
@@ -224,7 +314,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [go, vulncheck, sdk-ts, web, secrets, image]
+    needs: [go, vulncheck, sdk-ts, sdk-kotlin, web, secrets, image]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     # The same runner choice as the other jobs.
     runs-on: ${{ (vars.CI_RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","kodbrew"]') || 'ubuntu-latest' }}
@@ -233,7 +323,7 @@ jobs:
       # Evaluated by GitHub, so the step needs no tool on the runner (such as jq).
       - env:
           FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-          RESULTS: go=${{ needs.go.result }} vulncheck=${{ needs.vulncheck.result }} sdk-ts=${{ needs.sdk-ts.result }} web=${{ needs.web.result }} secrets=${{ needs.secrets.result }} image=${{ needs.image.result }}
+          RESULTS: go=${{ needs.go.result }} vulncheck=${{ needs.vulncheck.result }} sdk-ts=${{ needs.sdk-ts.result }} sdk-kotlin=${{ needs.sdk-kotlin.result }} web=${{ needs.web.result }} secrets=${{ needs.secrets.result }} image=${{ needs.image.result }}
         run: |
           set -eu
           if [ "$FAILED" = "true" ]; then echo "::error::a job failed or was cancelled: $RESULTS"; exit 1; fi
