@@ -27,7 +27,7 @@ features:
   - title: A reputation gate per application
     details: An application whose bounce or complaint rate climbs is stopped before it puts the whole SES account at risk. The others keep sending.
   - title: API, SDKs and SMTP
-    details: Send over gRPC, Connect or plain JSON, with the Go and TypeScript SDKs, or over SMTP. A relay mode passes a mail server's own mail to SES byte for byte.
+    details: Send over gRPC, Connect or plain JSON, with the Go, TypeScript and Kotlin SDKs, or over SMTP. A relay mode passes a mail server's own mail to SES byte for byte.
   - title: One binary and PostgreSQL
     details: No broker and no cache. Run two or more replicas; they share the work and one leader sends. Content is purged after 7 days and addresses are hashed after 30.
 ---

@@ -77,6 +77,7 @@ export default defineConfig({
           { text: 'HTTP and Connect API', link: '/sending/api/' },
           { text: 'Go SDK', link: '/sending/go-sdk/' },
           { text: 'TypeScript SDK', link: '/sending/typescript-sdk/' },
+          { text: 'Kotlin SDK', link: '/sending/kotlin-sdk/' },
           { text: 'SMTP submission', link: '/sending/smtp-submission/' },
           { text: 'SMTP relay', link: '/sending/smtp-relay/' },
         ],

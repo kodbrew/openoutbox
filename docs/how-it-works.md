@@ -12,7 +12,7 @@ It runs as one Go binary, and PostgreSQL is its only store.
 
 <SystemContext />
 
-1. **Your application sends.** It calls the API (gRPC, gRPC-Web or Connect JSON over HTTP), uses the Go or TypeScript SDK, or speaks SMTP. Every route checks the same rules: the token, the sender address, the application's limits and the suppression list.
+1. **Your application sends.** It calls the API (gRPC, gRPC-Web or Connect JSON over HTTP), uses the Go, TypeScript or Kotlin SDK, or speaks SMTP. Every route checks the same rules: the token, the sender address, the application's limits and the suppression list.
 2. **The message is queued.** `Send` stores the message in PostgreSQL and answers at once. Delivery is asynchronous.
 3. **The leader sends.** One replica holds the leader lease. It picks the next message by [priority and fair turn](/concepts/priorities/), waits for the [rate limiter](/concepts/ses-limits/), and calls SES.
 4. **SES reports back.** Bounces, complaints and deliveries come back through SNS and SQS. The leader reads them, updates the message's status, and adds bad addresses to the [suppression list](/concepts/feedback/).
@@ -43,4 +43,4 @@ The **SMTP relay** is the one exception. It is for a mail server's own outgoing 
 
 ## License
 
-The server is licensed under the GNU Affero General Public License v3.0. The Go and TypeScript SDKs are licensed under the Apache License 2.0, so applications that embed them are not bound by the AGPL.
+The server is licensed under the GNU Affero General Public License v3.0. The Go, TypeScript and Kotlin SDKs are licensed under the Apache License 2.0, so applications that embed them are not bound by the AGPL.

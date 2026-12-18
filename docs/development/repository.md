@@ -20,13 +20,13 @@ A ruleset (`master`) applies to the default branch:
 | Signed commits | Required. Squash merges made on GitHub are signed by GitHub |
 | Bypass | Repository admins, only through a pull request. That is how the maintainer merges their own pull requests, since GitHub does not allow approving your own |
 
-The required status check is `CI result`, which fails when any CI job fails (Go lint and tests, govulncheck and staticcheck, the TypeScript SDK, the secret scan). The workflow audit becomes required once it has passed on `master`.
+The required status check is `CI result`, which fails when any CI job fails (Go lint and tests, govulncheck and staticcheck, the TypeScript and Kotlin SDKs, the secret scan). The workflow audit becomes required once it has passed on `master`.
 
 Merged branches are deleted automatically.
 
 ## Release tags
 
-A second ruleset (`release tags`) covers `v*`, `sdk/**` and `sdk-*`. Only admins can create these tags, and nobody can move or delete them. Each tag starts its release workflow: `v*` the image, `sdk/openoutbox/v*` the Go SDK and `sdk-ts-v*` the npm package. See [Releasing](/development/releasing/) and [Migrations and upgrading](/operations/upgrading/).
+A second ruleset (`release tags`) covers `v*`, `sdk/**` and `sdk-*`. Only admins can create these tags, and nobody can move or delete them. Each tag starts its release workflow: `v*` the image, `sdk/openoutbox/v*` the Go SDK, `sdk-ts-v*` the npm package and `sdk-kotlin-v*` the Kotlin SDK. See [Releasing](/development/releasing/) and [Migrations and upgrading](/operations/upgrading/).
 
 The publishing jobs run in GitHub environments that accept only their own refs:
 
@@ -34,8 +34,9 @@ The publishing jobs run in GitHub environments that accept only their own refs:
 |---|---|---|
 | `ghcr` | tags `v*` | `release-image.yml` (the server image) |
 | `npm` | tags `sdk-ts-v*`, and `master` for a manual rerun of a failed release | `release-npm.yml` (`@openoutbox/node`) |
+| `maven` | tags `sdk-kotlin-v*` (create it before the first Kotlin release) | `release-maven.yml` (`com.kodbrew:openoutbox`) |
 
-There is no required reviewer on the environments: the admin-only tags are the gate. npm publishing uses trusted publishing (OIDC) and the image is pushed with the workflow's own token, so no long-lived registry token is stored. The Go SDK release needs no secret.
+There is no required reviewer on the environments: the admin-only tags are the gate. npm publishing uses trusted publishing (OIDC) and the image is pushed with the workflow's own token, so no long-lived registry token is stored for them. Maven Central has no trusted publishing, so the `maven` environment holds a Central Portal token and the signing key, given only to the upload step. The Go SDK release needs no secret.
 
 ## GitHub Actions
 
@@ -51,6 +52,7 @@ There is no required reviewer on the environments: the admin-only tags are the g
 | Go (lint, test) | `ci.yml` | Generated code current for the server and the Go SDK, the SDK's `go.mod` tidy, `make lint`, `make test`, `make build` |
 | Go vulnerabilities and staticcheck | `ci.yml` | `make security`; govulncheck fails only on a vulnerability the code calls |
 | TypeScript SDK | `ci.yml` | Tests and build of `sdk/ts` (`@openoutbox/node`) |
+| Kotlin SDK | `ci.yml` | Gradle wrapper check, build and unit tests of `sdk/kotlin` (`com.kodbrew:openoutbox`), then its integration tests against a server built from the same commit |
 | Secret scan (gitleaks) | `ci.yml` | Scans the commits of a pull request or push, and the full history weekly |
 | CI result | `ci.yml` | The one required check: fails when any job above failed |
 | Workflow audit (zizmor) | `security.yml` | Audits the workflows when they change, and weekly |

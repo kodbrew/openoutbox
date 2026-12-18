@@ -34,6 +34,8 @@ The Go SDK in `sdk/openoutbox` is a separate Go module with its own generated cl
 
 The TypeScript SDK is in `sdk/ts` (npm package `@openoutbox/node`): `npm ci && npm test && npm run build`.
 
+The Kotlin/JVM SDK is in `sdk/kotlin` (Maven package `com.kodbrew:openoutbox`, Java 11 or newer): `./gradlew build test`.
+
 The documentation site is in `docs/` (VitePress): `cd docs && npm ci && npm run dev`, and `npm run build` checks it for
 dead links. The diagrams are Vue components in `docs/.vitepress/theme/diagrams`; after changing one that the README
 shows, run `npm run build && npm run readme-diagrams` to update the README's SVG files.
