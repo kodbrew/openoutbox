@@ -1,0 +1,5 @@
+# A fake key in the Go SDK's redaction tests of PR #40, not a secret. The tests now use a key too short for the rule;
+# these fingerprints cover the commits that had the longer one (the last one: an earlier version of this comment).
+a0ba469089e6ce67efeb115fa8c1f8e4d93b1da8:sdk/openoutbox/openoutbox_test.go:openoutbox-live-secret:427
+50df6172390b1a9cb971cc76ff8a92e18678eb25:sdk/openoutbox/openoutbox_test.go:openoutbox-live-secret:636
+45112d1729ce6aaf5f085d3f1f0fa36fbf024d5f:.gitleaksignore:openoutbox-live-secret:1

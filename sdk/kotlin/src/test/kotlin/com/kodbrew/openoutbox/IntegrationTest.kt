@@ -39,7 +39,7 @@ class IntegrationTest {
     @Test
     fun `getIdentity describes the test token`() = runBlocking {
         val id = client().getIdentity()
-        assertEquals("test", id.mode)
+        assertEquals(Mode.TEST, id.mode)
         assertTrue(id.app.slug.isNotEmpty())
         assertTrue("send" in id.scopes && "read" in id.scopes, id.scopes.toString())
         val sender = id.senders.firstOrNull { it.pattern == from || it.pattern == "*@" + from!!.substringAfter('@') }

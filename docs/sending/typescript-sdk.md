@@ -5,7 +5,7 @@ description: Send mail from Node.js with the @openoutbox/node package.
 # TypeScript SDK
 
 The TypeScript SDK is published as the npm package [`@openoutbox/node`](https://www.npmjs.com/package/@openoutbox/node)
-(source: `sdk/ts`). It needs Node.js 20 or newer, has no runtime dependencies, and is licensed under Apache 2.0.
+(source: `sdk/ts`). It needs Node.js 20.3 or newer (for `AbortSignal.any`), has no runtime dependencies, and is licensed under Apache 2.0.
 
 ```sh
 npm install @openoutbox/node
@@ -14,15 +14,15 @@ npm install @openoutbox/node
 The unscoped package `openoutbox` is only a stub that points here and is deprecated. If you installed it, replace it:
 `npm uninstall openoutbox && npm install @openoutbox/node`, and change the imports.
 
-It speaks the Connect protocol's JSON form over `fetch`, retries network errors and `unavailable` /
-`deadline_exceeded` answers with the same idempotency key, and throws one error type. It never logs.
+It speaks the Connect protocol's JSON form over `fetch`, retries network errors, timeouts and the codes `unavailable`,
+`deadline_exceeded`, `unknown` and `aborted` with the same idempotency key, and throws one error type. It never logs.
 
 ## Send
 
 ```ts
-import { Mail } from '@openoutbox/node'
+import { OpenOutbox } from '@openoutbox/node'
 
-const mail = new Mail({
+const mail = new OpenOutbox({
   apiKey: process.env.OPENOUTBOX_API_KEY!, // oobs_live_... or oobs_test_...
   baseUrl: 'https://mail.example.com',
 })
@@ -47,14 +47,24 @@ Addresses may be `"Name <a@b.c>"`, `"a@b.c"` or `{ email, name }`. `to` takes on
 | Option | Default |
 |---|---|
 | `apiKey` | required. `oobs_` or `kbms_` secret; the constructor throws `api_key_format` for anything else. |
-| `baseUrl` | `http://openoutbox:8080` |
-| `timeoutMs` | 10000 (one attempt) |
-| `retries` | 3 extra attempts |
-| `retryBaseMs` | 200, then multiplied by 4 each time |
+| `baseUrl` | required. Must be `https`, except for `localhost`, `127.0.0.1` and `::1`. |
+| `allowInsecureHttp` | `false`. `true` allows plain `http` to any host, for example `http://openoutbox:8080` on a private container network. |
+| `timeoutMs` | 10000 (one attempt); must be above 0 |
+| `retries` | 3 extra attempts; `0` for a single attempt |
+| `retryBaseMs` | 200, then multiplied by 4 each time, with ±20 % jitter |
 | `fetch` | the global `fetch` |
 
-Always set `baseUrl`. The default is plain HTTP and only fits a private container network. Anywhere else, use an
-`https://` URL: the token secret travels in the `Authorization: Bearer` header of every request.
+The token secret travels in the `Authorization: Bearer` header of every request, so the constructor refuses a plain
+`http` `baseUrl` (`OpenOutboxError` with code `invalid_argument`, reason `insecure_base_url`) unless the host is
+loopback or you pass `allowInsecureHttp: true`. Use the opt-in only on a private network:
+
+```ts
+const mail = new OpenOutbox({
+  apiKey: process.env.OPENOUTBOX_API_KEY!,
+  baseUrl: 'http://openoutbox:8080', // a service named openoutbox on the same container network
+  allowInsecureHttp: true,
+})
+```
 
 ## Message fields
 
@@ -65,10 +75,17 @@ Always set `baseUrl`. The default is plain HTTP and only fits a private containe
 Do not put personal data in `tags`: every admin UI user sees them, and they are kept longer than addresses (see
 [the API fields](/sending/api/)).
 
-## Events and suppression
+## Messages, events and suppression
 
 ```ts
-const { events, cursor } = await mail.events(savedCursor, 100)
+// one message's status and events (scope read)
+const info = await mail.getMessage(result.messageId)
+// { messageId, status: 'delivered', priority, from, recipientDomain, onBehalfOf, tags, createdAt, sentAt,
+//   sesMessageId, events: [...] }
+
+// events after the cursor, oldest first; store nextCursor and pass it next time
+const { events, nextCursor } = await mail.listEvents(savedCursor, 100)
+// [{ eventId: '42', messageId: 'm1', type: 'delivered', detail: '', occurredAt: '2026-12-01T10:00:02Z' }]
 
 // why an address gets no mail: [] when it is not suppressed (scope read)
 const entries = await mail.getSuppression('veli@example.com')
@@ -78,7 +95,8 @@ const entries = await mail.getSuppression('veli@example.com')
 const removed = await mail.removeSuppression('veli@example.com')
 ```
 
-`getSuppression` covers only the application's own sender domains (see
+A field the server leaves out is `''` (or `[]` / `{}`), never `undefined`. `nextCursor` equals the cursor you passed
+when there are no new events. `getSuppression` covers only the application's own sender domains (see
 [Feedback and suppression](/concepts/feedback/)). `expiresAt` is empty for a permanent entry.
 
 ## Identity
@@ -97,17 +115,29 @@ See [Identity](/sending/api/#identity) for what `sendable` means and which sende
 
 ## Errors
 
-Every failure throws `MailError` with `code` (the Connect code), `reason` (see the
+Every failure throws `OpenOutboxError` with `code` (the Connect code), `reason` (see the
 [API errors](/sending/api/#errors)) and `unavailable` (true when the service could not be reached after the
-retries; nothing was queued twice).
+retries; nothing was queued twice). Network errors are `unavailable` / `unreachable` and timeouts
+`deadline_exceeded` / `timeout`. A 2xx answer that is not JSON (a proxy's page, a wrong `baseUrl`) is `internal` /
+`invalid_response` and is not retried. Redirects are never followed: a 3xx is `http_<status>` (for example
+`http_307`) and is not retried. An HTTP error without a Connect error body maps like connect-go, with reason
+`http_<status>`: 400 `internal`, 401 `unauthenticated`, 403 `permission_denied`, 404 `unimplemented`,
+429/502/503/504 `unavailable` (retried), anything else `unknown` (retried).
+
+Every call takes an optional last argument `{ signal }`. An aborted signal ends the call and its retries with
+`canceled` / `canceled` (or `deadline_exceeded` for an `AbortSignal.timeout` signal):
 
 ```ts
-import { MailError } from '@openoutbox/node'
+await mail.send(message, { signal: AbortSignal.timeout(5_000) })
+```
+
+```ts
+import { OpenOutboxError } from '@openoutbox/node'
 
 try {
   await mail.send(message)
 } catch (e) {
-  if (e instanceof MailError && e.reason === 'hourly_limit') {
+  if (e instanceof OpenOutboxError && e.reason === 'hourly_limit') {
     // try again later
   }
   throw e

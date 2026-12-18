@@ -31,7 +31,8 @@ git push origin v0.2.0
 
 The Go SDK is its own module, `github.com/kodbrew/openoutbox/sdk/openoutbox`, in the `sdk/openoutbox` directory. It does not import the server's module: its client code is generated into `sdk/openoutbox/internal/gen` from the same proto as the server's `gen/`. `make gen` writes both, and the CI job "Go (lint, test)" regenerates both and fails if either differs from what is committed.
 
-Go versions a module in a subdirectory with a tag that starts with the directory path:
+Set `Version` in `sdk/openoutbox/openoutbox.go` to the new version (it is sent in the User-Agent header) and merge
+first. Go versions a module in a subdirectory with a tag that starts with the directory path:
 
 ```sh
 git tag sdk/openoutbox/v0.2.0
@@ -50,7 +51,8 @@ The server module must never import `sdk/openoutbox`, not even in a test. Both g
 
 `@openoutbox/node` (`sdk/ts`) is published by `.github/workflows/release-npm.yml` when a tag `sdk-ts-vX.Y.Z` is pushed:
 
-1. Set `version` in `sdk/ts/package.json` (and the lockfile, with `npm install --package-lock-only`), commit, and merge.
+1. Set `version` in `sdk/ts/package.json` (and the lockfile, with `npm install --package-lock-only`) and `VERSION` in
+   `sdk/ts/src/index.ts` (a test checks that they match), commit, and merge.
 2. Tag and push:
 
    ```sh
@@ -119,7 +121,14 @@ newer (`npm --version`).
 The tag `sdk-ts-v0.2.0` is pushed as usual. If the workflow is already enabled, it builds and tests the tag and skips
 the publish, because 0.2.0 is on npm. 0.2.0 has no provenance; the first version with provenance is the next one.
 
-From then on every release is a tag. The stub stays at 0.2.0 and is not published again.
+From then on every release is a tag. The stub is published by hand only when it changes, and deprecated again after
+each publish (a new version is not deprecated by itself):
+
+```sh
+cd sdk/npm-stub
+npm publish --access public                            # openoutbox@0.3.0
+npm deprecate openoutbox "Moved to @openoutbox/node"
+```
 
 ## Kotlin SDK
 
@@ -129,7 +138,8 @@ POM (license, SCM, developer), and signing when a signing key is given. Changes 
 
 To release:
 
-1. Set `version` in `sdk/kotlin/build.gradle.kts`, add the version to `sdk/kotlin/CHANGELOG.md`, update the
+1. Set `version` in `sdk/kotlin/build.gradle.kts` and `OpenOutbox.VERSION` (a test checks that they match), add the
+   version to `sdk/kotlin/CHANGELOG.md`, update the
    coordinates in `sdk/kotlin/README.md` and `docs/sending/kotlin-sdk.md` if they changed, and merge.
 2. Set the repository variable `MAVEN_PUBLISH_ENABLED` to `true`, just before the release (see "Switched off by
    default" below).
@@ -197,8 +207,10 @@ secrets above.
 2. Move the `unreleased` section of `CHANGELOG.md` to the release date, and write the release notes in
    `.github/release-notes/X.Y.Z.md`; paste them into the GitHub release with the image digest filled in.
 3. Server: tag `vX.Y.Z`.
-4. Go SDK: tag `sdk/openoutbox/vX.Y.Z` if the SDK changed.
-5. npm: bump `sdk/ts/package.json`, tag `sdk-ts-vX.Y.Z` if the TypeScript SDK changed.
-6. Kotlin: bump `sdk/kotlin/build.gradle.kts` and `sdk/kotlin/CHANGELOG.md`, set `MAVEN_PUBLISH_ENABLED` to `true`,
-   tag `sdk-kotlin-vX.Y.Z` if the Kotlin SDK changed, then **Publish** on the Central Portal.
+4. Go SDK: bump `Version` in `sdk/openoutbox/openoutbox.go`, tag `sdk/openoutbox/vX.Y.Z` if the SDK changed.
+5. npm: bump `sdk/ts/package.json` and `VERSION` in `sdk/ts/src/index.ts`, tag `sdk-ts-vX.Y.Z` if the TypeScript SDK
+   changed.
+6. Kotlin: bump `sdk/kotlin/build.gradle.kts`, `OpenOutbox.VERSION` and `sdk/kotlin/CHANGELOG.md`, set
+   `MAVEN_PUBLISH_ENABLED` to `true`, tag `sdk-kotlin-vX.Y.Z` if the Kotlin SDK changed, then **Publish** on the
+   Central Portal.
 7. Check that the docs describe any new behaviour, and that the SDK READMEs match the code.

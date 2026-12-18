@@ -11,7 +11,7 @@ desktop or browser app.
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("com.kodbrew:openoutbox:0.1.0")
+    implementation("com.kodbrew:openoutbox:0.3.0")
 }
 ```
 
@@ -20,9 +20,11 @@ dependencies {
 <dependency>
   <groupId>com.kodbrew</groupId>
   <artifactId>openoutbox</artifactId>
-  <version>0.1.0</version>
+  <version>0.3.0</version>
 </dependency>
 ```
+
+Version 0.3.0 appears on Maven Central once it is released; until then use 0.1.0, the current release.
 
 It speaks the Connect protocol's JSON form over the JDK's `java.net.http` client and behaves like the
 [TypeScript SDK](/sending/typescript-sdk/): it retries network errors and `unavailable` / `deadline_exceeded` /
@@ -72,7 +74,7 @@ SendResult result = mail.send(Message.builder()
 | `timeoutMillis` | 10000 (one attempt) |
 | `allowInsecureHttp` | `false`. `true` allows plain `http` to any host, for example `http://openoutbox:8080` on a private container network. |
 | `retries` | 3 extra attempts |
-| `retryBaseMillis` | 200, then multiplied by 4 each time |
+| `retryBaseMillis` | 200, then multiplied by 4 each time, with ±20 % jitter |
 
 Redirects are never followed, so the token never goes to another URL.
 
@@ -108,15 +110,17 @@ val id = mail.getIdentity()
 val usable = id.senders.filter { it.sendable }
 ```
 
-`defaultFrom` is `null` when the application has no default. A sender's `status` is `NOT_REGISTERED` for a domain
+`mode` is `Mode.LIVE` or `Mode.TEST` (`Mode.UNKNOWN` for a mode this version does not know). `defaultFrom` is `null`
+when the application has no default. A sender's `status` is `NOT_REGISTERED` for a domain
 that was never registered. See [Identity](/sending/api/#identity).
 
 ## Errors
 
 Every failure throws `OpenOutboxException` with `code` (the Connect code), `reason` (see the
 [API errors](/sending/api/#errors)) and `unavailable` (true when the service could not be reached after the retries;
-nothing was queued twice). Network errors and timeouts are wrapped too, as `unavailable` / `unreachable` or
-`deadline_exceeded` / `timeout`, with the original exception as `cause`.
+nothing was queued twice; from Java, `isUnavailable()`). Network errors and timeouts are wrapped too, as
+`unavailable` / `unreachable` or `deadline_exceeded` / `timeout`, with the original exception as `cause`. A blocking
+call whose thread is interrupted throws `canceled` / `interrupted`, keeps the interrupt flag set and is not retried.
 
 ```kotlin
 try {

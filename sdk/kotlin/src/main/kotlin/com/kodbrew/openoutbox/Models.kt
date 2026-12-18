@@ -53,9 +53,10 @@ public enum class Status {
     ;
 
     internal companion object {
-        // An absent status is the zero value; the TypeScript SDK reads it as queued.
+        // An absent status is the zero value, queued, and a status this version does not know is UNKNOWN: the same
+        // in every SDK.
         fun fromWire(s: String?): Status {
-            if (s == null) return QUEUED
+            if (s == null || s == "STATUS_UNSPECIFIED") return QUEUED
             val name = s.removePrefix("STATUS_")
             return entries.firstOrNull { it.name == name && it != UNKNOWN } ?: UNKNOWN
         }
@@ -290,11 +291,31 @@ public data class IdentitySender(
     val sendable: Boolean,
 )
 
+/** A token's mode. */
+public enum class Mode {
+    /** Sends mail. */
+    LIVE,
+
+    /** Records messages without sending them. */
+    TEST,
+
+    /** A mode this version of the SDK does not know. */
+    UNKNOWN,
+    ;
+
+    internal companion object {
+        fun fromWire(s: String?): Mode = when (s) {
+            "live" -> LIVE
+            "test" -> TEST
+            else -> UNKNOWN
+        }
+    }
+}
+
 /** Who the token is and which senders its application may use. */
 public data class Identity(
     val app: App,
-    /** live or test. */
-    val mode: String,
+    val mode: Mode,
     /** The token's scopes, as stored. */
     val scopes: List<String>,
     /** Null when the application has no default From. */
@@ -309,11 +330,13 @@ public data class Identity(
  * retries: the caller may try again later, and a message is never queued twice.
  *
  * Network errors and timeouts are wrapped too (code `unavailable` or `deadline_exceeded`), with the original
- * exception as [cause].
+ * exception as [cause]. An interrupted blocking call is code `canceled`, reason `interrupted`. From Java, read
+ * [unavailable] with `isUnavailable()`.
  */
 public class OpenOutboxException @JvmOverloads public constructor(
     public val code: String,
     public val reason: String,
+    @get:JvmName("isUnavailable")
     public val unavailable: Boolean,
     cause: Throwable? = null,
 ) : Exception("openoutbox: $code: $reason", cause)
