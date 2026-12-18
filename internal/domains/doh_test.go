@@ -336,3 +336,23 @@ func TestDoHTransportUsesTheEnvironmentProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDoHErrorsHideURL(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	addr := srv.URL
+	tr := srv.Client().Transport
+	srv.Close() // nothing listens any more: the request fails in the transport
+	r, err := newDoHResolver(addr+"/dns-query/secret-token?key=hidden-key", nil, tr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = r.LookupTXT(t.Context(), "acme.example")
+	if err == nil {
+		t.Fatal("want an error from a closed server")
+	}
+	for _, s := range []string{"secret-token", "hidden-key", "/dns-query"} {
+		if strings.Contains(err.Error(), s) {
+			t.Fatalf("error leaks %q: %v", s, err)
+		}
+	}
+}

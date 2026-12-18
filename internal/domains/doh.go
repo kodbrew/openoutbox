@@ -309,6 +309,12 @@ func (r *DoHResolver) query(ctx context.Context, name string, qtype dnsmessage.T
 // transportErr: a timeout (the query's own or the caller's deadline) is a temporary *net.DNSError; anything else,
 // such as a refused redirect or a cancelled request, stays a plain error.
 func (r *DoHResolver) transportErr(ctx context.Context, name string, err error) error {
+	// A *url.Error carries the whole DoH URL, which may hold a provider token in its path or
+	// query; keep only the cause, so errors and logs name the host alone.
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
 	var ne net.Error
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) ||
 		(errors.As(err, &ne) && ne.Timeout()) {
