@@ -37,6 +37,9 @@ queue or retry state.
 only for `localhost`, `127.0.0.1` and `::1`, or when you opt in with `AllowInsecureHTTP: true`, for example for
 `http://openoutbox:8080` on a private container network.
 
+**Security:** Go SDK before 0.3.0 followed redirects. On a same-host https→http redirect, or a redirect to a subdomain, it
+sent the API key (and on 307/308 the message body) in cleartext. Upgrade. 0.3.0 refuses every redirect in all SDKs.
+
 Upgrading from 0.2: see the [changelog](https://github.com/kodbrew/openoutbox/blob/master/CHANGELOG.md) (`New` returns
 an error, `Events` is `ListEvents`, `Result` is `SendResult`, `Event.ID` is `Event.EventID`, and `BaseURL` is required).
 

@@ -347,3 +347,174 @@ test('getIdentity throws the service reason and does not retry it', async () => 
     await s.close()
   }
 })
+
+const MSG = { from: 'a@acme.example', to: 'b@example.com', subject: 's', text: 't' }
+
+test('redirects are never followed and are not retried', async () => {
+  const target = await server((_b, _q, res) => json(res, 200, { messageId: 'm9' })) // must never be called
+  const cases: [number, string][] = [
+    [307, target.url],
+    [302, target.url], // a followed 302 would end in a 200 with a body
+    [308, 'http://api.localhost:1'], // a subdomain
+  ]
+  try {
+    for (const [status, location] of cases) {
+      const r = await server((_b, req, res) => {
+        res.writeHead(status, { Location: location + (req.url ?? '') })
+        res.end()
+      })
+      try {
+        const mail = new OpenOutbox({ apiKey: KEY, baseUrl: r.url, retryBaseMs: 1 })
+        await assert.rejects(
+          mail.send(MSG),
+          (e: unknown) =>
+            e instanceof OpenOutboxError && e.code === `http_${status}` && e.reason === `http_${status}` && !e.unavailable,
+        )
+        assert.equal(r.calls.length, 1, `${status} retried`)
+      } finally {
+        await r.close()
+      }
+    }
+    assert.equal(target.calls.length, 0)
+  } finally {
+    await target.close()
+  }
+})
+
+test('HTTP errors without a Connect body map like connect-go', async () => {
+  const cases: [number, string, string, string, boolean][] = [
+    // status, content type, body, code, retried
+    [400, 'text/html', '<p>bad</p>', 'internal', false],
+    [400, 'application/json', '{}', 'internal', false],
+    [401, 'text/plain', 'no', 'unauthenticated', false],
+    [403, 'text/plain', 'no', 'permission_denied', false],
+    [404, 'text/plain', 'not here', 'unimplemented', false],
+    [429, 'text/plain', 'slow down', 'unavailable', true],
+    [500, 'text/plain', 'oops', 'unknown', true],
+    [502, 'text/html', '<p>bad gateway</p>', 'unavailable', true],
+    [503, 'text/plain', 'down', 'unavailable', true],
+    [504, 'text/plain', 'slow', 'unavailable', true],
+    [418, 'text/plain', 'teapot', 'unknown', true],
+  ]
+  for (const [status, type, body, code, retried] of cases) {
+    const s = await server((_b, _q, res) => {
+      res.writeHead(status, { 'Content-Type': type })
+      res.end(body)
+    })
+    try {
+      const mail = new OpenOutbox({ apiKey: KEY, baseUrl: s.url, retries: 1, retryBaseMs: 1 })
+      await assert.rejects(
+        mail.getIdentity(),
+        (e: unknown) =>
+          e instanceof OpenOutboxError && e.code === code && e.reason === `http_${status}` && e.unavailable === retried,
+        `${status}`,
+      )
+      assert.equal(s.calls.length, retried ? 2 : 1, `${status}`)
+    } finally {
+      await s.close()
+    }
+  }
+})
+
+test('options must be valid numbers', () => {
+  const baseUrl = 'https://mail.example.com'
+  const bad = (e: unknown) => e instanceof OpenOutboxError && e.code === 'invalid_argument' && e.reason === 'invalid_config'
+  for (const o of [
+    { timeoutMs: NaN },
+    { timeoutMs: 0 },
+    { timeoutMs: -1 },
+    { timeoutMs: Infinity },
+    { retries: -1 },
+    { retries: 1.5 },
+    { retries: NaN },
+    { retryBaseMs: -1 },
+    { retryBaseMs: NaN },
+  ]) {
+    assert.throws(() => new OpenOutbox({ apiKey: KEY, baseUrl, ...o }), bad, JSON.stringify(o))
+  }
+  assert.doesNotThrow(() => new OpenOutbox({ apiKey: KEY, baseUrl, retries: 0, retryBaseMs: 0, timeoutMs: 1 }))
+})
+
+test('a send answer without messageId is invalid_response', async () => {
+  const s = await server((_b, _q, res) => json(res, 200, { status: 'STATUS_QUEUED' }))
+  try {
+    const mail = new OpenOutbox({ apiKey: KEY, baseUrl: s.url, retryBaseMs: 1 })
+    await assert.rejects(
+      mail.send(MSG),
+      (e: unknown) => e instanceof OpenOutboxError && e.code === 'internal' && e.reason === 'invalid_response',
+    )
+    assert.equal(s.calls.length, 1)
+  } finally {
+    await s.close()
+  }
+})
+
+test('an absent status is queued and an unknown one is unknown', async () => {
+  let status: string | undefined
+  const s = await server((_b, _q, res) => json(res, 200, { messageId: 'm1', status }))
+  try {
+    const mail = new OpenOutbox({ apiKey: KEY, baseUrl: s.url })
+    for (const [wire, want] of [
+      [undefined, 'queued'],
+      ['STATUS_UNSPECIFIED', 'queued'],
+      ['STATUS_SOMETHING_NEW', 'unknown'],
+      ['STATUS_DELIVERED', 'delivered'],
+    ] as const) {
+      status = wire
+      assert.equal((await mail.send(MSG)).status, want, String(wire))
+    }
+  } finally {
+    await s.close()
+  }
+})
+
+test('a signal cancels the call without a retry', async () => {
+  const pending: ServerResponse[] = []
+  const s = await server((_b, _q, res) => {
+    pending.push(res)
+  })
+  try {
+    const mail = new OpenOutbox({ apiKey: KEY, baseUrl: s.url, retryBaseMs: 1 })
+    const ac = new AbortController()
+    const call = mail.send(MSG, { signal: ac.signal })
+    while (s.calls.length === 0) await new Promise((r) => setTimeout(r, 5))
+    ac.abort()
+    await assert.rejects(
+      call,
+      (e: unknown) => e instanceof OpenOutboxError && e.code === 'canceled' && e.reason === 'canceled' && !e.unavailable,
+    )
+    assert.equal(s.calls.length, 1)
+
+    // Already aborted: nothing is sent.
+    await assert.rejects(mail.getIdentity({ signal: AbortSignal.abort() }), (e: unknown) => e instanceof OpenOutboxError && e.code === 'canceled')
+    assert.equal(s.calls.length, 1)
+  } finally {
+    for (const res of pending) res.end()
+    await s.close()
+  }
+})
+
+test('a signal that fires during the backoff stops the retries', async () => {
+  const s = await server((_b, _q, res) => json(res, 503, { code: 'unavailable', message: 'store unavailable' }))
+  try {
+    const mail = new OpenOutbox({ apiKey: KEY, baseUrl: s.url, retryBaseMs: 60_000 })
+    const started = Date.now()
+    await assert.rejects(
+      mail.listEvents('', 100, { signal: AbortSignal.timeout(100) }),
+      (e: unknown) => e instanceof OpenOutboxError && e.code === 'canceled' && e.reason === 'deadline_exceeded',
+    )
+    assert.equal(s.calls.length, 1)
+    assert.ok(Date.now() - started < 5_000)
+  } finally {
+    await s.close()
+  }
+})
+
+test('errors do not echo the userinfo of baseUrl', () => {
+  for (const baseUrl of ['http://user:pa55@openoutbox:8080', 'ftp://user:pa55@mail.example.com']) {
+    assert.throws(
+      () => new OpenOutbox({ apiKey: KEY, baseUrl }),
+      (e: unknown) => e instanceof Error && !e.message.includes('pa55') && !e.message.includes('user'),
+    )
+  }
+})

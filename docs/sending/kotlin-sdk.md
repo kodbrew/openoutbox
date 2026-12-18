@@ -110,7 +110,8 @@ val id = mail.getIdentity()
 val usable = id.senders.filter { it.sendable }
 ```
 
-`defaultFrom` is `null` when the application has no default. A sender's `status` is `NOT_REGISTERED` for a domain
+`mode` is `Mode.LIVE` or `Mode.TEST` (`Mode.UNKNOWN` for a mode this version does not know). `defaultFrom` is `null`
+when the application has no default. A sender's `status` is `NOT_REGISTERED` for a domain
 that was never registered. See [Identity](/sending/api/#identity).
 
 ## Errors

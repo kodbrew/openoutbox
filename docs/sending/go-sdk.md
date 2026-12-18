@@ -100,8 +100,9 @@ cursor = page.NextCursor
 ```
 
 `MessageInfo` has `MessageID`, `Status`, `Priority`, `From`, `RecipientDomain`, `OnBehalfOf`, `Tags`, `CreatedAt`,
-`SentAt` (zero until sent), `SESMessageID` and `Events`. Store `page.NextCursor` and pass it on the next call; it
-equals the cursor you passed when there are no new events.
+`SentAt` (zero until sent), `SESMessageID` and `Events`. `Status` is `unknown` for a status this version does not
+know. Store `page.NextCursor` and pass it on the next call; it equals the cursor you passed when there are no new
+events, and also when `ListEvents` returns an error.
 
 ## Suppression
 
@@ -148,6 +149,8 @@ domain that was never registered), `Detail` and `Sendable`. See [Identity](/send
 | network error | `unavailable` / `unreachable` | yes |
 | `HTTPClient` timeout | `deadline_exceeded` / `timeout` | yes |
 | the caller's `ctx` canceled or past its deadline | `canceled` / `canceled` or `deadline_exceeded` | no |
+| a redirect (never followed) | `http_<status>`, for example `http_307` / the same | no |
+| an answer it cannot use (no message id, a time that does not parse) | `internal` / `invalid_response` | no |
 | `New` refused the `Config` | `invalid_argument` / `api_key_format`, `base_url_format`, `insecure_base_url` or `invalid_config` | — |
 
 For the caller's own cancellation `errors.Is(err, context.Canceled)` (or `context.DeadlineExceeded`) also holds, and

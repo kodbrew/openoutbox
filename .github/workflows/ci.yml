@@ -124,6 +124,8 @@ jobs:
           node-version: '24'
       - run: npm ci --no-audit --no-fund
       - run: npm test
+      - name: Type-check the SDK and its tests
+        run: npm run typecheck
       - run: npm run build
       - name: Declarations compile on TypeScript 5 and 6
         run: ../../scripts/check-sdk-types.sh 5.9.3 6.0.3

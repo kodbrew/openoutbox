@@ -27,10 +27,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -98,7 +100,7 @@ type Message struct {
 // SendResult is the answer to Send.
 type SendResult struct {
 	MessageID string
-	Status    string // queued, test (test token: recorded, not sent) or suppressed
+	Status    string // queued, test (test token: recorded, not sent) or suppressed; unknown for a new status
 	Priority  Priority
 }
 
@@ -111,6 +113,10 @@ type SendResult struct {
 //   - a timeout of the HTTP client is Code "deadline_exceeded", Reason "timeout";
 //   - the caller's context ending is Code "canceled", Reason "canceled" or "deadline_exceeded". It is never retried,
 //     and errors.Is(err, context.Canceled) (or context.DeadlineExceeded) holds;
+//   - a redirect is Code and Reason "http_<status>" (for example "http_307"). Redirects are never followed, so the API
+//     key and the message never go to another URL, and they are not retried;
+//   - an answer the SDK cannot use (no message id, a time that does not parse) is Code "internal", Reason
+//     "invalid_response", not retried;
 //   - a Config that New refuses is Code "invalid_argument".
 type Error struct {
 	Code        string
@@ -134,8 +140,10 @@ func (e *Error) Unwrap() error { return e.err }
 // Config configures a Client.
 type Config struct {
 	// APIKey is the token secret: oobs_live_... or oobs_test_... (the kbms_ secrets of earlier releases are accepted).
-	// It never appears in fmt output of a Config.
-	APIKey string
+	// String, GoString, LogValue and the json:"-" tag keep it out of fmt, log/slog and encoding/json output of a
+	// Config. fmt cannot call methods on an unexported field, so a Config kept in an unexported field of your own
+	// struct is printed as is by %v: do not print such a struct.
+	APIKey string `json:"-"`
 	// BaseURL is the service's URL, for example https://mail.example.com. Required. It must use https, because the
 	// token travels in the Authorization header of every request; plain http is accepted only for localhost,
 	// 127.0.0.1 and ::1, or with AllowInsecureHTTP.
@@ -144,7 +152,7 @@ type Config struct {
 	// container network.
 	AllowInsecureHTTP bool
 	// HTTPClient makes the requests. Default: an http.Client with a DefaultTimeout timeout per attempt.
-	HTTPClient *http.Client
+	HTTPClient *http.Client `json:"-"`
 	// Retries is the number of extra attempts after the first for retryable failures. 0 means DefaultRetries; use
 	// DisableRetries for a single attempt.
 	Retries int
@@ -167,6 +175,22 @@ func (c Config) String() string {
 
 // GoString formats the Config like String, so %#v never prints the secret either.
 func (c Config) GoString() string { return c.String() }
+
+// LogValue makes log/slog print the Config with the API key redacted.
+func (c Config) LogValue() slog.Value {
+	key := ""
+	if c.APIKey != "" {
+		key = "[redacted]"
+	}
+	return slog.GroupValue(
+		slog.String("APIKey", key),
+		slog.String("BaseURL", c.BaseURL),
+		slog.Bool("AllowInsecureHTTP", c.AllowInsecureHTTP),
+		slog.Int("Retries", c.Retries),
+		slog.Bool("DisableRetries", c.DisableRetries),
+		slog.Duration("RetryBase", c.RetryBase),
+	)
+}
 
 // Client calls OpenOutbox. It is safe for concurrent use. It does not keep the API key in a field: fmt cannot print it.
 type Client struct {
@@ -201,9 +225,15 @@ func New(cfg Config) (*Client, error) {
 	if c.retryBase == 0 {
 		c.retryBase = DefaultRetryBase
 	}
-	hc := cfg.HTTPClient
-	if hc == nil {
-		hc = &http.Client{Timeout: DefaultTimeout}
+	hc := &http.Client{Timeout: DefaultTimeout}
+	if cfg.HTTPClient != nil {
+		h := *cfg.HTTPClient // a copy: the caller's client is left as it is
+		hc = &h
+	}
+	// An API never needs a redirect, and following one would send the API key (and on 307/308 the message) to
+	// another URL, even from https to http. Every redirect is an error instead.
+	hc.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+		return &redirectError{status: req.Response.StatusCode}
 	}
 	key := cfg.APIKey
 	auth := connect.UnaryInterceptorFunc(func(next connect.UnaryFunc) connect.UnaryFunc {
@@ -216,6 +246,18 @@ func New(cfg Config) (*Client, error) {
 	c.rpc = mailv1connect.NewMailServiceClient(hc, base, connect.WithInterceptors(auth))
 	return c, nil
 }
+
+// redirectError is what CheckRedirect returns: the redirect is not followed.
+type redirectError struct{ status int }
+
+func (e *redirectError) Error() string {
+	return fmt.Sprintf("openoutbox: redirect (HTTP %d) not followed", e.status)
+}
+
+// userinfo matches the user:password@ part of a URL, which an error message must not echo.
+var userinfo = regexp.MustCompile(`^((?:[^:/?#]+:)?//)?[^/?#]*@`)
+
+func withoutUserinfo(u string) string { return userinfo.ReplaceAllString(u, "$1") }
 
 func configError(reason, msg string) *Error {
 	return &Error{Code: "invalid_argument", Reason: reason, msg: msg}
@@ -238,12 +280,12 @@ func checkBaseURL(baseURL string, allowInsecureHTTP bool) (string, error) {
 	u, err := url.Parse(baseURL)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
 		return "", configError("base_url_format",
-			fmt.Sprintf("openoutbox: baseUrl must be an http(s) URL with a host, got %q", baseURL))
+			fmt.Sprintf("openoutbox: baseUrl must be an http(s) URL with a host, got %q", withoutUserinfo(baseURL)))
 	}
 	if u.Scheme == "http" && !allowInsecureHTTP && !loopbackHosts[strings.ToLower(u.Hostname())] {
 		return "", configError("insecure_base_url", fmt.Sprintf("openoutbox: baseUrl must use https, got %q. "+
 			"Plain http is allowed only for localhost, 127.0.0.1 and ::1, or when you opt in with "+
-			"AllowInsecureHTTP: true (for a private network only).", baseURL))
+			"AllowInsecureHTTP: true (for a private network only).", withoutUserinfo(baseURL)))
 	}
 	return strings.TrimRight(baseURL, "/"), nil
 }
@@ -262,6 +304,12 @@ var retryableCodes = map[string]bool{"unavailable": true, "deadline_exceeded": t
 func classify(ctx context.Context, err error) *Error {
 	if ctx.Err() != nil {
 		return canceled(ctx.Err())
+	}
+	// Checked before net.Error: the HTTP client wraps it in a *url.Error.
+	var re *redirectError
+	if errors.As(err, &re) {
+		code := fmt.Sprintf("http_%d", re.status)
+		return &Error{Code: code, Reason: code, err: err}
 	}
 	// A network error or a timeout of the HTTP client: no answer came from the service.
 	var ne net.Error
@@ -323,17 +371,44 @@ func addr(a Address) *mailv1.Address {
 	return &mailv1.Address{Email: a.Email, Name: a.Name}
 }
 
+// invalidResponse is the error for an answer the SDK cannot use. It is not retried: the server did answer.
+func invalidResponse(err error) *Error {
+	return &Error{Code: "internal", Reason: "invalid_response", err: err}
+}
+
+// parseTime reads an RFC 3339 time; "" is the zero time.
+func parseTime(s string) (time.Time, error) {
+	if s == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}, invalidResponse(err)
+	}
+	return t, nil
+}
+
+// statusName maps a message status. The zero value is "queued", like the other SDKs; a status this version does not
+// know is "unknown".
+func statusName(s mailv1.Status) string {
+	if n, ok := statusNames[s]; ok {
+		return n
+	}
+	return "unknown"
+}
+
 var statusNames = map[mailv1.Status]string{
-	mailv1.Status_STATUS_QUEUED:     "queued",
-	mailv1.Status_STATUS_SENDING:    "sending",
-	mailv1.Status_STATUS_SENT:       "sent",
-	mailv1.Status_STATUS_DELIVERED:  "delivered",
-	mailv1.Status_STATUS_BOUNCED:    "bounced",
-	mailv1.Status_STATUS_COMPLAINED: "complained",
-	mailv1.Status_STATUS_SUPPRESSED: "suppressed",
-	mailv1.Status_STATUS_REJECTED:   "rejected",
-	mailv1.Status_STATUS_FAILED:     "failed",
-	mailv1.Status_STATUS_TEST:       "test",
+	mailv1.Status_STATUS_UNSPECIFIED: "queued",
+	mailv1.Status_STATUS_QUEUED:      "queued",
+	mailv1.Status_STATUS_SENDING:     "sending",
+	mailv1.Status_STATUS_SENT:        "sent",
+	mailv1.Status_STATUS_DELIVERED:   "delivered",
+	mailv1.Status_STATUS_BOUNCED:     "bounced",
+	mailv1.Status_STATUS_COMPLAINED:  "complained",
+	mailv1.Status_STATUS_SUPPRESSED:  "suppressed",
+	mailv1.Status_STATUS_REJECTED:    "rejected",
+	mailv1.Status_STATUS_FAILED:      "failed",
+	mailv1.Status_STATUS_TEST:        "test",
 }
 
 // Send queues a message. Retries reuse one idempotency key, so a message is queued at most once.
@@ -370,9 +445,12 @@ func (c *Client) Send(ctx context.Context, m Message) (SendResult, error) {
 	if err != nil {
 		return SendResult{}, err
 	}
+	if res.Msg.MessageId == "" {
+		return SendResult{}, invalidResponse(errors.New("openoutbox: the answer has no message id"))
+	}
 	return SendResult{
 		MessageID: res.Msg.MessageId,
-		Status:    statusNames[res.Msg.Status],
+		Status:    statusName(res.Msg.Status),
 		Priority:  Priority(res.Msg.Priority),
 	}, nil
 }
@@ -386,9 +464,16 @@ type Event struct {
 	OccurredAt time.Time
 }
 
-func eventFromWire(e *mailv1.Event) Event {
-	t, _ := time.Parse(time.RFC3339Nano, e.OccurredAt)
-	return Event{EventID: e.EventId, MessageID: e.MessageId, Type: e.Type, Detail: e.Detail, OccurredAt: t}
+func eventsFromWire(events []*mailv1.Event) ([]Event, error) {
+	out := make([]Event, 0, len(events))
+	for _, e := range events {
+		t, err := parseTime(e.OccurredAt)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Event{EventID: e.EventId, MessageID: e.MessageId, Type: e.Type, Detail: e.Detail, OccurredAt: t})
+	}
+	return out, nil
 }
 
 // EventPage is a page of events and the cursor to pass next time.
@@ -399,19 +484,21 @@ type EventPage struct {
 }
 
 // ListEvents returns the application's message events after cursor (empty: from the oldest kept), oldest first, and
-// the cursor to pass next time. limit is 1 to 500. Needs scope read.
+// the cursor to pass next time. limit is 1 to 500. Needs scope read. On an error the page has no events and its
+// NextCursor is the cursor you passed, so a loop that stores NextCursor never loses its place.
 func (c *Client) ListEvents(ctx context.Context, cursor string, limit int) (EventPage, error) {
 	res, err := call(ctx, c, func() (*connect.Response[mailv1.ListEventsResponse], error) {
 		req := &mailv1.ListEventsRequest{After: cursor, Limit: int32(limit)}
 		return c.rpc.ListEvents(ctx, connect.NewRequest(req))
 	})
 	if err != nil {
-		return EventPage{}, err
+		return EventPage{NextCursor: cursor}, err
 	}
-	page := EventPage{Events: make([]Event, 0, len(res.Msg.Events)), NextCursor: res.Msg.NextCursor}
-	for _, e := range res.Msg.Events {
-		page.Events = append(page.Events, eventFromWire(e))
+	events, err := eventsFromWire(res.Msg.Events)
+	if err != nil {
+		return EventPage{NextCursor: cursor}, err
 	}
+	page := EventPage{Events: events, NextCursor: res.Msg.NextCursor}
 	if page.NextCursor == "" {
 		page.NextCursor = cursor
 	}
@@ -420,8 +507,10 @@ func (c *Client) ListEvents(ctx context.Context, cursor string, limit int) (Even
 
 // MessageInfo is a message's current state and event history, as GetMessage returns it.
 type MessageInfo struct {
-	MessageID       string
-	Status          string // queued, sending, sent, delivered, bounced, complained, suppressed, rejected, failed, test
+	MessageID string
+	// Status is queued, sending, sent, delivered, bounced, complained, suppressed, rejected, failed or test; unknown
+	// for a status this version of the SDK does not know.
+	Status          string
 	Priority        Priority
 	From            string
 	RecipientDomain string // the recipient's domain; the full address is not returned
@@ -445,21 +534,22 @@ func (c *Client) GetMessage(ctx context.Context, messageID string) (MessageInfo,
 	m := res.Msg.GetMessage()
 	out := MessageInfo{
 		MessageID:       m.GetMessageId(),
-		Status:          statusNames[m.GetStatus()],
+		Status:          statusName(m.GetStatus()),
 		Priority:        Priority(m.GetPriority()),
 		From:            m.GetFrom(),
 		RecipientDomain: m.GetRecipientDomain(),
 		OnBehalfOf:      m.GetOnBehalfOf(),
 		Tags:            m.GetTags(),
 		SESMessageID:    m.GetSesMessageId(),
-		Events:          make([]Event, 0, len(m.GetEvents())),
 	}
-	out.CreatedAt, _ = time.Parse(time.RFC3339Nano, m.GetCreatedAt())
-	if s := m.GetSentAt(); s != "" {
-		out.SentAt, _ = time.Parse(time.RFC3339Nano, s)
+	if out.CreatedAt, err = parseTime(m.GetCreatedAt()); err != nil {
+		return MessageInfo{}, err
 	}
-	for _, e := range m.GetEvents() {
-		out.Events = append(out.Events, eventFromWire(e))
+	if out.SentAt, err = parseTime(m.GetSentAt()); err != nil {
+		return MessageInfo{}, err
+	}
+	if out.Events, err = eventsFromWire(m.GetEvents()); err != nil {
+		return MessageInfo{}, err
 	}
 	return out, nil
 }
@@ -485,9 +575,11 @@ func (c *Client) GetSuppression(ctx context.Context, address string) ([]Suppress
 	out := make([]Suppression, 0, len(res.Msg.Suppressions))
 	for _, s := range res.Msg.Suppressions {
 		v := Suppression{SenderDomain: s.SenderDomain, Reason: s.Reason}
-		v.CreatedAt, _ = time.Parse(time.RFC3339Nano, s.CreatedAt)
-		if s.ExpiresAt != "" {
-			v.ExpiresAt, _ = time.Parse(time.RFC3339Nano, s.ExpiresAt)
+		if v.CreatedAt, err = parseTime(s.CreatedAt); err != nil {
+			return nil, err
+		}
+		if v.ExpiresAt, err = parseTime(s.ExpiresAt); err != nil {
+			return nil, err
 		}
 		out = append(out, v)
 	}

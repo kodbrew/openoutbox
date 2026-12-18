@@ -49,7 +49,7 @@ Addresses may be `"Name <a@b.c>"`, `"a@b.c"` or `{ email, name }`. `to` takes on
 | `apiKey` | required. `oobs_` or `kbms_` secret; the constructor throws `api_key_format` for anything else. |
 | `baseUrl` | required. Must be `https`, except for `localhost`, `127.0.0.1` and `::1`. |
 | `allowInsecureHttp` | `false`. `true` allows plain `http` to any host, for example `http://openoutbox:8080` on a private container network. |
-| `timeoutMs` | 10000 (one attempt) |
+| `timeoutMs` | 10000 (one attempt); must be above 0 |
 | `retries` | 3 extra attempts; `0` for a single attempt |
 | `retryBaseMs` | 200, then multiplied by 4 each time, with ±20 % jitter |
 | `fetch` | the global `fetch` |
@@ -119,7 +119,17 @@ Every failure throws `OpenOutboxError` with `code` (the Connect code), `reason` 
 [API errors](/sending/api/#errors)) and `unavailable` (true when the service could not be reached after the
 retries; nothing was queued twice). Network errors are `unavailable` / `unreachable` and timeouts
 `deadline_exceeded` / `timeout`. A 2xx answer that is not JSON (a proxy's page, a wrong `baseUrl`) is `internal` /
-`invalid_response` and is not retried.
+`invalid_response` and is not retried. Redirects are never followed: a 3xx is `http_<status>` (for example
+`http_307`) and is not retried. An HTTP error without a Connect error body maps like connect-go, with reason
+`http_<status>`: 400 `internal`, 401 `unauthenticated`, 403 `permission_denied`, 404 `unimplemented`,
+429/502/503/504 `unavailable` (retried), anything else `unknown` (retried).
+
+Every call takes an optional last argument `{ signal }`. An aborted signal ends the call and its retries with
+`canceled` / `canceled` (or `deadline_exceeded` for an `AbortSignal.timeout` signal):
+
+```ts
+await mail.send(message, { signal: AbortSignal.timeout(5_000) })
+```
 
 ```ts
 import { OpenOutboxError } from '@openoutbox/node'

@@ -53,9 +53,10 @@ public enum class Status {
     ;
 
     internal companion object {
-        // An absent status is the zero value; the TypeScript SDK reads it as queued.
+        // An absent status is the zero value, queued, and a status this version does not know is UNKNOWN: the same
+        // in every SDK.
         fun fromWire(s: String?): Status {
-            if (s == null) return QUEUED
+            if (s == null || s == "STATUS_UNSPECIFIED") return QUEUED
             val name = s.removePrefix("STATUS_")
             return entries.firstOrNull { it.name == name && it != UNKNOWN } ?: UNKNOWN
         }
@@ -290,11 +291,31 @@ public data class IdentitySender(
     val sendable: Boolean,
 )
 
+/** A token's mode. */
+public enum class Mode {
+    /** Sends mail. */
+    LIVE,
+
+    /** Records messages without sending them. */
+    TEST,
+
+    /** A mode this version of the SDK does not know. */
+    UNKNOWN,
+    ;
+
+    internal companion object {
+        fun fromWire(s: String?): Mode = when (s) {
+            "live" -> LIVE
+            "test" -> TEST
+            else -> UNKNOWN
+        }
+    }
+}
+
 /** Who the token is and which senders its application may use. */
 public data class Identity(
     val app: App,
-    /** live or test. */
-    val mode: String,
+    val mode: Mode,
     /** The token's scopes, as stored. */
     val scopes: List<String>,
     /** Null when the application has no default From. */

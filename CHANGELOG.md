@@ -15,6 +15,8 @@ The three SDKs now share names, defaults, error reasons, the retry policy and th
 Go SDK go from 0.2.1 to 0.3.0, the Kotlin SDK from 0.1.0 to 0.3.0 (its own [changelog](sdk/kotlin/CHANGELOG.md)). The
 server does not change. These are breaking changes for SDK users; the API on the wire is the same.
 
+> **Security:** Go SDK before 0.3.0 followed redirects. On a same-host https→http redirect, or a redirect to a subdomain, it sent the API key (and on 307/308 the message body) in cleartext. Upgrade. 0.3.0 refuses every redirect in all SDKs.
+
 #### Breaking: `https` only, unless you opt in
 
 `baseUrl` must use `https`, because the token travels in the `Authorization` header of every request. Plain `http` is
@@ -39,6 +41,9 @@ is now required in the npm package and the Go SDK; the old default `http://openo
 | `MailOptions` | `OpenOutboxOptions` |
 | `DEFAULT_BASE_URL` | removed; `baseUrl` is required |
 | `mail.events(cursor, limit)` returning `{ events, cursor }` | `mail.listEvents(cursor, limit)` returning `EventPage` `{ events, nextCursor }` |
+| options were not checked | `timeoutMs` must be finite and above 0, `retries` a whole number ≥ 0, `retryBaseMs` finite and ≥ 0; otherwise `invalid_argument` / `invalid_config` |
+| an unknown status leaked as a raw string | `Status` has `'unknown'`; an absent status is `'queued'` |
+| a `send` answer without `messageId` counted as success | `internal` / `invalid_response`, not retried |
 
 `parseAddress`, `AddressInput`, `Message`, `SendResult`, `MailEvent` and the other types keep their names.
 
@@ -53,12 +58,28 @@ is now required in the npm package and the Go SDK; the old default `http://openo
 | `Result` | `SendResult` |
 | `Events(ctx, cursor, limit) ([]Event, string, error)` | `ListEvents(ctx, cursor, limit) (EventPage, error)` with `Events` and `NextCursor` |
 | `Event.ID` | `Event.EventID` |
+| `ListEvents` error returned an empty cursor | the error comes with `EventPage{NextCursor: cursor}`, the cursor you passed |
+| an unknown or zero status was `""` | zero is `"queued"`, unknown is `"unknown"` |
+| a time that did not parse became the zero time | `internal` / `invalid_response` |
+| a `Send` answer without a message id counted as success | `internal` / `invalid_response`, not retried |
 | network error: `Reason` was the raw Go error text | `Code` `unavailable`, `Reason` `unreachable`; an `HTTPClient` timeout is `deadline_exceeded` / `timeout` |
 | the caller's `ctx` ending looked like an outage (`unavailable`, `Unavailable` true) | `Code` `canceled`, `Reason` `canceled` or `deadline_exceeded`, never retried, `errors.Is(err, context.Canceled)` holds |
 
+#### Breaking: every SDK
+
+- **Redirects are never followed.** A 3xx answer is an error with code and reason `http_<status>` (for example
+  `http_307`) and is not retried. The npm package used to follow them (resending the body on 307/308, and a 302 that
+  ended in `{}` counted as a success); the Go SDK too (see the Security note). Kotlin never followed them.
+- **HTTP errors without a Connect error body** map the way connect-go maps them, with reason `http_<status>`: 400
+  `internal`, 401 `unauthenticated`, 403 `permission_denied`, 404 `unimplemented`, 429/502/503/504 `unavailable`
+  (retried), anything else `unknown` (retried). The npm package and the Kotlin SDK used to give code `http_<status>`
+  (or `unavailable` for 5xx).
+
 #### Added
 
-- npm: `getMessage(messageId)`, like the Kotlin SDK. `VERSION`.
+- npm: `getMessage(messageId)`, like the Kotlin SDK. `VERSION`. Every call takes `{ signal }` (`CallOptions`): an
+  aborted signal ends the call and its retries with `canceled` / `canceled` (or `deadline_exceeded` for an
+  `AbortSignal.timeout` signal), like a cancelled context in Go.
 - Go: `Message.Headers` (`List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id`) and `Message.BypassSuppression`, so
   Go applications can send one-click unsubscribe headers; `GetMessage(ctx, messageID)`; `Version`,
   `DefaultRetries`, `DefaultRetryBase`, `DefaultTimeout`; doc comments on every exported name.
@@ -72,11 +93,16 @@ is now required in the npm package and the Go SDK; the old default `http://openo
   retried. It used to be retried four times and reported as `unavailable` / `unreachable`.
 - Go: `ListEvents` returns the cursor you passed when there are no new events, like the other SDKs.
 - Retry backoff has ±20 % jitter in every SDK, so clients that failed together do not retry in step.
+- npm: attachments are base64-encoded with `Buffer` when it is there (faster for large files).
+- npm: CI type-checks the tests too (`npm run typecheck`).
+- Error messages about `baseUrl` leave out a `user:password@` part in every SDK.
 
 #### Security
 
-- Go: `fmt` with `%v`, `%+v` or `%#v` no longer prints the API key: `Config` formats it as `[redacted]`, and `Client`
-  no longer keeps it in a field.
+- Go SDK before 0.3.0 followed redirects. On a same-host https→http redirect, or a redirect to a subdomain, it sent the API key (and on 307/308 the message body) in cleartext. Upgrade. 0.3.0 refuses every redirect in all SDKs.
+- Go: `Config` hides the API key from `fmt` (`%v`, `%+v`, `%#v`, `%s`), `encoding/json` (`json:"-"`) and `log/slog`
+  (`LogValue`), and `Client` no longer keeps it in a field. fmt cannot call methods on unexported fields, so a
+  `Config` kept in an unexported field of your own struct is still printed as is by `%v`.
 - npm and Go refuse a plain `http` `baseUrl` unless the host is loopback or you opt in (see above).
 
 #### npm package `openoutbox`

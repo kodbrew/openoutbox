@@ -92,6 +92,7 @@ public class OpenOutbox @JvmOverloads public constructor(
             }
         }
         val r = call("Send", body, WireSendResponse.serializer())
+        if (r.messageId.isEmpty()) throw OpenOutboxException("internal", "invalid_response", false)
         return SendResult(r.messageId, Status.fromWire(r.status), Priority.fromWire(r.priority))
     }
 
@@ -154,7 +155,7 @@ public class OpenOutbox @JvmOverloads public constructor(
         val r = call("GetIdentity", JsonObject(emptyMap()), WireGetIdentityResponse.serializer())
         return Identity(
             app = App(r.app?.slug ?: "", r.app?.name ?: ""),
-            mode = if (r.mode == "live") "live" else "test",
+            mode = Mode.fromWire(r.mode),
             scopes = r.scopes,
             defaultFrom = r.defaultFrom?.let { DefaultFrom(it.address, it.name) },
             senders = r.senders.map {
@@ -208,12 +209,16 @@ public class OpenOutbox @JvmOverloads public constructor(
         public fun getIdentity(): Identity = block { this@OpenOutbox.getIdentity() }
 
         // runBlocking throws InterruptedException when the waiting thread is interrupted. Report it as one
-        // OpenOutboxException (Java callers catch only that) and keep the interrupt flag set.
+        // OpenOutboxException (Java callers catch only that) and set the interrupt flag again on this, the caller's,
+        // thread; the same for an interrupt the transport reported.
         private fun <T> block(f: suspend () -> T): T = try {
             runBlocking { f() }
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
             throw interrupted(e)
+        } catch (e: OpenOutboxException) {
+            if (e.cause is InterruptedException) Thread.currentThread().interrupt()
+            throw e
         }
     }
 }

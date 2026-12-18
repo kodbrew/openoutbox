@@ -103,28 +103,47 @@ internal class Transport(
                 val text = runInterruptible(Dispatchers.IO) { response.body().use { readLimited(it) } }
                 response.statusCode() to text
             }
+        } catch (e: ResponseTooLarge) {
+            // The server did answer; asking again would get the same answer.
+            return Outcome.Failed("internal", "response_too_large", e)
         } catch (e: IOException) {
             return Outcome.Failed("unavailable", "unreachable", e)
         } catch (e: InterruptedException) {
-            // An interrupt asks the thread to stop: keep the flag for the caller and do not retry.
-            Thread.currentThread().interrupt()
+            // An interrupt asks the thread to stop: do not retry. Blocking restores the flag on the caller's thread.
             throw interrupted(e)
         } ?: return Outcome.Failed("deadline_exceeded", "timeout")
         val (status, text) = res
         if (status in 200..299) return Outcome.Ok(text)
+        // Redirects are never followed (see the client builder), and a 3xx is not retried.
+        if (status in 300..399) return Outcome.Failed("http_$status", "http_$status")
         val err = try {
             json.parseToJsonElement(text) as? JsonObject
         } catch (e: Exception) {
             null
         }
-        if (err == null) {
-            return Outcome.Failed(if (status >= 500) "unavailable" else "http_$status", "http_$status")
-        }
-        val code = (err["code"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "http_$status"
+        val code = (err?.get("code") as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: return Outcome.Failed(codeForHttpStatus(status), "http_$status")
         val reason = (err["message"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: ""
         return Outcome.Failed(code, reason)
     }
 }
+
+/** How connect-go maps an HTTP status without a Connect error body to a code; the same table in every SDK. */
+internal fun codeForHttpStatus(status: Int): String = when (status) {
+    400 -> "internal"
+    401 -> "unauthenticated"
+    403 -> "permission_denied"
+    404 -> "unimplemented"
+    429, 502, 503, 504 -> "unavailable"
+    else -> "unknown"
+}
+
+private class ResponseTooLarge : IOException("openoutbox: response larger than $MAX_BODY_BYTES bytes")
+
+private val USERINFO = Regex("^((?:[^:/?#]+:)?//)?[^/?#]*@")
+
+/** The URL without its user:password@ part, which an error message must not echo. */
+internal fun withoutUserinfo(url: String): String = USERINFO.replace(url, "$1")
 
 private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "::1", "[::1]")
 
@@ -133,18 +152,19 @@ private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "::1", "[::1]")
  * network in cleartext by mistake. Returns true for https.
  */
 internal fun checkBaseUrl(baseUrl: String, allowInsecureHttp: Boolean): Boolean {
+    val shown = withoutUserinfo(baseUrl)
     val uri = try {
         URI(baseUrl)
     } catch (e: Exception) {
-        throw IllegalArgumentException("openoutbox: baseUrl must be an http(s) URL with a host, got \"$baseUrl\"", e)
+        throw IllegalArgumentException("openoutbox: baseUrl must be an http(s) URL with a host, got \"$shown\"")
     }
     val scheme = uri.scheme?.lowercase()
     val host = uri.host?.lowercase()
     require((scheme == "https" || scheme == "http") && !host.isNullOrEmpty()) {
-        "openoutbox: baseUrl must be an http(s) URL with a host, got \"$baseUrl\""
+        "openoutbox: baseUrl must be an http(s) URL with a host, got \"$shown\""
     }
     require(scheme == "https" || allowInsecureHttp || host in LOOPBACK_HOSTS) {
-        "openoutbox: baseUrl must use https, got \"$baseUrl\". Plain http is allowed only for localhost, 127.0.0.1 " +
+        "openoutbox: baseUrl must use https, got \"$shown\". Plain http is allowed only for localhost, 127.0.0.1 " +
             "and ::1, or when you opt in with allowInsecureHttp = true (for a private network only)."
     }
     return scheme == "https"
@@ -178,7 +198,7 @@ private fun readLimited(input: InputStream): String {
     while (true) {
         val n = input.read(buf)
         if (n < 0) break
-        if (out.size() + n > MAX_BODY_BYTES) throw IOException("openoutbox: response larger than $MAX_BODY_BYTES bytes")
+        if (out.size() + n > MAX_BODY_BYTES) throw ResponseTooLarge()
         out.write(buf, 0, n)
     }
     return out.toString("UTF-8")

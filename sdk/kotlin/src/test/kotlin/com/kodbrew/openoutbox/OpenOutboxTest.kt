@@ -111,6 +111,10 @@ class OpenOutboxTest {
     @Test
     fun `statuses map from the wire`() {
         assertEquals(Status.QUEUED, Status.fromWire(null))
+        assertEquals(Status.QUEUED, Status.fromWire("STATUS_UNSPECIFIED"))
+        assertEquals(Mode.LIVE, Mode.fromWire("live"))
+        assertEquals(Mode.UNKNOWN, Mode.fromWire("staging"))
+        assertEquals(Mode.UNKNOWN, Mode.fromWire(""))
         assertEquals(Status.SUPPRESSED, Status.fromWire("STATUS_SUPPRESSED"))
         assertEquals(Status.TEST, Status.fromWire("STATUS_TEST"))
         assertEquals(Status.UNKNOWN, Status.fromWire("STATUS_NEW_ONE"))
@@ -217,7 +221,7 @@ class OpenOutboxTest {
             assertEquals("/openoutbox.v1.MailService/GetIdentity", srv.requests.single().path)
             assertEquals("{}", srv.requests.single().body)
             assertEquals(App("shop", "Shop"), id.app)
-            assertEquals("live", id.mode)
+            assertEquals(Mode.LIVE, id.mode)
             assertEquals(listOf("send", "read"), id.scopes)
             assertEquals(DefaultFrom("no-reply@shop.example", "Shop"), id.defaultFrom)
             assertEquals(
@@ -233,7 +237,7 @@ class OpenOutboxTest {
         StubServer { StubServer.Reply(200, """{"app":{"slug":"s"},"mode":"test"}""") }.use { srv ->
             val id = client(srv).getIdentity()
             assertNull(id.defaultFrom)
-            assertEquals("test", id.mode)
+            assertEquals(Mode.TEST, id.mode)
             assertTrue(id.senders.isEmpty())
         }
     }
@@ -304,25 +308,81 @@ class OpenOutboxTest {
     }
 
     @Test
-    fun `an answer without a Connect error body maps like the TypeScript SDK`() {
-        StubServer { StubServer.Reply(502, "<html>bad gateway</html>", contentType = "text/html") }.use { srv ->
-            val e = assertThrows(OpenOutboxException::class.java) { runBlocking { client(srv, retries = 1).getIdentity() } }
-            assertEquals("unavailable", e.code)
-            assertEquals("http_502", e.reason)
-            assertTrue(e.unavailable)
-            assertEquals(2, srv.requests.size)
+    fun `an answer without a Connect error body maps like connect-go`() {
+        // status, content type, body, code, retried
+        val cases = listOf(
+            listOf(400, "text/html", "<p>bad</p>", "internal", false),
+            listOf(400, "application/json", "{}", "internal", false),
+            listOf(401, "text/plain", "no", "unauthenticated", false),
+            listOf(403, "text/plain", "no", "permission_denied", false),
+            listOf(404, "text/plain", "not here", "unimplemented", false),
+            listOf(429, "text/plain", "slow down", "unavailable", true),
+            listOf(500, "text/plain", "oops", "unknown", true),
+            listOf(502, "text/html", "<html>bad gateway</html>", "unavailable", true),
+            listOf(503, "text/plain", "down", "unavailable", true),
+            listOf(504, "text/plain", "slow", "unavailable", true),
+            listOf(418, "text/plain", "teapot", "unknown", true),
+        )
+        for ((status, type, body, code, retried) in cases) {
+            StubServer { StubServer.Reply(status as Int, body as String, contentType = type as String) }.use { srv ->
+                val e = assertThrows(OpenOutboxException::class.java) { runBlocking { client(srv, retries = 1).getIdentity() } }
+                assertEquals(code, e.code, "$status")
+                assertEquals("http_$status", e.reason, "$status")
+                assertEquals(retried, e.unavailable, "$status")
+                assertEquals(if (retried == true) 2 else 1, srv.requests.size, "$status")
+            }
         }
-        StubServer { StubServer.Reply(404, "not here", contentType = "text/plain") }.use { srv ->
-            val e = assertThrows(OpenOutboxException::class.java) { runBlocking { client(srv).getIdentity() } }
-            assertEquals("http_404", e.code)
-            assertEquals("http_404", e.reason)
+    }
+
+    @Test
+    fun `redirects of every kind are not followed and not retried`() {
+        StubServer { StubServer.Reply(200, SEND_OK) }.use { target ->
+            for ((status, location) in listOf(302 to target.url, 307 to target.url, 308 to "http://api.localhost:1")) {
+                StubServer { StubServer.Reply(status, headers = mapOf("Location" to location + "/x")) }.use { srv ->
+                    val e = assertThrows(OpenOutboxException::class.java) {
+                        runBlocking { client(srv).send(Message(listOf(Address("a@example.com")), "s", text = "t")) }
+                    }
+                    assertEquals("http_$status", e.code)
+                    assertEquals("http_$status", e.reason)
+                    assertFalse(e.unavailable)
+                    assertEquals(1, srv.requests.size)
+                }
+            }
+            assertEquals(0, target.requests.size)
+        }
+    }
+
+    @Test
+    fun `an oversized answer is not retried`() {
+        val big = "{\"messageId\":\"" + "x".repeat((16 shl 20) + 10) + "\"}"
+        StubServer { StubServer.Reply(200, big) }.use { srv ->
+            val e = assertThrows(OpenOutboxException::class.java) {
+                runBlocking { client(srv).send(Message(listOf(Address("a@example.com")), "s", text = "t")) }
+            }
+            assertEquals("internal", e.code)
+            assertEquals("response_too_large", e.reason)
             assertFalse(e.unavailable)
             assertEquals(1, srv.requests.size)
         }
-        StubServer { StubServer.Reply(400, "{}") }.use { srv ->
-            val e = assertThrows(OpenOutboxException::class.java) { runBlocking { client(srv).getIdentity() } }
-            assertEquals("http_400", e.code)
-            assertEquals("", e.reason)
+    }
+
+    @Test
+    fun `a send answer without messageId is invalid_response`() {
+        StubServer { StubServer.Reply(200, """{"status":"STATUS_QUEUED"}""") }.use { srv ->
+            val e = assertThrows(OpenOutboxException::class.java) {
+                runBlocking { client(srv).send(Message(listOf(Address("a@example.com")), "s", text = "t")) }
+            }
+            assertEquals("internal", e.code)
+            assertEquals("invalid_response", e.reason)
+            assertEquals(1, srv.requests.size)
+        }
+    }
+
+    @Test
+    fun `errors do not echo the userinfo of baseUrl`() {
+        for (url in listOf("http://user:pa55@openoutbox:8080", "ftp://user:pa55@mail.example.com")) {
+            val e = assertThrows(IllegalArgumentException::class.java) { OpenOutbox(url, "oobs_test_x") }
+            assertFalse(e.message!!.contains("pa55") || e.message!!.contains("user"), e.message)
         }
     }
 

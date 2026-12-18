@@ -1,14 +1,18 @@
 package openoutbox_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +31,8 @@ type fake struct {
 	auth     []string
 	ua       []string
 	last     *mailv1.SendRequest
+	resp     *mailv1.SendResponse // answer to Send instead of the default
+	badTime  bool                 // GetMessage answers with a time that does not parse
 	err      error
 	block    chan struct{} // when set, Send waits for it (or the request's end) before answering
 }
@@ -54,6 +60,9 @@ func (f *fake) Send(ctx context.Context, r *connect.Request[mailv1.SendRequest])
 	if f.failures > 0 {
 		f.failures--
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store unavailable"))
+	}
+	if f.resp != nil {
+		return connect.NewResponse(f.resp), nil
 	}
 	return connect.NewResponse(&mailv1.SendResponse{
 		MessageId: "m1",
@@ -332,6 +341,9 @@ func (f *fake) GetMessage(_ context.Context, r *connect.Request[mailv1.GetMessag
 	if f.err != nil {
 		return nil, f.err
 	}
+	if f.badTime {
+		return connect.NewResponse(&mailv1.GetMessageResponse{Message: &mailv1.Message{MessageId: "m1", CreatedAt: "yesterday"}}), nil
+	}
 	return connect.NewResponse(&mailv1.GetMessageResponse{Message: &mailv1.Message{
 		MessageId:       r.Msg.MessageId,
 		Status:          mailv1.Status_STATUS_DELIVERED,
@@ -387,6 +399,9 @@ func (f *fake) ListEvents(_ context.Context, r *connect.Request[mailv1.ListEvent
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keys = append(f.keys, fmt.Sprintf("%s/%d", r.Msg.After, r.Msg.Limit))
+	if f.err != nil {
+		return nil, f.err
+	}
 	if r.Msg.After == "43" {
 		return connect.NewResponse(&mailv1.ListEventsResponse{}), nil // nothing new
 	}
@@ -575,5 +590,129 @@ func TestCallerCancelIsCanceledAndNotRetried(t *testing.T) {
 	}
 	if f2.attempts() != 1 {
 		t.Fatalf("backoff: attempts = %d", f2.attempts())
+	}
+}
+
+func TestListEventsKeepsTheCursorOnError(t *testing.T) {
+	f := &fake{err: connect.NewError(connect.CodePermissionDenied, errors.New("missing_scope_read"))}
+	page, err := client(t, f).ListEvents(context.Background(), "41", 100)
+	if err == nil || page.NextCursor != "41" || len(page.Events) != 0 {
+		t.Fatalf("page = %+v, err = %v", page, err)
+	}
+}
+
+func TestSendWithoutMessageIDIsInvalidResponse(t *testing.T) {
+	f := &fake{resp: &mailv1.SendResponse{Status: mailv1.Status_STATUS_QUEUED}}
+	_, err := client(t, f).Send(context.Background(), msg())
+	var e *openoutbox.Error
+	if !errors.As(err, &e) || e.Code != "internal" || e.Reason != "invalid_response" || e.Unavailable || f.attempts() != 1 {
+		t.Fatalf("err = %#v, attempts %d", err, f.attempts())
+	}
+}
+
+func TestStatusZeroIsQueuedAndUnknownIsUnknown(t *testing.T) {
+	f := &fake{resp: &mailv1.SendResponse{MessageId: "m1"}}
+	res, err := client(t, f).Send(context.Background(), msg())
+	if err != nil || res.Status != "queued" {
+		t.Fatalf("zero status: %+v, %v", res, err)
+	}
+	f = &fake{resp: &mailv1.SendResponse{MessageId: "m1", Status: mailv1.Status(99)}}
+	res, err = client(t, f).Send(context.Background(), msg())
+	if err != nil || res.Status != "unknown" {
+		t.Fatalf("unknown status: %+v, %v", res, err)
+	}
+}
+
+func TestATimeThatDoesNotParseIsInvalidResponse(t *testing.T) {
+	f := &fake{badTime: true}
+	_, err := client(t, f).GetMessage(context.Background(), "m1")
+	var e *openoutbox.Error
+	if !errors.As(err, &e) || e.Code != "internal" || e.Reason != "invalid_response" || f.attempts() != 1 {
+		t.Fatalf("err = %#v, attempts %d", err, f.attempts())
+	}
+}
+
+func TestConfigKeepsTheAPIKeyOutOfJSONAndSlog(t *testing.T) {
+	cfg := openoutbox.Config{APIKey: "oobs_live_s3cr3t-never-printed", BaseURL: "https://mail.example.com"}
+	b, err := json.Marshal(cfg)
+	if err != nil || bytes.Contains(b, []byte("s3cr3t")) {
+		t.Errorf("json = %s, %v", b, err)
+	}
+	var buf bytes.Buffer
+	slog.New(slog.NewJSONHandler(&buf, nil)).Info("config", "cfg", cfg)
+	slog.New(slog.NewTextHandler(&buf, nil)).Info("config", "cfg", cfg)
+	if out := buf.String(); strings.Contains(out, "s3cr3t") || !strings.Contains(out, "[redacted]") {
+		t.Errorf("slog = %s", out)
+	}
+	// An exported field of another struct is formatted with Config's own methods. (fmt cannot call methods on an
+	// unexported field, so a Config in an unexported field is printed raw; the APIKey doc says so.)
+	wrapper := struct{ Mail openoutbox.Config }{cfg}
+	for _, verb := range []string{"%v", "%+v", "%#v"} {
+		if out := fmt.Sprintf(verb, wrapper); strings.Contains(out, "s3cr3t") {
+			t.Errorf("%s of a struct holding Config prints the key: %s", verb, out)
+		}
+	}
+}
+
+func TestErrorsDoNotEchoUserinfo(t *testing.T) {
+	for _, u := range []string{"http://user:pa55@openoutbox:8080", "ftp://user:pa55@mail.example.com"} {
+		_, err := openoutbox.New(openoutbox.Config{APIKey: "oobs_test_x", BaseURL: u})
+		if err == nil || strings.Contains(err.Error(), "pa55") || strings.Contains(err.Error(), "user") {
+			t.Errorf("%s: err = %v", u, err)
+		}
+	}
+}
+
+// redirector answers every request with status and Location, and counts the requests.
+func redirector(t *testing.T, status int, location string, tlsServer bool) (*httptest.Server, *atomic.Int32) {
+	t.Helper()
+	n := new(atomic.Int32)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		http.Redirect(w, r, location+r.URL.Path, status)
+	})
+	var srv *httptest.Server
+	if tlsServer {
+		srv = httptest.NewTLSServer(h)
+	} else {
+		srv = httptest.NewServer(h)
+	}
+	t.Cleanup(srv.Close)
+	return srv, n
+}
+
+func TestRedirectsAreNeverFollowed(t *testing.T) {
+	f := &fake{}
+	target := serve(t, f) // a working service: it must never be called
+	cases := []struct {
+		name     string
+		status   int
+		location string
+		tls      bool
+	}{
+		{"https to http, 307", http.StatusTemporaryRedirect, target, true},
+		{"302", http.StatusFound, target, false},
+		{"subdomain, 308", http.StatusPermanentRedirect, "http://api.localhost:1", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, hits := redirector(t, tc.status, tc.location, tc.tls)
+			cfg := openoutbox.Config{BaseURL: srv.URL}
+			if tc.tls {
+				cfg.HTTPClient = srv.Client()
+			}
+			_, err := newClient(t, cfg).Send(context.Background(), msg())
+			want := fmt.Sprintf("http_%d", tc.status)
+			var e *openoutbox.Error
+			if !errors.As(err, &e) || e.Code != want || e.Reason != want || e.Unavailable {
+				t.Fatalf("err = %#v", err)
+			}
+			if hits.Load() != 1 || f.attempts() != 0 {
+				t.Fatalf("redirector hits %d, target hits %d", hits.Load(), f.attempts())
+			}
+			if tc.tls && srv.Client().CheckRedirect != nil {
+				t.Fatal("New changed the caller's http.Client")
+			}
+		})
 	}
 }
