@@ -2,7 +2,26 @@
 
 Changes to the Kotlin/JVM SDK, `com.kodbrew:openoutbox` (this directory). It has its own version and its own tag, `sdk-kotlin-vX.Y.Z`.
 
-## 0.1.0 (unreleased)
+## 0.3.0 (unreleased)
+
+Aligned with the TypeScript and Go SDKs, which move to 0.3.0 at the same time.
+
+### Breaking
+
+- Java: `OpenOutboxException.getUnavailable()` is now `isUnavailable()`. Kotlin code still reads `e.unavailable`.
+- A blocking call whose thread is interrupted no longer counts as `unavailable` / `unreachable` and is no longer
+  retried: it throws `OpenOutboxException` with code `canceled`, reason `interrupted`, and the thread's interrupt flag
+  stays set.
+
+### Changed
+
+- Retry backoff has ±20 % jitter, the same policy in every SDK.
+- One timeout per attempt (`timeoutMillis`, covering the whole attempt including the body) instead of two.
+- The User-Agent is `openoutbox-kotlin/<version>`; `OpenOutbox.VERSION` holds the version.
+- The plain-http error message is the same in every SDK and says how to opt in with `allowInsecureHttp = true`.
+  Messages of `IllegalArgumentException` from the constructor start with `openoutbox:`.
+
+## 0.1.0
 
 First release. Kotlin and Java, Java 11 or newer.
 

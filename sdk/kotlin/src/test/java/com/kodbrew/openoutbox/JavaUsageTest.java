@@ -86,7 +86,7 @@ class JavaUsageTest {
             } catch (OpenOutboxException e) {
                 assertEquals("permission_denied", e.getCode());
                 assertEquals("sender_not_allowed", e.getReason());
-                assertFalse(e.getUnavailable());
+                assertFalse(e.isUnavailable());
                 assertNull(e.getCause());
             }
         }

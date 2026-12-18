@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "com.kodbrew"
-version = "0.1.0"
+version = "0.3.0"
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
@@ -42,6 +42,8 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+    // The SDK's VERSION constant must match this build's version (a test checks it).
+    systemProperty("openoutbox.version", version.toString())
     // The live-server tests run only when OPENOUTBOX_IT_URL and OPENOUTBOX_IT_KEY are set.
     listOf("OPENOUTBOX_IT_URL", "OPENOUTBOX_IT_KEY", "OPENOUTBOX_IT_FROM").forEach { name ->
         System.getenv(name)?.let { environment(name, it) }

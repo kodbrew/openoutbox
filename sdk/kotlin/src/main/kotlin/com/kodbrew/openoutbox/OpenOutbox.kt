@@ -23,11 +23,13 @@ import java.util.Base64
  * The client speaks the Connect protocol's JSON form over `java.net.http`. Each attempt times out after
  * [timeoutMillis] (default 10 000). Network errors, timeouts and the codes `unavailable`, `deadline_exceeded`,
  * `unknown` and `aborted` are retried [retries] times (default 3), after [retryBaseMillis] (default 200), then four
- * times longer each time. A retry of [send] reuses the idempotency key, so a message is queued at most once. Every
- * failure is an [OpenOutboxException]. The client never logs. From Java, use [blocking].
+ * times longer each time, with ±20 % jitter. A retry of [send] reuses the idempotency key, so a message is queued at
+ * most once. Every failure is an [OpenOutboxException]. The client never logs. From Java, use [blocking].
  *
  * [baseUrl] must use https; plain http is refused unless the host is localhost, 127.0.0.1 or ::1, or
- * [allowInsecureHttp] is true. Redirects are never followed.
+ * [allowInsecureHttp] is true. Redirects are never followed. A blocking call whose thread is interrupted throws
+ * [OpenOutboxException] with code `canceled` and reason `interrupted`, keeps the thread's interrupt flag and is not
+ * retried.
  *
  * @throws IllegalArgumentException when [baseUrl] or [apiKey] is not valid.
  */
@@ -40,6 +42,11 @@ public class OpenOutbox @JvmOverloads public constructor(
     retryBaseMillis: Long = DEFAULT_RETRY_BASE_MILLIS,
 ) {
     private val http: Transport
+
+    public companion object {
+        /** This SDK's version. It is sent in the User-Agent header. */
+        public const val VERSION: String = "0.3.0"
+    }
 
     init {
         checkApiKey(apiKey)
@@ -176,30 +183,38 @@ public class OpenOutbox @JvmOverloads public constructor(
     public inner class Blocking internal constructor() {
         /** See [OpenOutbox.send]. */
         @Throws(OpenOutboxException::class)
-        public fun send(message: Message): SendResult = runBlocking { this@OpenOutbox.send(message) }
+        public fun send(message: Message): SendResult = block { this@OpenOutbox.send(message) }
 
         /** See [OpenOutbox.getMessage]. */
         @Throws(OpenOutboxException::class)
-        public fun getMessage(messageId: String): MessageInfo = runBlocking { this@OpenOutbox.getMessage(messageId) }
+        public fun getMessage(messageId: String): MessageInfo = block { this@OpenOutbox.getMessage(messageId) }
 
         /** See [OpenOutbox.listEvents]. */
         @JvmOverloads
         @Throws(OpenOutboxException::class)
         public fun listEvents(cursor: String = "", limit: Int = 100): EventPage =
-            runBlocking { this@OpenOutbox.listEvents(cursor, limit) }
+            block { this@OpenOutbox.listEvents(cursor, limit) }
 
         /** See [OpenOutbox.getSuppression]. */
         @Throws(OpenOutboxException::class)
-        public fun getSuppression(address: String): List<Suppression> =
-            runBlocking { this@OpenOutbox.getSuppression(address) }
+        public fun getSuppression(address: String): List<Suppression> = block { this@OpenOutbox.getSuppression(address) }
 
         /** See [OpenOutbox.removeSuppression]. */
         @Throws(OpenOutboxException::class)
-        public fun removeSuppression(address: String): Int = runBlocking { this@OpenOutbox.removeSuppression(address) }
+        public fun removeSuppression(address: String): Int = block { this@OpenOutbox.removeSuppression(address) }
 
         /** See [OpenOutbox.getIdentity]. */
         @Throws(OpenOutboxException::class)
-        public fun getIdentity(): Identity = runBlocking { this@OpenOutbox.getIdentity() }
+        public fun getIdentity(): Identity = block { this@OpenOutbox.getIdentity() }
+
+        // runBlocking throws InterruptedException when the waiting thread is interrupted. Report it as one
+        // OpenOutboxException (Java callers catch only that) and keep the interrupt flag set.
+        private fun <T> block(f: suspend () -> T): T = try {
+            runBlocking { f() }
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw interrupted(e)
+        }
     }
 }
 

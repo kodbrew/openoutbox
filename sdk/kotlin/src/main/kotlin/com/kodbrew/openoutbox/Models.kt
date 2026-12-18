@@ -309,11 +309,13 @@ public data class Identity(
  * retries: the caller may try again later, and a message is never queued twice.
  *
  * Network errors and timeouts are wrapped too (code `unavailable` or `deadline_exceeded`), with the original
- * exception as [cause].
+ * exception as [cause]. An interrupted blocking call is code `canceled`, reason `interrupted`. From Java, read
+ * [unavailable] with `isUnavailable()`.
  */
 public class OpenOutboxException @JvmOverloads public constructor(
     public val code: String,
     public val reason: String,
+    @get:JvmName("isUnavailable")
     public val unavailable: Boolean,
     cause: Throwable? = null,
 ) : Exception("openoutbox: $code: $reason", cause)

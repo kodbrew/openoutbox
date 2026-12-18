@@ -5,7 +5,7 @@ Server-side client for [OpenOutbox](https://github.com/kodbrew/openoutbox#readme
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("com.kodbrew:openoutbox:0.1.0")
+    implementation("com.kodbrew:openoutbox:0.3.0")
 }
 ```
 
@@ -14,9 +14,11 @@ dependencies {
 <dependency>
   <groupId>com.kodbrew</groupId>
   <artifactId>openoutbox</artifactId>
-  <version>0.1.0</version>
+  <version>0.3.0</version>
 </dependency>
 ```
+
+Version 0.3.0 appears on Maven Central once it is released; until then use 0.1.0, the current release.
 
 Java 11 or newer. It uses the JDK's `java.net.http` client. Dependencies: `kotlinx-serialization-json` and `kotlinx-coroutines-core`.
 
@@ -68,7 +70,7 @@ try {
             .build());
     System.out.println(res.getMessageId() + " " + res.getStatus());
 } catch (OpenOutboxException e) {
-    if (e.getUnavailable()) {
+    if (e.isUnavailable()) {
         // the service could not be reached: try again later with the same idempotency key
     } else if (e.getReason().equals("hourly_limit")) {
         // try again later
@@ -97,17 +99,17 @@ Times are RFC 3339 strings, as the server sends them. `getSuppression` and `remo
 Every failure of a call is an `OpenOutboxException` with:
 - `code`: the Connect code, such as `invalid_argument`, `permission_denied`, `resource_exhausted` or `unavailable`;
 - `reason`: the service's machine-readable reason, such as `sender_not_allowed`, `domain_not_ready` or `hourly_limit` (see the [API errors](https://kodbrew.github.io/openoutbox/sending/api/#errors));
-- `unavailable`: true when the service could not be reached, or kept answering with a retryable code, after the retries. Nothing was queued twice; try again later.
+- `unavailable` (`isUnavailable()` from Java): true when the service could not be reached, or kept answering with a retryable code, after the retries. Nothing was queued twice; try again later.
 
-Network errors and timeouts are wrapped too: `code` is `unavailable` (reason `unreachable`) or `deadline_exceeded` (reason `timeout`), and `cause` holds the original exception. There is no separate `IOException`. An answer the SDK cannot decode is `internal` / `invalid_response`.
+Network errors and timeouts are wrapped too: `code` is `unavailable` (reason `unreachable`) or `deadline_exceeded` (reason `timeout`), and `cause` holds the original exception. There is no separate `IOException`. An answer the SDK cannot decode is `internal` / `invalid_response`. A blocking call whose thread is interrupted throws `canceled` / `interrupted`, keeps the thread's interrupt flag set and is not retried; a cancelled coroutine is cancelled as usual.
 
-Each attempt times out after 10 seconds. Network errors, timeouts and the codes `unavailable`, `deadline_exceeded`, `unknown` and `aborted` are retried 3 times, after 200 ms, then 800 ms, then 3.2 s. Other codes are never retried. A retry of `send` sends the same idempotency key, so a message is queued at most once. Change the defaults with the constructor's `timeoutMillis`, `retries` and `retryBaseMillis`.
+Each attempt times out after 10 seconds. Network errors, timeouts and the codes `unavailable`, `deadline_exceeded`, `unknown` and `aborted` are retried 3 times, after about 200 ms, then 800 ms, then 3.2 s (±20 % jitter, so clients do not retry in step). Other codes are never retried. A retry of `send` sends the same idempotency key, so a message is queued at most once. Change the defaults with the constructor's `timeoutMillis`, `retries` and `retryBaseMillis`.
 
 The constructor throws `IllegalArgumentException` for a token that does not start with `oobs_live_` or `oobs_test_` (the `kbms_` secrets of earlier releases are accepted too), and for a `baseUrl` it does not accept (see below). `send` throws `OpenOutboxException` (`invalid_argument` / `invalid_idempotency_key`) before sending when the idempotency key is not 1 to 128 printable ASCII characters.
 
 ## https only
 
-`baseUrl` must use `https`: the token travels in the `Authorization` header of every request. Plain `http` is refused unless the host is `localhost`, `127.0.0.1` or `::1`, or you pass `allowInsecureHttp = true` (for example for `http://openoutbox:8080` on a private container network). Redirects are never followed: a 3xx answer is an error, so the token never goes to another URL.
+`baseUrl` must use `https`: the token travels in the `Authorization` header of every request. Plain `http` is refused unless the host is `localhost`, `127.0.0.1` or `::1`, or you opt in with `allowInsecureHttp = true` (for example for `http://openoutbox:8080` on a private container network). The TypeScript and Go SDKs follow the same rule, with `allowInsecureHttp` and `AllowInsecureHTTP`. Redirects are never followed: a 3xx answer is an error, so the token never goes to another URL.
 
 ## Privacy
 

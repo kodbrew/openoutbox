@@ -387,7 +387,11 @@ class OpenOutboxTest {
     @Test
     fun `plain http is refused except for loopback or with the opt-in`() {
         val err = assertThrows(IllegalArgumentException::class.java) { OpenOutbox("http://mail.example.com", "oobs_test_x") }
-        assertTrue(err.message!!.contains("https"), err.message)
+        assertEquals(
+            "openoutbox: baseUrl must use https, got \"http://mail.example.com\". Plain http is allowed only for " +
+                "localhost, 127.0.0.1 and ::1, or when you opt in with allowInsecureHttp = true (for a private network only).",
+            err.message,
+        )
         assertThrows(IllegalArgumentException::class.java) { OpenOutbox("http://openoutbox:8080", "oobs_test_x") }
         assertThrows(IllegalArgumentException::class.java) { OpenOutbox("ftp://mail.example.com", "oobs_test_x") }
         assertThrows(IllegalArgumentException::class.java) { OpenOutbox("mail.example.com", "oobs_test_x") }
@@ -398,6 +402,61 @@ class OpenOutboxTest {
         OpenOutbox("http://127.0.0.1:8080/", "oobs_test_x")
         OpenOutbox("http://[::1]:8080", "oobs_test_x")
         OpenOutbox("http://openoutbox:8080", "oobs_test_x", allowInsecureHttp = true)
+    }
+
+    @Test
+    fun `a blocking call on an interrupted thread is canceled, keeps the flag and is not retried`() {
+        StubServer { StubServer.Reply(503, UNAVAILABLE) }.use { srv ->
+            val mail = client(srv).blocking()
+            var error: Throwable? = null
+            var flag = false
+            val t = Thread {
+                Thread.currentThread().interrupt()
+                error = runCatching { mail.getIdentity() }.exceptionOrNull()
+                flag = Thread.currentThread().isInterrupted
+            }
+            t.start()
+            t.join(5_000)
+            val e = error as? OpenOutboxException ?: throw AssertionError("expected OpenOutboxException, got $error")
+            assertEquals("canceled", e.code)
+            assertEquals("interrupted", e.reason)
+            assertFalse(e.unavailable)
+            assertTrue(e.cause is InterruptedException, "cause ${e.cause}")
+            assertTrue(flag, "the interrupt flag was cleared")
+            assertTrue(srv.requests.size <= 1, "retried after the interrupt: ${srv.requests.size} requests")
+        }
+    }
+
+    @Test
+    fun `interrupting a blocking call in flight stops it without a retry`() {
+        StubServer { StubServer.Reply(200, SEND_OK, delayMillis = 3_000) }.use { srv ->
+            val mail = client(srv).blocking()
+            var error: Throwable? = null
+            var flag = false
+            val t = Thread {
+                error = runCatching { mail.send(Message(listOf(Address("a@example.com")), "s", text = "t")) }.exceptionOrNull()
+                flag = Thread.currentThread().isInterrupted
+            }
+            t.start()
+            val deadline = System.nanoTime() + 5_000_000_000
+            while (srv.requests.isEmpty() && System.nanoTime() < deadline) Thread.sleep(5)
+            t.interrupt()
+            t.join(5_000)
+            assertFalse(t.isAlive, "the call did not stop")
+            val e = error as? OpenOutboxException ?: throw AssertionError("expected OpenOutboxException, got $error")
+            assertEquals("canceled", e.code)
+            assertTrue(flag, "the interrupt flag was cleared")
+            assertEquals(1, srv.requests.size)
+        }
+    }
+
+    @Test
+    fun `the User-Agent carries the SDK name and the build version`() = runBlocking {
+        assertEquals(System.getProperty("openoutbox.version"), OpenOutbox.VERSION)
+        StubServer { StubServer.Reply(200, "{}") }.use { srv ->
+            client(srv).removeSuppression("a@example.com")
+            assertEquals("openoutbox-kotlin/${OpenOutbox.VERSION}", srv.requests[0].header("User-Agent"))
+        }
     }
 
     @Test
