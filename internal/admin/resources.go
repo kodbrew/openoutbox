@@ -541,6 +541,8 @@ func (s *Server) domainDNS(w http.ResponseWriter, r *http.Request) error {
 	}
 	recs, err := domains.LookupDomain(r.Context(), s.resolver(), d, s.Region)
 	if err != nil {
+		s.Log.WarnContext(r.Context(), "domain dns lookup failed", slog.String("event", "domain.dns_lookup_failed"),
+			obs.Err(err))
 		return newErr(http.StatusBadGateway, "dns_lookup_failed", "the DNS lookup failed; try again")
 	}
 	return ok(w, map[string]any{"domain": viewDomain(d), "records": recs,

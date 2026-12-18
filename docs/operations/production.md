@@ -61,6 +61,15 @@ to check. See [Back up the pepper file](#back-up-the-pepper-file), and
 - SMTP (587) does its own STARTTLS: give it a certificate through ACME or files, see [SMTP submission](/sending/smtp-submission/#turn-it-on).
 - Outgoing calls to AWS honour `HTTPS_PROXY`.
 
+### Running without direct DNS
+
+The domain checks and the panel's record list look up each sender domain's records in public DNS. On a network whose
+only way out is an HTTPS proxy, those lookups fail and the domain page says "The DNS lookup failed; try again". Set
+`OPENOUTBOX_DNS_DOH_URL` (for example `https://cloudflare-dns.com/dns-query`) to send them as DNS-over-HTTPS through
+`HTTPS_PROXY`, and allow that host on the proxy. The start line `dns.doh_start` names the host in use; with
+`LOG_LEVEL=debug` each query writes a `dns.doh_query` line (type, answer code, count and duration, never the answers).
+See [Sender domains](/configuration/#sender-domains).
+
 ### First admin on Docker Swarm
 
 Swarm's routing mesh publishes a port on every node and every address: `127.0.0.1:8081:8081` is not possible there, and the image has no shell to open a tunnel from inside. Never route the proxy to 8081 while password sign-in is on and no admin exists. Pick one of these:
