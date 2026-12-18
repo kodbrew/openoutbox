@@ -9,6 +9,12 @@ has its own tag and may be released on its own; see [Releasing](docs/development
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-19
+
+Server: the domain checks can resolve DNS over HTTPS (`OPENOUTBOX_DNS_DOH_URL`), for hosts whose only way out is an
+HTTPS proxy. Upgrading from 0.2.1 needs no migration and no configuration change: roll out the new image. The SDKs
+0.3.0 and the Kotlin SDK, released the same day, are listed in this section too.
+
 ### SDKs 0.3.0 (Go, npm, Kotlin)
 
 The three SDKs now share names, defaults, error reasons, the retry policy and the `https` rule. The npm package and the
@@ -312,7 +318,8 @@ relay, per-application sender rules, limits and reputation stops, feedback throu
 retention, and OpenTelemetry. Image `ghcr.io/kodbrew/openoutbox:0.1.0`, multi-platform, signed with cosign, with an
 SBOM and a provenance attestation.
 
-[Unreleased]: https://github.com/kodbrew/openoutbox/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/kodbrew/openoutbox/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/kodbrew/openoutbox/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/kodbrew/openoutbox/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kodbrew/openoutbox/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/kodbrew/openoutbox/releases/tag/v0.1.0
