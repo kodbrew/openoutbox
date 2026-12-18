@@ -114,10 +114,19 @@ The old unscoped name stays a stub that throws on import. Its description and de
 
 ### Added
 
+- Server: `OPENOUTBOX_DNS_DOH_URL` sends the domain checks' DNS lookups (TXT, CNAME, MX) to a DNS-over-HTTPS server
+  through `HTTPS_PROXY`, for hosts without direct DNS. Unset, the system's resolver is used as before. See
+  [Running without direct DNS](docs/operations/production.md#running-without-direct-dns).
 - **Kotlin/JVM SDK**, `com.kodbrew:openoutbox` (`sdk/kotlin`), for Kotlin and Java on Java 11 or newer: `send`,
   `getMessage`, `listEvents`, `getSuppression`, `removeSuppression` and `getIdentity`, with a blocking client for Java.
   It behaves like the TypeScript SDK (retries with the same idempotency key, one exception type) and accepts only
   `https` outside localhost. It has its own version and tag, `sdk-kotlin-vX.Y.Z`; 0.1.0 is on Maven Central.
+
+### Fixed
+
+- Server: on a host whose only way out is an HTTPS proxy, a domain's page said "The DNS lookup failed; try again"
+  because the record lookups needed direct DNS. Set `OPENOUTBOX_DNS_DOH_URL`. The reason of a failed lookup is now
+  logged (`domain.dns_lookup_failed`).
 
 ## [0.2.1] - 2026-12-18
 

@@ -75,6 +75,7 @@ file is an error, not a fall-through to the next name.
 | Variable | Default | Meaning |
 |---|---|---|
 | `OPENOUTBOX_CLOUDFLARE_TOKEN` | none | Lets the leader write the DNS records of domains in the token's Cloudflare account (auto DNS mode), and enables the ACME DNS challenge. Other domains, and every domain without a token, are in the manual DNS mode: you publish the records. |
+| `OPENOUTBOX_DNS_DOH_URL` | none | A DNS-over-HTTPS server (RFC 8484), such as `https://cloudflare-dns.com/dns-query`, for every record lookup of the domain checks, the admin panel's record list and `openoutbox admin domain-dns` (TXT for SPF and DMARC, CNAME for DKIM, MX). The request goes through `HTTPS_PROXY` (`NO_PROXY` honoured), with 5 seconds per query and no redirects. Unset: the system's resolver. It must be an `https` URL, or the server does not start. See [Running without direct DNS](/operations/production/#running-without-direct-dns). |
 
 With `OPENOUTBOX_SENDER=ses` the leader checks registered domains (every 30 seconds for due ones) in both modes, with no
 further setting. It creates a missing SES identity; in the manual mode an identity that already exists is only read,

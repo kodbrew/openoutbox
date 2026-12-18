@@ -21,7 +21,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -195,6 +194,20 @@ func resolvePepper(ctx context.Context, pool *pgxpool.Pool, generate bool, log *
 		return nil, err
 	}
 	return pepper.Resolve(ctx, pool, pepper.Options{Explicit: explicit, Dir: dir, Generate: generate, Log: log})
+}
+
+// dnsResolver is the resolver of the domain checks and the record lists: DNS over HTTPS through HTTPS_PROXY with
+// OPENOUTBOX_DNS_DOH_URL (for hosts without direct DNS), the system's resolver otherwise. A bad URL stops the start.
+func dnsResolver(log *slog.Logger) (domains.Resolver, error) {
+	raw, err := env.String("DNS_DOH_URL", "")
+	if err != nil {
+		return nil, err
+	}
+	res, err := domains.ResolverFromURL(raw, log)
+	if err != nil {
+		return nil, fmt.Errorf("%s %w (for example https://cloudflare-dns.com/dns-query)", env.Name("DNS_DOH_URL"), err)
+	}
+	return res, nil
 }
 
 // cmdLogger is an operator command's logger: standard error, so that standard output keeps only the command's result.
@@ -388,10 +401,17 @@ func serve(ctx context.Context) error {
 	// writes the records of domains in the token's account (auto); every other domain is manual (the operator publishes
 	// the records, the leader looks them up). A manual domain's SES identity is created only when missing: one that
 	// exists (a deployment that set up its domains by hand) is only read, never changed.
+	resolver, err := dnsResolver(log)
+	if err != nil {
+		return err
+	}
+	if doh, ok := resolver.(*domains.DoHResolver); ok {
+		log.Info("dns over https on", slog.String("event", "dns.doh_start"), slog.String("doh_host", doh.Host()))
+	}
 	var prov *domains.Provisioner
 	if cfToken, _ := env.String("CLOUDFLARE_TOKEN", ""); sesDomains != nil {
 		region, _ := env.String("SES_REGION", "eu-central-1")
-		prov = &domains.Provisioner{SES: sesDomains, Store: st, Log: log, Region: region}
+		prov = &domains.Provisioner{SES: sesDomains, Store: st, Log: log, Region: region, Resolver: resolver}
 		if cfToken != "" {
 			prov.DNS = &cloudflare.Client{Token: cfToken, Log: log, HTTP: &http.Client{Transport: obs.Transport(http.DefaultTransport), Timeout: 30 * time.Second}}
 		}
@@ -457,7 +477,8 @@ func serve(ctx context.Context) error {
 	}
 	region, _ := env.String("SES_REGION", "eu-central-1")
 	adm := &admin.Server{Store: st, Log: log, Cfg: adminCfg, Control: ctl, Thresholds: feedback.Thresholds{}.Policy(),
-		Domains: prov, Region: region, Retention: retCfg, TestSend: apiSrv.SubmitWith, Started: processStart}
+		Domains: prov, Region: region, Retention: retCfg, TestSend: apiSrv.SubmitWith, Started: processStart,
+		Resolver: resolver}
 	if adminCfg.OIDC.Issuer != "" {
 		adm.OIDC = auth.NewOIDC(adminCfg.OIDC)
 	}
@@ -627,7 +648,11 @@ func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 			return fmt.Errorf("domain %q: %w", *domain, err)
 		}
 		region, _ := env.String("SES_REGION", "eu-central-1")
-		recs, err := domains.LookupDomain(ctx, net.DefaultResolver, dom, region)
+		resolver, err := dnsResolver(cmdLogger())
+		if err != nil {
+			return err
+		}
+		recs, err := domains.LookupDomain(ctx, resolver, dom, region)
 		if err != nil {
 			return err
 		}
