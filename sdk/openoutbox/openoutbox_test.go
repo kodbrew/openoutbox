@@ -439,7 +439,7 @@ func TestListEvents(t *testing.T) {
 }
 
 func TestConfigNeverPrintsTheAPIKey(t *testing.T) {
-	const secret = "oobs_live_s3cr3t-never-printed"
+	const secret = "oobs_live_s3cr3t" // short: not a real secret, and gitleaks leaves it alone
 	cfg := openoutbox.Config{APIKey: secret, BaseURL: "https://mail.example.com"}
 	c, err := openoutbox.New(cfg)
 	if err != nil {
@@ -633,7 +633,7 @@ func TestATimeThatDoesNotParseIsInvalidResponse(t *testing.T) {
 }
 
 func TestConfigKeepsTheAPIKeyOutOfJSONAndSlog(t *testing.T) {
-	cfg := openoutbox.Config{APIKey: "oobs_live_s3cr3t-never-printed", BaseURL: "https://mail.example.com"}
+	cfg := openoutbox.Config{APIKey: "oobs_live_s3cr3t", BaseURL: "https://mail.example.com"}
 	b, err := json.Marshal(cfg)
 	if err != nil || bytes.Contains(b, []byte("s3cr3t")) {
 		t.Errorf("json = %s, %v", b, err)

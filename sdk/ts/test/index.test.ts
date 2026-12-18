@@ -242,6 +242,11 @@ test('User-Agent carries the SDK name and the package version', async () => {
 test('parseAddress and key format', () => {
   assert.deepEqual(parseAddress('"Acme Destek" <destek@acme.example>'), { email: 'destek@acme.example', name: 'Acme Destek' })
   assert.deepEqual(parseAddress(' a@b.co '), { email: 'a@b.co' })
+  assert.deepEqual(parseAddress('<a@b.co>'), { email: 'a@b.co' })
+  assert.deepEqual(parseAddress('A <b> <a@b.co>'), { email: 'a@b.co', name: 'A <b>' })
+  assert.deepEqual(parseAddress('"Q" <a b@c.co>'), { email: '"Q" <a b@c.co>' }) // not an address in angle brackets
+  assert.deepEqual(parseAddress('x' + ' '.repeat(50_000) + '<'), { email: 'x' + ' '.repeat(50_000) + '<' })
+  assert.deepEqual(parseAddress('https://example.com' + '/'.repeat(3)), { email: 'https://example.com///' })
   const baseUrl = 'https://mail.example.com'
   assert.throws(() => new OpenOutbox({ apiKey: 'kbs_live_nope', baseUrl }), OpenOutboxError)
   // A token id is not a secret.

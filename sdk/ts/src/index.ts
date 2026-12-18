@@ -238,12 +238,16 @@ function domainStatusFromWire(s: string | undefined): DomainStatus {
 /** Parses "Name <a@b.c>" or "a@b.c" into the API's address object. */
 export function parseAddress(a: AddressInput): { email: string; name?: string } {
   if (typeof a !== 'string') return a
-  const m = /^\s*(.*?)\s*<([^<>\s]+)>\s*$/.exec(a)
-  if (m) {
-    const name = (m[1] ?? '').replace(/^"(.*)"$/, '$1')
-    return name ? { email: m[2]!, name } : { email: m[2]! }
+  // String scanning instead of one regular expression: linear time on any input.
+  const s = a.trim()
+  const open = s.lastIndexOf('<')
+  const email = s.slice(open + 1, -1)
+  if (s.endsWith('>') && open >= 0 && email && !/[<>\s]/.test(email)) {
+    let name = s.slice(0, open).trim()
+    if (name.length >= 2 && name.startsWith('"') && name.endsWith('"')) name = name.slice(1, -1)
+    return name ? { email, name } : { email }
   }
-  return { email: a.trim() }
+  return { email: s }
 }
 
 // Node's Buffer, typed locally so the package needs no Node type definitions.
@@ -354,7 +358,9 @@ function checkBaseUrl(baseUrl: string | undefined, allowInsecureHttp: boolean): 
         'and ::1, or when you opt in with allowInsecureHttp: true (for a private network only).',
     )
   }
-  return (baseUrl as string).replace(/\/+$/, '')
+  let out = baseUrl as string
+  while (out.endsWith('/')) out = out.slice(0, -1)
+  return out
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')

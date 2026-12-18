@@ -1,0 +1,4 @@
+# Fake keys in the Go SDK's redaction tests of PR #40 ("oobs_live_s3cr3t-never-printed"), not secrets. The tests now
+# use a key too short for the rule; these fingerprints cover the commits that had the long one.
+a0ba469089e6ce67efeb115fa8c1f8e4d93b1da8:sdk/openoutbox/openoutbox_test.go:openoutbox-live-secret:427
+50df6172390b1a9cb971cc76ff8a92e18678eb25:sdk/openoutbox/openoutbox_test.go:openoutbox-live-secret:636
