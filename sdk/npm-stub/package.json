@@ -1,8 +1,9 @@
 {
   "name": "openoutbox",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "Apache-2.0",
-  "description": "Moved to @openoutbox/node. This package is an empty stub.",
+  "description": "Moved to @openoutbox/node",
+  "deprecated": "Moved to @openoutbox/node",
   "repository": {
     "type": "git",
     "url": "https://github.com/kodbrew/openoutbox.git",
