@@ -1,7 +1,7 @@
 // @openoutbox/node: the small server-side SDK for OpenOutbox, a self-hosted mail sending service on Amazon SES.
 //
-//   import { Mail } from '@openoutbox/node'
-//   const mail = new Mail({ apiKey: process.env.OPENOUTBOX_API_KEY! })
+//   import { OpenOutbox } from '@openoutbox/node'
+//   const mail = new OpenOutbox({ apiKey: process.env.OPENOUTBOX_API_KEY!, baseUrl: 'https://mail.example.com' })
 //   await mail.send({
 //     from: 'Acme <noreply@acme.example>',
 //     to: 'veli@example.com',
@@ -13,14 +13,12 @@
 //   })
 //
 // The application keeps no queue, retry, SES or bounce logic: OpenOutbox does. The SDK speaks the Connect protocol's
-// JSON form over fetch (no dependencies), retries network errors and `unavailable` / `deadline_exceeded` answers
-// with the same idempotency key, and throws one error type. It never logs: addresses never reach a log line from here.
+// JSON form over fetch (no dependencies), retries network errors, timeouts and the codes `unavailable`,
+// `deadline_exceeded`, `unknown` and `aborted` with the same idempotency key, and throws one error type. It never logs:
+// addresses never reach a log line from here.
 
-/**
- * The service's host name on a shared container network (a service named openoutbox). Set baseUrl explicitly, with
- * https outside a private network: the token travels as a bearer header.
- */
-export const DEFAULT_BASE_URL = 'http://openoutbox:8080'
+/** This package's version; it is sent in the User-Agent header. */
+export const VERSION = '0.3.0'
 
 export type Priority = 'critical' | 'transactional' | 'bulk'
 
@@ -64,12 +62,42 @@ export interface SendResult {
   priority: Priority
 }
 
+/** One event of a message. A field the server left out is ''. */
 export interface MailEvent {
+  /** Also the cursor for listEvents. */
   eventId: string
   messageId: string
+  /** queued, sent, delivered, bounced, complained, suppressed, rejected, failed, test, … */
   type: string
+  /** For example the bounce type; never an address. '' when there is none. */
   detail: string
+  /** RFC 3339 */
   occurredAt: string
+}
+
+/** A page of events and the cursor to pass next time. */
+export interface EventPage {
+  events: MailEvent[]
+  /** Pass as the cursor next time; equals the cursor you passed when there are no new events. */
+  nextCursor: string
+}
+
+/** A message's current state and event history, as getMessage returns it. */
+export interface MessageInfo {
+  messageId: string
+  status: Status
+  priority: Priority
+  from: string
+  /** The recipient's domain; the full address is not returned. */
+  recipientDomain: string
+  onBehalfOf: string
+  tags: Record<string, string>
+  /** RFC 3339 */
+  createdAt: string
+  /** RFC 3339; '' until sent */
+  sentAt: string
+  sesMessageId: string
+  events: MailEvent[]
 }
 
 /** One suppression entry of an address for one of the application's own sender domains. */
@@ -109,10 +137,17 @@ export interface Identity {
   senders: IdentitySender[]
 }
 
-export interface MailOptions {
+export interface OpenOutboxOptions {
   /** oobs_live_… or oobs_test_… (kbms_ secrets of earlier releases are accepted too) */
   apiKey: string
-  baseUrl?: string
+  /**
+   * The service's URL, for example https://mail.example.com. It must use https: the token travels in the
+   * Authorization header of every request. Plain http is accepted only for localhost, 127.0.0.1 and ::1, or with
+   * allowInsecureHttp.
+   */
+  baseUrl: string
+  /** Accept a plain http baseUrl on any host, for example http://openoutbox:8080 on a private container network. */
+  allowInsecureHttp?: boolean
   /** One attempt's timeout in milliseconds (default 10 000). */
   timeoutMs?: number
   /** Extra attempts after the first for retryable failures (default 3). */
@@ -125,15 +160,17 @@ export interface MailOptions {
 /**
  * Every failure. `reason` is the service's machine-readable reason (sender_not_allowed, domain_not_ready, hourly_limit,
  * idempotency_key_reused, …); `code` the Connect code; `unavailable` is true when the service could not be reached after
- * the retries (the caller may try again later; nothing was queued twice).
+ * the retries (the caller may try again later; nothing was queued twice). Network errors are `unavailable` /
+ * `unreachable`, timeouts `deadline_exceeded` / `timeout`, and an answer the SDK cannot decode `internal` /
+ * `invalid_response`. The constructor throws it with code `invalid_argument` for a bad apiKey or baseUrl.
  */
-export class MailError extends Error {
+export class OpenOutboxError extends Error {
   readonly code: string
   readonly reason: string
   readonly unavailable: boolean
-  constructor(code: string, reason: string, unavailable: boolean) {
-    super(`openoutbox: ${code}: ${reason}`)
-    this.name = 'MailError'
+  constructor(code: string, reason: string, unavailable: boolean, message?: string) {
+    super(message ?? `openoutbox: ${code}: ${reason}`)
+    this.name = 'OpenOutboxError'
     this.code = code
     this.reason = reason
     this.unavailable = unavailable
@@ -191,7 +228,49 @@ function newKey(): string {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-export class Mail {
+/** The backoff before a retry: ±20 % around the nominal delay, so clients do not retry in step. */
+const jitter = (ms: number) => ms * (0.8 + Math.random() * 0.4)
+
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]'])
+
+/** https, or plain http on a loopback host or with allowInsecureHttp; the same rule in every OpenOutbox SDK. */
+function checkBaseUrl(baseUrl: string | undefined, allowInsecureHttp: boolean): string {
+  const bad = (reason: string, message: string) => new OpenOutboxError('invalid_argument', reason, false, message)
+  let u: URL
+  try {
+    u = new URL(baseUrl ?? '')
+  } catch {
+    throw bad('base_url_format', `openoutbox: baseUrl must be an http(s) URL with a host, got "${baseUrl ?? ''}"`)
+  }
+  if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !u.hostname) {
+    throw bad('base_url_format', `openoutbox: baseUrl must be an http(s) URL with a host, got "${baseUrl}"`)
+  }
+  if (u.protocol === 'http:' && !allowInsecureHttp && !LOOPBACK_HOSTS.has(u.hostname)) {
+    throw bad(
+      'insecure_base_url',
+      `openoutbox: baseUrl must use https, got "${baseUrl}". Plain http is allowed only for localhost, 127.0.0.1 ` +
+        'and ::1, or when you opt in with allowInsecureHttp: true (for a private network only).',
+    )
+  }
+  return (baseUrl as string).replace(/\/+$/, '')
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+
+type WireEvent = { eventId?: string; messageId?: string; type?: string; detail?: string; occurredAt?: string }
+
+function eventFromWire(e: WireEvent): MailEvent {
+  return {
+    eventId: str(e.eventId),
+    messageId: str(e.messageId),
+    type: str(e.type),
+    detail: str(e.detail),
+    occurredAt: str(e.occurredAt),
+  }
+}
+
+/** The OpenOutbox client. Keep the token on your server: never put it in a mobile or browser app. */
+export class OpenOutbox {
   readonly #apiKey: string
   readonly #baseUrl: string
   readonly #timeoutMs: number
@@ -199,12 +278,12 @@ export class Mail {
   readonly #retryBaseMs: number
   readonly #fetch: typeof fetch
 
-  constructor(opts: MailOptions) {
+  constructor(opts: OpenOutboxOptions) {
     if (!/^(oobs|kbms)_(live|test)_/.test(opts.apiKey ?? '')) {
-      throw new MailError('invalid_argument', 'api_key_format', false)
+      throw new OpenOutboxError('invalid_argument', 'api_key_format', false)
     }
     this.#apiKey = opts.apiKey
-    this.#baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '')
+    this.#baseUrl = checkBaseUrl(opts.baseUrl, opts.allowInsecureHttp ?? false)
     this.#timeoutMs = opts.timeoutMs ?? 10_000
     this.#retries = opts.retries ?? 3
     this.#retryBaseMs = opts.retryBaseMs ?? 200
@@ -216,6 +295,8 @@ export class Mail {
     for (let attempt = 0; ; attempt++) {
       let code = 'unavailable'
       let reason = 'unreachable'
+      let ok = false
+      let text = ''
       try {
         const res = await this.#fetch(`${this.#baseUrl}/openoutbox.v1.MailService/${method}`, {
           method: 'POST',
@@ -223,31 +304,46 @@ export class Mail {
             'Content-Type': 'application/json',
             'Connect-Protocol-Version': '1',
             Authorization: `Bearer ${this.#apiKey}`,
-            'User-Agent': 'openoutbox-ts/0.2',
+            'User-Agent': `openoutbox-node/${VERSION}`,
           },
           body: JSON.stringify(body),
           signal: AbortSignal.timeout(this.#timeoutMs),
         })
-        const text = await res.text()
-        if (res.ok) return (text ? JSON.parse(text) : {}) as T
-        try {
-          const err = JSON.parse(text) as { code?: string; message?: string }
-          code = err.code ?? `http_${res.status}`
-          reason = err.message ?? ''
-        } catch {
-          code = res.status >= 500 ? 'unavailable' : `http_${res.status}`
-          reason = `http_${res.status}`
+        text = await res.text()
+        ok = res.ok
+        if (!ok) {
+          try {
+            const err = JSON.parse(text) as { code?: string; message?: string }
+            code = err.code ?? `http_${res.status}`
+            reason = err.message ?? ''
+          } catch {
+            code = res.status >= 500 ? 'unavailable' : `http_${res.status}`
+            reason = `http_${res.status}`
+          }
         }
       } catch (e) {
         // network error or timeout: retryable
         code = (e as Error)?.name === 'TimeoutError' ? 'deadline_exceeded' : 'unavailable'
         reason = code === 'deadline_exceeded' ? 'timeout' : 'unreachable'
       }
+      if (ok) {
+        // The server did answer, so an answer that is not a JSON object (a proxy's page, a wrong baseUrl) is not retried.
+        let v: unknown
+        try {
+          v = text ? JSON.parse(text) : {}
+        } catch {
+          v = undefined
+        }
+        if (typeof v !== 'object' || v === null || Array.isArray(v)) {
+          throw new OpenOutboxError('internal', 'invalid_response', false)
+        }
+        return v as T
+      }
       const retryable = RETRYABLE.has(code)
       if (!retryable || attempt >= this.#retries) {
-        throw new MailError(code, reason, retryable)
+        throw new OpenOutboxError(code, reason, retryable)
       }
-      await sleep(delay)
+      await sleep(jitter(delay))
       delay *= 4
     }
   }
@@ -270,10 +366,47 @@ export class Mail {
     if (m.headers && Object.keys(m.headers).length) body.headers = m.headers
     if (m.bypassSuppression) body.bypassSuppression = true
     if (m.attachments?.length) {
-      body.attachments = m.attachments.map((a) => ({ filename: a.filename, contentType: a.contentType, content: base64(a.content) }))
+      body.attachments = m.attachments.map((a) => ({
+        filename: a.filename,
+        contentType: a.contentType,
+        content: base64(a.content),
+      }))
     }
-    const r = await this.#call<{ messageId: string; status?: string; priority?: string }>('Send', body)
-    return { messageId: r.messageId, status: statusFromWire(r.status), priority: priorityFromWire(r.priority) }
+    const r = await this.#call<{ messageId?: string; status?: string; priority?: string }>('Send', body)
+    return { messageId: str(r.messageId), status: statusFromWire(r.status), priority: priorityFromWire(r.priority) }
+  }
+
+  /** The current status and the event history of one message sent with the same application. Needs scope read. */
+  async getMessage(messageId: string): Promise<MessageInfo> {
+    type Wire = {
+      message?: {
+        messageId?: string
+        status?: string
+        priority?: string
+        from?: string
+        recipientDomain?: string
+        onBehalfOf?: string
+        tags?: Record<string, string>
+        createdAt?: string
+        sentAt?: string
+        sesMessageId?: string
+        events?: WireEvent[]
+      }
+    }
+    const m = (await this.#call<Wire>('GetMessage', { messageId })).message ?? {}
+    return {
+      messageId: str(m.messageId),
+      status: statusFromWire(m.status),
+      priority: priorityFromWire(m.priority),
+      from: str(m.from),
+      recipientDomain: str(m.recipientDomain),
+      onBehalfOf: str(m.onBehalfOf),
+      tags: m.tags ?? {},
+      createdAt: str(m.createdAt),
+      sentAt: str(m.sentAt),
+      sesMessageId: str(m.sesMessageId),
+      events: (m.events ?? []).map(eventFromWire),
+    }
   }
 
   /**
@@ -331,9 +464,12 @@ export class Mail {
     return out
   }
 
-  /** The application's message events after `cursor` (empty: from the oldest kept), and the cursor for next time. */
-  async events(cursor = '', limit = 100): Promise<{ events: MailEvent[]; cursor: string }> {
-    const r = await this.#call<{ events?: MailEvent[]; nextCursor?: string }>('ListEvents', { after: cursor, limit })
-    return { events: r.events ?? [], cursor: r.nextCursor ?? cursor }
+  /**
+   * The application's message events after `cursor` (empty: from the oldest kept), oldest first, and the cursor to pass
+   * next time. `limit` is 1 to 500. Needs scope read.
+   */
+  async listEvents(cursor = '', limit = 100): Promise<EventPage> {
+    const r = await this.#call<{ events?: WireEvent[]; nextCursor?: string }>('ListEvents', { after: cursor, limit })
+    return { events: (r.events ?? []).map(eventFromWire), nextCursor: r.nextCursor || cursor }
   }
 }
