@@ -205,7 +205,7 @@ function Rates() {
                   <Td label="Bounces" className="text-right tabular">{number(d.bounces)}</Td>
                   <Td label="Complaints" className="text-right tabular">{number(d.complaints)}</Td>
                   <Td label="Suppressed addresses">
-                    <div className="flex flex-wrap gap-1 @max-2xl/table:justify-end">
+                    <div className="flex flex-wrap gap-1">
                       {Object.entries(d.suppressions ?? {}).map(([reason, n]) => (
                         <Badge key={reason} tone={reason === 'complaint' ? 'rose' : reason === 'bounce' ? 'amber' : 'neutral'}>
                           {reason} {number(n)}

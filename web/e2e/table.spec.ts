@@ -12,6 +12,8 @@ test('a table drawn as cards is still a table for screen readers', async ({ page
   const table = page.getByRole('table')
   await expect(table.getByRole('columnheader')).toHaveText(['Domain', 'Status', 'DNS', 'Detail', 'Used by', 'Checked'])
   await expect(table.getByRole('row')).toHaveCount(1 + domains.length)
+  // An empty cell too, or the cells after it would be read with the wrong header.
+  await expect(table.getByRole('cell')).toHaveCount(6 * domains.length)
   const cells = table.getByRole('row').nth(1).getByRole('cell')
   await expect(cells).toHaveCount(6)
   await expect(cells.first()).toHaveText(domains[0].domain)

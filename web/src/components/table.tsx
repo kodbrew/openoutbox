@@ -55,8 +55,8 @@ export function Td({ children, className, cell, label }: { children?: ReactNode;
         'border-b border-rule px-4 py-2.5 align-middle',
         // In a card the row has the border and the padding, and a value wraps instead of being cut.
         '@max-2xl/table:block @max-2xl/table:w-auto @max-2xl/table:max-w-none @max-2xl/table:overflow-visible @max-2xl/table:border-0 @max-2xl/table:p-0 @max-2xl/table:wrap-anywhere @max-2xl/table:whitespace-normal',
-        // A value this row does not have takes no line.
-        '@max-2xl/table:has-[>div:empty]:hidden',
+        // A value this row does not have takes no line, but stays a cell: a screen reader counts cells to find the header.
+        '@max-2xl/table:has-[>div:empty]:sr-only',
         cellClass[cell ?? 'field'],
         className,
       )}
@@ -67,7 +67,7 @@ export function Td({ children, className, cell, label }: { children?: ReactNode;
           {label}
         </span>
       )}
-      <div className={cn('contents @max-2xl/table:block @max-2xl/table:min-w-0', !cell && '@max-2xl/table:text-right')}>{children}</div>
+      <div className={cn('contents @max-2xl/table:block @max-2xl/table:min-w-0', !cell && '@max-2xl/table:text-right @max-2xl/table:[&>.flex]:justify-end')}>{children}</div>
     </td>
   )
 }

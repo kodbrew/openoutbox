@@ -129,7 +129,7 @@ export function TokensPage() {
                     <ModeBadge mode={t.mode} />
                   </Td>
                   <Td label="Scopes">
-                    <div className="flex flex-wrap gap-1 @max-2xl/table:justify-end">
+                    <div className="flex flex-wrap gap-1">
                       {t.scopes.map((s) => (
                         <Badge key={s} className="font-mono">
                           {s}
@@ -283,7 +283,7 @@ export function CreateToken({
           </div>
           <fieldset className="space-y-1.5">
             <legend className="text-[13px] font-medium">Scopes</legend>
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 touch:grid-cols-1">
               {TOKEN_SCOPES.map((s) => (
                 <label key={s} className="inline-flex items-center gap-2 text-[13px] touch:min-h-10">
                   <input
@@ -293,7 +293,7 @@ export function CreateToken({
                     onChange={(e) => setScopes((x) => (e.target.checked ? [...x, s] : x.filter((y) => y !== s)))}
                   />
                   <Mono className="text-ink">{s}</Mono>
-                  <span className="min-w-0 text-muted">{scopeHint[s]}</span>
+                  <span className="text-muted">{scopeHint[s]}</span>
                 </label>
               ))}
             </div>

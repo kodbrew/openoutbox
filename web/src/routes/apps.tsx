@@ -255,7 +255,7 @@ function AppDialog({ open, onOpenChange, app, apps }: { open: boolean; onOpenCha
           ) : (
             <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1">
               {others.map((o) => (
-                <label key={o.slug} className="inline-flex items-center gap-2 text-[13px] touch:min-h-10">
+                <label key={o.slug} className="inline-flex max-w-full items-center gap-2 text-[13px] touch:min-h-10">
                   <input
                     type="checkbox"
                     className="size-4 shrink-0 accent-[var(--accent)]"
