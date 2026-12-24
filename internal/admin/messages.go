@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/base64"
 	"errors"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -305,42 +306,63 @@ func (s *Server) volume(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, map[string]any{"from": from.UTC(), "to": to.UTC(), "bucket": bucket, "rows": out})
 }
 
-// sending is the shared sending state, the SES 24-hour quota and how much of it each path used.
+// optTime and optNumber are JSON null for "none" (a number: 0 or no limit).
+func optTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+func optNumber(v float64) *float64 {
+	if v <= 0 || math.IsInf(v, 0) {
+		return nil
+	}
+	return &v
+}
+
+// limitView is one sending limit: what SES allows, what is configured, and what applies and why. A null applied or
+// queue value is "no limit".
+type limitView struct {
+	SES       *float64       `json:"ses"`           // null: never read, or unlimited
+	Unlimited bool           `json:"ses_unlimited"` // SES gives the account no 24-hour limit
+	Setting   *float64       `json:"setting"`       // the environment's value
+	Applied   *float64       `json:"applied"`
+	Source    sendctl.Source `json:"source"`
+	Capped    bool           `json:"capped"` // the source's value is above the account's: the account's applies
+	Queue     *float64       `json:"queue"`  // the queue's part of applied
+	Relay     float64        `json:"relay"`  // the relay's part
+	ReadAt    *time.Time     `json:"read_at"`
+	FailedAt  *time.Time     `json:"failed_at"` // a read after read_at failed
+}
+
+func viewLimit(l sendctl.Limit) limitView {
+	return limitView{SES: optNumber(l.SES), Unlimited: l.SES == sendctl.SESUnlimited, Setting: optNumber(l.Setting),
+		Applied: optNumber(l.Applied), Source: l.Source, Capped: l.Capped, Queue: optNumber(l.Queue), Relay: l.Relay,
+		ReadAt: optTime(l.ReadAt), FailedAt: optTime(l.FailedAt)}
+}
+
+// sending is the shared sending state, the two limits (rate and rolling 24 hours) and how much of the daily one each
+// path used.
 func (s *Server) sending(w http.ResponseWriter, r *http.Request) error {
 	now := s.now()
 	row, ctl, err := s.Control.Current(r.Context(), now)
 	if err != nil {
 		return err
 	}
-	appSent, appFrees, err := s.Store.SentInWindowKind(r.Context(), now, store.KindApp)
+	used, err := s.Store.SentUsage(r.Context(), now)
 	if err != nil {
 		return err
 	}
-	relaySent, relayFrees, err := s.Store.SentInWindowKind(r.Context(), now, store.KindRelay)
-	if err != nil {
-		return err
-	}
-	opt := func(t time.Time) *time.Time {
-		if t.IsZero() {
-			return nil
-		}
-		return &t
-	}
-	sh := s.Control.Shares
-	account := sh.Account(row)
-	share := 0.0
-	if account > 0 {
-		share = float64(sh.RelayDaily) / account
-	}
+	set := s.Control.Settings
 	return ok(w, map[string]any{
-		"state": ctl.State, "resume_at": opt(ctl.ResumeAt), "warm_start": opt(ctl.WarmStart), "changed_at": row.ChangedAt,
+		"state": ctl.State, "resume_at": optTime(ctl.ResumeAt), "warm_start": optTime(ctl.WarmStart), "changed_at": row.ChangedAt,
 		"manual_by": row.ManualBy, "manual_reason": row.ManualReason,
-		"rate_factor": s.Control.RateFactor(ctl, now), "max_rate": s.Control.Limits.MaxRate,
-		"quota": map[string]any{
-			"account_daily": account, "from_ses": row.AccountMax24h > 0, "read_at": opt(row.AccountReadAt),
-			"margin": sh.Margin, "app_daily": sh.App(row), "relay_daily": sh.RelayDaily, "relay_share": share,
-			"app_sent_24h": appSent, "relay_sent_24h": relaySent,
-			"app_window_frees_at": opt(appFrees), "relay_window_frees_at": opt(relayFrees),
+		"ses_sender": set.SES, "relay_enabled": set.Relay, "rate_now": s.Control.RateNow(row, ctl, now),
+		"limits": map[string]any{"rate": viewLimit(set.Rate(row)), "daily": viewLimit(set.Daily(row))},
+		"usage": map[string]any{
+			"app_sent_24h": used.App, "relay_sent_24h": used.Relay,
+			"app_window_frees_at": optTime(used.AppFrees), "relay_window_frees_at": optTime(used.RelayFrees),
 		},
 	})
 }
@@ -370,8 +392,8 @@ func (s *Server) sendingOp(w http.ResponseWriter, r *http.Request, pause bool) e
 		if err != nil {
 			return audit{}, err
 		}
-		// The same limits and shares, on this transaction.
-		ctl := &sendctl.Shared{Store: tx, Limits: s.Control.Limits, Shares: s.Control.Shares,
+		// The same limits, on this transaction.
+		ctl := &sendctl.Shared{Store: tx, Limits: s.Control.Limits, Settings: s.Control.Settings,
 			LockTimeout: s.Control.LockTimeout, Log: s.Control.Log}
 		op, action := ctl.Pause, "sending.pause"
 		if !pause {

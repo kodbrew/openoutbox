@@ -3,12 +3,14 @@ package store_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
 	"github.com/kodbrew/openoutbox/deploy"
 	"github.com/kodbrew/openoutbox/internal/db"
+	"github.com/kodbrew/openoutbox/internal/store"
 	"github.com/kodbrew/openoutbox/internal/testdb"
 )
 
@@ -160,5 +162,49 @@ func TestMigrationKeepsReadyDomains(t *testing.T) {
 	}
 	if _, err := pool.Exec(ctx, `UPDATE domains SET identity_origin = 'other' WHERE domain = 'pending.example'`); err == nil {
 		t.Error("an unknown identity origin was stored")
+	}
+}
+
+// 00027: a rolling update. The row keeps its pause and quota, the rate counts as never read until the new leader reads
+// it, and the statements of the release before still work next to the new one's without losing the new values.
+func TestMigrationSESRateDuringARollingUpdate(t *testing.T) {
+	ctx := context.Background()
+	pool := testdb.New(t)
+	goose.SetBaseFS(deploy.Migrations)
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatal(err)
+	}
+	goose.SetLogger(goose.NopLogger())
+	sqlDB := stdlib.OpenDBFromPool(pool)
+	defer sqlDB.Close()
+	if err := goose.DownToContext(ctx, sqlDB, "migrations", 26); err != nil {
+		t.Fatal(err)
+	}
+	const oldUpdate = `UPDATE send_control SET state = $1, resume_at = now() + interval '1 minute', cooldown_ms = $2, changed_at = now(),
+		manual_by = '', manual_reason = '', account_max24h = $3, account_read_at = now() WHERE id = 1`
+	if _, err := pool.Exec(ctx, oldUpdate, "paused", 60000, 70000.0); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.MigrateUp(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	st := store.New(pool, []byte("test-pepper-test-pepper-test-pep"))
+	row, err := st.ReadSendControl(ctx)
+	if err != nil || row.State != "paused" || row.Cooldown != time.Minute || row.AccountMax24h != 70000 || row.AccountMaxRate != 0 ||
+		!row.AccountRateReadAt.IsZero() || !row.AccountFailedAt.IsZero() {
+		t.Fatalf("after the migration: %+v, %v", row, err)
+	}
+	now := time.Now()
+	if _, err := st.UpdateSendControl(ctx, time.Second, func(r *store.SendControl) error {
+		r.AccountMaxRate, r.AccountRateReadAt = 14, now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, oldUpdate, "paused", 120000, 70000.0); err != nil { // a replica of the old release
+		t.Fatal(err)
+	}
+	if row, err = st.ReadSendControl(ctx); err != nil || row.AccountMaxRate != 14 || row.Cooldown != 2*time.Minute || row.AccountRateReadAt.IsZero() {
+		t.Fatalf("after a write of the old release: %+v, %v", row, err)
 	}
 }

@@ -9,8 +9,36 @@ place, so applications cannot exceed them by accident.
 
 ## Rate
 
-`OPENOUTBOX_MAX_RATE` (default 12) is the number of recipients per second the queue may send. SES counts every
-recipient, and so does OpenOutbox.
+OpenOutbox sends at the SES account's own rate. The leader reads it from SES (`GetAccount`) every 15 minutes, together
+with the 24-hour quota, and stores both for every replica. When SES raises or lowers the rate, the new value applies on
+its own, without a restart.
+
+| Situation | Recipients per second, queue and relay together |
+|---|---|
+| Nothing configured | The SES rate, as it is. |
+| `OPENOUTBOX_MAX_RATE` is set | That value, but never more than the SES rate. |
+| SES was never read, `OPENOUTBOX_MAX_RATE` is set | That value, as it is. The panel says so and the log has a warning. |
+| SES was never read, nothing configured | 1, the rate of an account in the SES sandbox. |
+| A later read fails | The last value read stays. |
+
+Reading needs the `ses:GetAccount` permission, which the [documented policy](/aws-setup/) has. Without it and
+without `OPENOUTBOX_MAX_RATE`, sending stays at 1 per second.
+
+**Sending and limits** in the admin UI shows the SES limit, the value that applies and why, and the time of the last read.
+
+SES counts every recipient, and so does OpenOutbox. Queue and relay, on all replicas, together send at most the SES rate
+in any single second, evenly spaced and without bursts. A message to more recipients than one second allows cannot be
+split: it waits for an empty second, goes out alone, and the next message waits until its recipients are paid for. At 14
+per second, a message to 50 recipients is followed by a pause of about 3.6 seconds.
+
+The rate is an upper bound, not a promise. The queue sends one message after the other, so the time SES takes to answer
+bounds it too.
+
+### Sending pauses again and again
+
+If sending pauses for 60 seconds over and over because SES says the rate is exceeded (`sender.throttled` in the log),
+something else is probably sending through the same account, or the network bunches calls together. Set
+`OPENOUTBOX_MAX_RATE` a little below the SES rate, for example 12 on an account with 14.
 
 ## States
 
@@ -20,36 +48,42 @@ recipient, and so does OpenOutbox.
 |---|---|
 | `normal` | Sending at the maximum rate. |
 | `paused` | SES said "rate exceeded", or that sending is paused for the account. Nothing is sent until the cooldown ends. |
-| `warmup` | After a cooldown or a manual resume. Starts at 1 per second and doubles every 30 seconds. Once it reaches the maximum rate, the state is `normal` again (with the default 12, after 2 minutes). |
+| `warmup` | After a cooldown or a manual resume. Starts at 1 per second and doubles every 30 seconds. Once it reaches the maximum rate, and after 30 seconds at the earliest, the state is `normal` again (at 14 per second, after 2 minutes). |
 | `paused_quota` | The daily quota is used up. Sending resumes at full rate, without a warm-up, when the rolling window frees room. |
 | `manual` | An operator paused sending. Only `admin resume` ends it. |
 
 The first cooldown is 60 seconds. Each throttle during a pause or warm-up doubles the next cooldown, up to 15 minutes.
-Reaching `normal` from a warm-up resets it. While the state is `manual`, throttling and quota errors do not change it.
+Reaching `normal` from a warm-up resets it. A changed rate does not: a pause keeps its end and a warm-up its step. While the state is `manual`, throttling and quota errors do not change it.
 
 There are two ways to `paused_quota`. When SES itself answers "daily quota exceeded", the shared state changes, and the
 relay stops too. When only the queue's own share is used up, the leader holds back the queue and the relay keeps its
 share. The state is stored in PostgreSQL, so every replica obeys the same state within about a
 second.
 
-## Daily quota
+## Daily limit
 
-The leader reads the account's 24-hour quota from SES every 15 minutes. Until it has done so, `OPENOUTBOX_ACCOUNT_DAILY`
-(default 50000) is used. The quota is tracked over a **rolling** 24 hours.
+The daily limit is the account's 24-hour quota, as SES gives it. Until the leader has read it, `OPENOUTBOX_ACCOUNT_DAILY`
+(default 50000) is used. An account without a daily limit (SES reports `-1`) has none here either. Use is counted over a
+**rolling** 24 hours.
 
-The account quota is split like this:
+The queue may use everything the relay's share leaves. A message that would pass the limit waits until the window frees
+room. Nothing is kept free as a margin, so if something else sends through the same account, SES may refuse mail before
+OpenOutbox expects it. Sending then pauses, as described above.
 
-- 3% is kept free as a safety margin.
-- The SMTP relay gets a fixed share, `OPENOUTBOX_RELAY_DAILY` (default 5000).
-- The queue gets the rest: `quota × 0.97 − relay share`.
-
-Bulk mail may use 30% of the queue's share. See [Priorities](/concepts/priorities/).
+Bulk mail may use 30% of the queue's share, and waits once 80% of it is used. See
+[Priorities](/concepts/priorities/#bulk-share).
 
 ## The relay's share
 
-The [relay](/sending/smtp-relay/) sends during the SMTP transaction, outside the queue, with its own share of
-the account rate (`OPENOUTBOX_RELAY_RATE`, default 2 recipients per second) taken from a bucket shared by all replicas.
-When the relay's daily share is used up, it answers `451`.
+The [relay](/sending/smtp-relay/) sends during the SMTP transaction, outside the queue. When it is on
+(`OPENOUTBOX_SMTP_LISTEN` is set), a part of each limit is set aside for it:
+
+- `OPENOUTBOX_RELAY_RATE` of the rate (default 2 recipients per second), from a bucket shared by all replicas;
+- `OPENOUTBOX_RELAY_DAILY` of the daily limit (default 5000 recipients).
+
+It is never more than half of the limit, so with a small limit queue and relay both still move: at 1 per second each
+gets 0.5. During a warm-up both slow down by the same factor. When the relay's share is used up, it answers `451`.
+Without the relay, the queue gets the whole of both limits.
 
 ## Pausing by hand
 

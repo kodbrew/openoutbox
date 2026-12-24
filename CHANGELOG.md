@@ -9,6 +9,37 @@ has its own tag and may be released on its own; see [Releasing](docs/development
 
 ## [Unreleased]
 
+Upgrading needs a migration (`00027`); see [Upgrading](docs/operations/upgrading.md#upgrading-to-the-release-with-the-ses-sending-rate).
+
+### Changed
+
+- **The sending rate comes from the SES account.** The leader reads it with the 24-hour quota (`ses:GetAccount`, every
+  15 minutes) and every replica applies it without a restart. Without `OPENOUTBOX_MAX_RATE`, the rate was a fixed 12 and
+  is now the account's own; **without the `ses:GetAccount` permission it stays at 1 per second**. With the setting, the
+  value is now an upper cap for queue and relay together, and never goes above a known SES rate.
+- **Queue and relay share one rate.** On all replicas together they stay within the SES rate in any single second,
+  also while the leader changes. Before, each had its own bucket with bursts, and their sum could pass the rate.
+- **The daily limit is the SES quota as it is**, without the 3% margin. An unlimited quota (`-1`) sets no limit.
+- The relay's shares (`OPENOUTBOX_RELAY_RATE`, `OPENOUTBOX_RELAY_DAILY`) are taken out only when the relay is on
+  (`OPENOUTBOX_SMTP_LISTEN`), and are at most half of each limit. Without the relay, the queue's daily share grows by
+  `OPENOUTBOX_RELAY_DAILY`.
+- Bulk mail also waits once the queue has used 80% of its daily share.
+- A warm-up lasts at least 30 seconds, also at a rate of 1 per second or less.
+- An `OPENOUTBOX_MAX_RATE` or `OPENOUTBOX_ACCOUNT_DAILY` that is not a number above 0 stops the start.
+- `GET /admin/api/sending` describes both limits under `limits` and the use under `usage`; `max_rate`, `rate_factor` and
+  `quota` are gone.
+
+### Added
+
+- **Sending and limits** shows the SES limit, the value that applies and why, and the last read from SES, also when it
+  failed.
+- Metrics `sender.daily_usage`, `sender.daily_used` and `sender.daily_limit`, with an example alert at 80%.
+
+### Fixed
+
+- A message that has to wait longer than two seconds for the rate no longer goes back and forth between the queue and
+  the sender in a tight loop.
+
 ## [0.2.3] - 2026-12-25
 
 Server: recipients see the sender's display name again. Upgrading from 0.2.2 needs no migration and no configuration

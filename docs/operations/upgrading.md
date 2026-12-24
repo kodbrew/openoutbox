@@ -143,6 +143,29 @@ Migrations `00021` to `00024` change nothing for existing applications until an 
 - **Test email.** Admins can send test emails from the panel (at most 5 per admin per hour). They are live mail and
   count against the application's limits and reputation like its own.
 
+### Upgrading to the release with the SES sending rate
+
+Migration `00027` adds the SES account's sending rate to the shared state. Run `openoutbox migrate` first, as always:
+replicas of the release before keep working next to the new schema.
+
+- **The rate comes from SES.** Without `OPENOUTBOX_MAX_RATE`, the queue sent 12 recipients per second. Now queue and
+  relay together send at the account's own rate, which may be higher or lower.
+- **`OPENOUTBOX_MAX_RATE` covers the relay too, and never exceeds SES.** It was the queue's rate alone, with the relay's
+  2 per second on top. Now it is the total, and a value above the SES rate is lowered to it.
+- **`ses:GetAccount` is needed for the rate.** The documented policy has had it all along. Without the permission and
+  without `OPENOUTBOX_MAX_RATE`, sending stays at **1 per second**. With the setting, the configured value is used as it
+  is and the log has a warning. Until the new leader has read the account once, about 10 seconds after it starts to lead,
+  the same rules apply.
+- **The daily limit is the SES quota as it is.** The 3% safety margin is gone.
+- **Without the SMTP relay nothing is set aside for it.** If `OPENOUTBOX_SMTP_LISTEN` is not set, the queue's daily share
+  grows by `OPENOUTBOX_RELAY_DAILY` (5000 by default). With the relay on, its share is now at most half of each limit.
+- **Bulk waits at 80%.** Once the queue has used 80% of its daily share, bulk mail waits, and critical and
+  transactional mail go on.
+- An `OPENOUTBOX_MAX_RATE` or `OPENOUTBOX_ACCOUNT_DAILY` that is not a number above 0 now stops the start. It was
+  replaced by the default without a word.
+- While replicas of both releases run, the old ones keep their own fixed rates. Keep the rolling update short, or set
+  `OPENOUTBOX_MAX_RATE` below the account's rate until it is done.
+
 ## Compatibility
 
 - `OPENOUTBOX_` variables are preferred. `KBMAIL_` ones are still read.

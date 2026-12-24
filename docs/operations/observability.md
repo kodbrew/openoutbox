@@ -40,6 +40,9 @@ counters end in `_total`.
 | `<prefix>.sender.throttles` | counter | `kind` |
 | `<prefix>.queue.depth` | gauge | `priority` |
 | `<prefix>.sender.state` | gauge | `state` (`normal`, `paused`, `warmup`, `paused_quota`, `manual`) |
+| `<prefix>.sender.daily_usage` | gauge | none; recipients sent in the last 24 hours, queue and relay, as a part of the daily limit (0 to 1) |
+| `<prefix>.sender.daily_used` | gauge | none; those recipients |
+| `<prefix>.sender.daily_limit` | gauge | none; the daily limit that applies |
 | `<prefix>.smtp.submissions` | counter | `result` |
 | `<prefix>.feedback.events` | counter | `type`, `app` |
 | `<prefix>.app.bounce_rate` | gauge | `app` |
@@ -47,3 +50,23 @@ counters end in `_total`.
 | `<prefix>.app.reputation_paused` | gauge | `app` |
 
 The default metric export interval is 60 seconds (`OTEL_METRIC_EXPORT_INTERVAL`).
+
+### Alert on the daily limit
+
+Only the leader reports the three `daily` gauges. They are absent, not 0, on the other replicas, until the quota was
+read from SES for the first time, and for an account without a daily limit. While the leader changes, two replicas may
+report for a moment, so take the maximum. A Prometheus rule that warns at 80%:
+
+```yaml
+groups:
+  - name: openoutbox
+    rules:
+      - alert: OpenOutboxDailyLimit80
+        expr: max(openoutbox_sender_daily_usage) >= 0.8
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: OpenOutbox used {{ $value | humanizePercentage }} of its daily sending limit
+```
+
+[Bulk mail waits](/concepts/priorities/#bulk-share) once the queue has used 80% of its own share.

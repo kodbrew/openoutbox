@@ -307,6 +307,24 @@ export interface Volume {
 
 export type SendState = 'normal' | 'paused' | 'warmup' | 'paused_quota' | 'manual'
 
+/** One sending limit: recipients per second, or per rolling 24 hours. A null applied or queue value is "no limit". */
+export interface SendingLimit {
+  /** The account's value; null: never read, or no limit (ses_unlimited). */
+  ses: number | null
+  ses_unlimited: boolean
+  /** The value from the environment. */
+  setting: number | null
+  applied: number | null
+  source: 'ses' | 'setting' | 'not_read' | 'fixed'
+  /** The source's value is above the account's, so the account's applies. */
+  capped: boolean
+  queue: number | null
+  relay: number
+  read_at: string | null
+  /** A read after read_at failed. */
+  failed_at: string | null
+}
+
 export interface Sending {
   state: SendState
   resume_at: string | null
@@ -314,16 +332,13 @@ export interface Sending {
   changed_at: string
   manual_by: string
   manual_reason: string
-  rate_factor: number
-  max_rate: number
-  quota: {
-    account_daily: number
-    from_ses: boolean
-    read_at: string | null
-    margin: number
-    app_daily: number
-    relay_daily: number
-    relay_share: number
+  /** false: the log sender, which has no SES account. */
+  ses_sender: boolean
+  relay_enabled: boolean
+  /** Recipients per second at this moment: lower than the applied rate while warming up, 0 while paused. */
+  rate_now: number
+  limits: { rate: SendingLimit; daily: SendingLimit }
+  usage: {
     app_sent_24h: number
     relay_sent_24h: number
     app_window_frees_at: string | null

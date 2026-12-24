@@ -14,7 +14,7 @@ You can run two or more replicas of `openoutbox serve` against the same PostgreS
 ## What only the leader does
 
 - Sends queued mail to SES.
-- Reads the SES account quota (every 15 minutes).
+- Reads the SES account's sending rate and 24-hour quota (every 15 minutes) and stores them for every replica.
 - Reads the feedback queue and applies events and reputation.
 - Runs the retention job (hourly), sender domain checks and ACME renewal.
 
@@ -29,8 +29,17 @@ not sent again. See [Retries](/concepts/retries/).
 
 ## Shared state
 
-The pause, warm-up and quota state is stored in PostgreSQL, so the SMTP relay on any replica obeys the same state as the
-leader. If the state cannot be read, nothing is sent: the relay answers `451` and the queue does not pick.
+The pause, warm-up and quota state and the SES account's limits are stored in PostgreSQL, so the SMTP relay on any
+replica obeys the same state as the leader, and a changed limit applies on every replica within about a second. If the
+state cannot be read, nothing is sent: the relay answers `451` and the queue does not pick.
+
+What was just sent is stored too. Every message, from the queue or the relay, first takes its place in one shared row,
+so all replicas together stay within the SES rate, also while the leader changes.
+
+Give every replica the same `OPENOUTBOX_SMTP_LISTEN`, `OPENOUTBOX_MAX_RATE` and `OPENOUTBOX_RELAY_*`. If they differ for
+a while, for example during a rolling update that turns the relay on, the totals still hold: the shared row covers the
+rate, and each side counts all mail of the last 24 hours against the daily limit. Only the split may be unfair: a leader
+without the relay sets nothing aside for it, and the relay then answers `451` more often.
 
 ## Database connections
 

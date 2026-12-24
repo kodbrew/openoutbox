@@ -264,7 +264,9 @@ func TestRelayOriginatorHeaders(t *testing.T) {
 
 func TestRelayTakesItsRateShare(t *testing.T) {
 	e := newEnv(t)
-	e.api.RelayRate = 2 // recipients per second, shared by every replica through the database
+	// Two recipients per second, shared by every replica through the database.
+	withControl(e, 5000)
+	e.api.Control.Settings.RelayRate = 2
 	id, secret := relayToken(t, e)
 	rcpts := []string{"a@example.com", "b@example.com", "c@example.com", "d@example.com", "e@example.com"}
 	// The bucket fills within a second of the migration; wait for the first send to pass.

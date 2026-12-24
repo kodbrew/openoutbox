@@ -49,3 +49,40 @@ func TestMetricsPrefix(t *testing.T) {
 		t.Fatalf("MetricsPrefix = %q, %v", p, err)
 	}
 }
+
+// The daily use is reported only while a leader refreshes it: no value before the first one, none after NoDailyUse.
+func TestDailyUse(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	t.Cleanup(func() { _ = mp.Shutdown(context.Background()) })
+	m := NewMetrics(mp, "")
+	collect := func() map[string]float64 {
+		t.Helper()
+		var rm metricdata.ResourceMetrics
+		if err := reader.Collect(context.Background(), &rm); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]float64{}
+		for _, sm := range rm.ScopeMetrics {
+			for _, md := range sm.Metrics {
+				if g, ok := md.Data.(metricdata.Gauge[float64]); ok && len(g.DataPoints) == 1 {
+					out[md.Name] = g.DataPoints[0].Value
+				}
+			}
+		}
+		return out
+	}
+	if got := collect(); len(got) != 0 {
+		t.Fatalf("before the first value: %v", got)
+	}
+	m.DailyUse(800, 1000)
+	if got := collect(); got["openoutbox.sender.daily_usage"] != 0.8 || got["openoutbox.sender.daily_used"] != 800 || got["openoutbox.sender.daily_limit"] != 1000 {
+		t.Fatalf("values = %v", got)
+	}
+	m.NoDailyUse()
+	if got := collect(); len(got) != 0 {
+		t.Fatalf("not the leader any more: %v", got)
+	}
+	Metrics{}.DailyUse(1, 2) // the zero value is a no-op
+	Metrics{}.NoDailyUse()
+}

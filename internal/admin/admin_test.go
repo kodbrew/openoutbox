@@ -121,9 +121,9 @@ func newEnv(t *testing.T) *tenv {
 	}
 	srv := &Server{Store: st, Log: discard(),
 		Cfg: Config{PublicURL: origin, SessionTTL: time.Hour, LocalAuth: true},
-		Control: &sendctl.Shared{Store: st, Log: discard(), Limits: lim.Config{MaxRate: 12, WarmupStart: 1,
+		Control: &sendctl.Shared{Store: st, Log: discard(), Limits: lim.Config{WarmupStart: 1,
 			WarmupStep: 30 * time.Second, CooldownBase: time.Minute, CooldownMax: 15 * time.Minute},
-			Shares: sendctl.Shares{Margin: 0.03, RelayDaily: 5000, FallbackAccount: 50000}},
+			Settings: sendctl.Settings{SES: true, AccountDaily: 50000, Relay: true, RelayRate: 2, RelayDaily: 5000}},
 		Thresholds: feedback.Thresholds{}.Policy(), Resolver: nxResolver{}, Retention: ret}
 	mux := http.NewServeMux()
 	srv.Routes(mux)

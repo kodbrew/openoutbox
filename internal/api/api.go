@@ -60,11 +60,8 @@ type Server struct {
 	// Sender and ConfigSetFor serve the SMTP relay, which hands a message to SES during the transaction (relay.go).
 	Sender       ses.Sender
 	ConfigSetFor func(app string) string
-	// RelayRate is the relay's share of the SES account rate in recipients per second (the shared "relay" bucket);
-	// 0 turns the check off (tests).
-	RelayRate float64
 	// Control is the sending state shared with the queue sender (send_control): a paused or unreadable state defers
-	// relay mail (451), a warmup scales RelayRate, the relay's daily share is Control.Shares.RelayDaily, and SES
+	// relay mail (451), the relay takes its share of the account's rate and daily limit (Control.Settings), and SES
 	// throttles seen here pause every replica. nil turns these checks off (tests).
 	Control *sendctl.Shared
 

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"sync/atomic"
+	"time"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
@@ -24,7 +26,17 @@ type instruments struct {
 	bounceRate    metric.Float64Gauge
 	complaintRate metric.Float64Gauge
 	repPaused     metric.Float64Gauge
+
+	daily atomic.Pointer[dailyUse] // the last DailyUse; nil: nothing to report
 }
+
+type dailyUse struct {
+	used, limit float64
+	at          time.Time
+}
+
+// dailyUseTTL: a value the leader stopped refreshing (it does every 15 s) is no longer reported.
+const dailyUseTTL = 2 * time.Minute
 
 // DefaultMetricsPrefix is the first part of the service's own metric names (openoutbox.messages, exported to
 // Prometheus as openoutbox_messages_total). OPENOUTBOX_METRICS_PREFIX changes it, e.g. to keep the series of an
@@ -58,7 +70,7 @@ func NewMetrics(mp metric.MeterProvider, prefix string) Metrics {
 	m := mp.Meter(scope)
 	counter := func(name string) metric.Float64Counter { c, _ := m.Float64Counter(prefix + "." + name); return c }
 	gauge := func(name string) metric.Float64Gauge { g, _ := m.Float64Gauge(prefix + "." + name); return g }
-	return Metrics{in: &instruments{
+	in := &instruments{
 		messages:   counter("messages"),
 		throttles:  counter("sender.throttles"),
 		queueDepth: gauge("queue.depth"),
@@ -69,7 +81,35 @@ func NewMetrics(mp metric.MeterProvider, prefix string) Metrics {
 		bounceRate:    gauge("app.bounce_rate"),
 		complaintRate: gauge("app.complaint_rate"),
 		repPaused:     gauge("app.reputation_paused"),
-	}}
+	}
+	// Observable, so that a replica that is not (or no longer) the leader reports no series rather than its last value.
+	usage, _ := m.Float64ObservableGauge(prefix + ".sender.daily_usage")
+	used, _ := m.Float64ObservableGauge(prefix + ".sender.daily_used")
+	limit, _ := m.Float64ObservableGauge(prefix + ".sender.daily_limit")
+	_, _ = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		if d := in.daily.Load(); d != nil && time.Since(d.at) < dailyUseTTL {
+			o.ObserveFloat64(usage, d.used/d.limit)
+			o.ObserveFloat64(used, d.used)
+			o.ObserveFloat64(limit, d.limit)
+		}
+		return nil
+	}, usage, used, limit)
+	return Metrics{in: in}
+}
+
+// DailyUse sets the recipients sent in the rolling 24 hours (queue and relay) and the daily limit they count against.
+func (m Metrics) DailyUse(used int, limit float64) {
+	if m.in == nil || limit <= 0 {
+		return
+	}
+	m.in.daily.Store(&dailyUse{used: float64(used), limit: limit, at: time.Now()})
+}
+
+// NoDailyUse stops reporting the daily use: this replica is not the leader, or the limit is not known.
+func (m Metrics) NoDailyUse() {
+	if m.in != nil {
+		m.in.daily.Store(nil)
+	}
 }
 
 func priorityName(p int) string {

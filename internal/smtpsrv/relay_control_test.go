@@ -13,14 +13,18 @@ import (
 	"github.com/kodbrew/openoutbox/internal/ses"
 )
 
-var relayLimits = limiter.Config{MaxRate: 12, WarmupStart: 1, WarmupStep: 30 * time.Second, CooldownBase: time.Minute, CooldownMax: 15 * time.Minute}
+var relayLimits = limiter.Config{WarmupStart: 1, WarmupStep: 30 * time.Second, CooldownBase: time.Minute, CooldownMax: 15 * time.Minute}
 
 // withControl gives the relay the shared sending state and returns another view of it (the queue's leader, or an
 // operator's admin command).
 func withControl(e *env, relayDaily int) *sendctl.Shared {
+	// The relay's bucket is empty at the migration, which the package's first test may follow within a second.
+	if _, err := e.st.Pool().Exec(context.Background(), `UPDATE rate_buckets SET updated_at = now() - interval '1 minute'`); err != nil {
+		panic(err)
+	}
 	mk := func() *sendctl.Shared {
 		return &sendctl.Shared{Store: e.st, Limits: relayLimits, CacheFor: time.Nanosecond, Log: slog.New(slog.NewJSONHandler(e.logs, nil)),
-			Shares: sendctl.Shares{Margin: 0.03, RelayDaily: relayDaily, FallbackAccount: 50000}}
+			Settings: sendctl.Settings{MaxRate: 1000, AccountDaily: 50000, Relay: true, RelayRate: 500, RelayDaily: relayDaily}}
 	}
 	e.api.Control = mk()
 	return mk()

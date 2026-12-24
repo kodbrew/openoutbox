@@ -176,18 +176,9 @@ func (s *Server) Relay(ctx context.Context, p store.Principal, m RelayMessage) (
 		s.Log.WarnContext(ctx, "relay paused by its reputation gate", append(attrs, slog.String("event", "relay.reputation_paused"))...)
 		return RelayDeferred, s.Store.AbortRelay(context.WithoutCancel(ctx), res.ID)
 	}
-	factor := 1.0
 	if s.Control != nil && res.Status == store.StatusSending {
-		var defer451 bool
-		factor, defer451, err = s.relayShare(ctx, len(m.Rcpts), attrs)
-		if defer451 {
-			return RelayDeferred, errors.Join(err, s.Store.AbortRelay(context.WithoutCancel(ctx), res.ID))
-		}
-	}
-	if s.RelayRate > 0 && res.Status == store.StatusSending {
-		ok, err := s.Store.TakeTokens(ctx, "relay", len(m.Rcpts), s.RelayRate*factor)
-		if err != nil || !ok {
-			s.Log.InfoContext(ctx, "relay rate share used, deferred", append(attrs, slog.String("event", "relay.rate_limited"))...)
+		ok, err := s.relayShare(ctx, len(m.Rcpts), attrs)
+		if !ok {
 			return RelayDeferred, errors.Join(err, s.Store.AbortRelay(context.WithoutCancel(ctx), res.ID))
 		}
 	}
@@ -231,40 +222,48 @@ func (s *Server) Relay(ctx context.Context, p store.Principal, m RelayMessage) (
 // relayHighShare is the part of the relay's daily share past which relay.quota_high is logged (a warning alert).
 const relayHighShare = 0.8
 
-// relayShare checks the shared sending state and the relay's daily share for n recipients. It returns the warmup
-// factor for the relay's rate, or defer451 when the message must wait (paused, share used up, state unreadable).
-func (s *Server) relayShare(ctx context.Context, n int, attrs []any) (factor float64, defer451 bool, err error) {
+// relayPaceWait is how long a relay message waits for room in the account's rate, which the queue also uses. The relay's
+// own share is not waited for: a message past it gets 451 at once.
+const relayPaceWait = 5 * time.Second
+
+// relayShare checks the shared sending state and takes the relay's share of the daily limit and of the rate for n
+// recipients. ok is false when the message must wait (paused, a share used up, state unreadable): the client gets 451.
+func (s *Server) relayShare(ctx context.Context, n int, attrs []any) (ok bool, err error) {
 	now := time.Now()
-	_, c, err := s.Control.Current(ctx, now)
+	row, c, err := s.Control.Current(ctx, now)
 	if err != nil { // fail closed
 		s.Log.ErrorContext(ctx, "sending state unreadable, relay deferred", append(attrs, obs.Err(err),
 			slog.String("event", "relay.control_unreadable"))...)
-		return 0, true, err
+		return false, err
 	}
-	factor = s.Control.RateFactor(c, now)
-	if factor <= 0 {
+	if s.Control.RateNow(row, c, now) <= 0 {
 		s.Log.InfoContext(ctx, "sending is paused, relay deferred", append(attrs, slog.String("state", string(c.State)),
 			slog.String("event", "relay.sending_paused"))...)
-		return 0, true, nil
+		return false, nil
 	}
-	share := s.Control.Shares.RelayDaily
-	used, _, err := s.Store.SentInWindowKind(ctx, now, store.KindRelay)
+	used, err := s.Store.SentUsage(ctx, now)
 	if err != nil {
-		return 0, true, err
+		return false, err
 	}
-	if used+n > share {
-		s.Log.ErrorContext(ctx, "relay daily share used up, deferred", append(attrs, slog.Int("used", used), slog.Int("share", share),
-			slog.String("event", "relay.quota_exceeded"))...)
-		return 0, true, nil
-	}
-	if float64(used+n) >= relayHighShare*float64(share) {
+	// The total counts too: the queue may have used more than its share, when the limit was lowered or while the queue's
+	// leader runs without the relay.
+	daily := s.Control.Settings.Daily(row)
+	if relay := float64(used.Relay + n); relay > daily.Relay || float64(used.Total()+n) > daily.Applied {
+		s.Log.ErrorContext(ctx, "relay daily share used up, deferred", append(attrs, slog.Int("used", used.Relay),
+			slog.Float64("share", daily.Relay), slog.Int("used_total", used.Total()), slog.String("event", "relay.quota_exceeded"))...)
+		return false, nil
+	} else if relay >= relayHighShare*daily.Relay {
 		last := s.relayHighLogged.Load()
 		if now.Unix()-last >= 600 && s.relayHighLogged.CompareAndSwap(last, now.Unix()) {
-			s.Log.WarnContext(ctx, "relay daily share nearly used", slog.Int("used", used+n), slog.Int("share", share),
+			s.Log.WarnContext(ctx, "relay daily share nearly used", slog.Int("used", used.Relay+n), slog.Float64("share", daily.Relay),
 				slog.String("event", "relay.quota_high"))
 		}
 	}
-	return factor, false, nil
+	ok, err = s.Control.TakeRelay(ctx, n, relayPaceWait)
+	if !ok {
+		s.Log.InfoContext(ctx, "relay rate share used, deferred", append(attrs, slog.String("event", "relay.rate_limited"))...)
+	}
+	return ok, err
 }
 
 func (s *Server) relayConfigSet(app string) string {

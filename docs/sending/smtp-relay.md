@@ -63,4 +63,6 @@ bounce report itself. Use it only for domains without feedback forwarding.
 ## Settings
 
 `OPENOUTBOX_RELAY_DAILY` (default 5000 recipients per rolling 24 hours), `OPENOUTBOX_RELAY_RATE` (default 2 recipients
-per second), `OPENOUTBOX_DSN_DOMAINS`. See [Configuration](/configuration/).
+per second), `OPENOUTBOX_DSN_DOMAINS`. See [Configuration](/configuration/). The relay gets at most half of each
+[sending limit](/concepts/ses-limits/#the-relay-s-share). Past its share it answers `451` at once; when only the queue is
+using the rate at that moment, it waits up to 5 seconds first.

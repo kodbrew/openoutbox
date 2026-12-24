@@ -81,8 +81,8 @@ x-openoutbox: &openoutbox
     # OPENOUTBOX_SES_CONFIG_SET: <CONFIG_SET_NAME>
     # OPENOUTBOX_SQS_QUEUE_URL: https://sqs.<REGION>.amazonaws.com/<ACCOUNT_ID>/<QUEUE_NAME>
 
-    # Your SES account's sending rate (recipients per second) and 24-hour quota. The quota is read from SES every
-    # 15 minutes; the value here is only used until then.
+    # The account's sending rate and 24-hour quota are read from SES every 15 minutes (ses:GetAccount). Set a rate
+    # (recipients per second) only to stay below the account's; the quota here is only used until the first read.
     # OPENOUTBOX_MAX_RATE: "12"
     # OPENOUTBOX_ACCOUNT_DAILY: "50000"
 

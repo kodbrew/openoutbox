@@ -21,10 +21,12 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -115,19 +117,51 @@ func usage() {
 // devMode: OPENOUTBOX_ENV=development (KB_ENV=development is accepted for compatibility).
 func devMode() bool { return env.Get("ENV") == "development" || os.Getenv("KB_ENV") == "development" }
 
-// limiterConfig is the sending rate state machine's configuration, the same in the leader's limiter and in every
-// replica's view of the shared state (send_control).
+// limiterConfig is the sending state machine's configuration, the same in the leader's limiter and in every replica's
+// view of the shared state (send_control). The rate comes from sendctl.Settings.
 func limiterConfig() limiter.Config {
-	return limiter.Config{MaxRate: env.Float("MAX_RATE", 12), WarmupStart: 1, WarmupStep: 30 * time.Second,
-		CooldownBase: 60 * time.Second, CooldownMax: 15 * time.Minute}
+	return limiter.Config{WarmupStart: 1, WarmupStep: 30 * time.Second, CooldownBase: 60 * time.Second, CooldownMax: 15 * time.Minute}
 }
 
-// sharedControl is the send_control reader / writer. Shares: the account's 24-hour quota (read from SES by the leader;
-// OPENOUTBOX_ACCOUNT_DAILY until then) less a 3% margin, of which the relay gets OPENOUTBOX_RELAY_DAILY and the queue
-// the rest.
-func sharedControl(st *store.Store, log *slog.Logger) *sendctl.Shared {
-	return &sendctl.Shared{Store: st, Limits: limiterConfig(), Log: log, Shares: sendctl.Shares{
-		Margin: 0.03, RelayDaily: env.Int("RELAY_DAILY", 5000), FallbackAccount: env.Float("ACCOUNT_DAILY", 50000)}}
+// sendSettings is the environment's part of the sending limits (sendctl.Settings.Rate and Daily decide what applies).
+func sendSettings() (sendctl.Settings, error) {
+	s := sendctl.Settings{SES: env.Get("SENDER") == "ses", Relay: env.Get("SMTP_LISTEN") != "",
+		RelayRate: env.Float("RELAY_RATE", 2), RelayDaily: env.Int("RELAY_DAILY", 5000)}
+	for _, v := range []struct {
+		name string
+		def  float64
+		dst  *float64
+	}{{"MAX_RATE", 0, &s.MaxRate}, {"ACCOUNT_DAILY", 50000, &s.AccountDaily}} {
+		*v.dst = v.def
+		if raw := env.Get(v.name); raw != "" {
+			f, err := strconv.ParseFloat(raw, 64)
+			if err != nil || !(f > 0) || math.IsInf(f, 0) {
+				return s, fmt.Errorf("%s must be a number above 0, not %q", env.Name(v.name), raw)
+			}
+			*v.dst = f
+		}
+	}
+	return s, nil
+}
+
+// sharedControl is the send_control reader / writer.
+func sharedControl(st *store.Store, log *slog.Logger) (*sendctl.Shared, error) {
+	settings, err := sendSettings()
+	return &sendctl.Shared{Store: st, Limits: limiterConfig(), Settings: settings, Log: log}, err
+}
+
+// chargedSender sends the relay's bounce reports: they go out at once, and the queue and the relay make room for them.
+type chargedSender struct {
+	ses.Sender
+	ctl *sendctl.Shared
+	log *slog.Logger
+}
+
+func (c chargedSender) Send(ctx context.Context, m ses.Raw) (string, error) {
+	if err := c.ctl.Charge(ctx, len(m.To)); err != nil {
+		c.log.WarnContext(ctx, "bounce report not counted against the sending rate", obs.Err(err), slog.String("event", "relay.dsn_not_paced"))
+	}
+	return c.Sender.Send(ctx, m)
 }
 
 // openServeStore is serve's openStore: with OPENOUTBOX_AUTO_MIGRATE=true it applies pending migrations first (before
@@ -309,8 +343,12 @@ func serve(ctx context.Context) error {
 		log.Warn("sending state changed", slog.String("from", string(from)), slog.String("to_state", string(to)), slog.String("event", "sender.state"))
 		metrics.State(context.Background(), string(to))
 	}
+	ctl, err := sharedControl(st, log)
+	if err != nil {
+		return err
+	}
+	limCfg.MaxRate = ctl.Settings.Rate(store.SendControl{}).Applied // until the first read of the shared state
 	lim := limiter.New(limCfg, time.Now())
-	ctl := sharedControl(st, log)
 	metrics.State(ctx, string(limiter.Normal))
 	// One SES configuration set (OPENOUTBOX_SES_CONFIG_SET) routes delivery events to SNS → SQS; the application is
 	// told apart by its message tag (ses.TagApp). Empty: no configuration set, no events.
@@ -319,7 +357,7 @@ func serve(ctx context.Context) error {
 		ConfigSetFor: func(string) string { return configSet }},
 		st, lim, sched.New(sched.Config{Starve: 10 * time.Minute, StarveEvery: time.Second}), sender, log)
 
-	if sesAccount != nil { // the leader reads the account's 24-hour quota (the shares' base) every 15 minutes
+	if sesAccount != nil { // the leader reads the account's sending rate and 24-hour quota every 15 minutes
 		obs.Go(ctx, "account-quota", func(ctx context.Context) { ctl.RunAccountRefresh(ctx, sesAccount, d.Leader, 15*time.Minute) })
 	}
 
@@ -327,7 +365,7 @@ func serve(ctx context.Context) error {
 	// rate is held by the relay application's limits and the mail server's own throttle; SES throttling answers 451 and
 	// the mail server retries.
 	apiSrv := &api.Server{Store: st, Log: log, TestAllow: api.TestAllow(strings.Split(env.Get("TEST_ALLOW"), ",")...), Metrics: metrics, Sender: sender,
-		ConfigSetFor: func(string) string { return configSet }, RelayRate: env.Float("RELAY_RATE", 2), Control: ctl}
+		ConfigSetFor: func(string) string { return configSet }, Control: ctl}
 	mux := apiMux(apiSrv)
 	addr, _ := env.String("LISTEN", ":8080")
 	// Telemetry outermost, the mux directly inside it (route templates); continues an incoming traceparent.
@@ -446,7 +484,7 @@ func serve(ctx context.Context) error {
 				}
 			}
 			smtpDomain, _ := env.String("SMTP_DOMAIN", "")
-			fb.DSN = &dsn.Notifier{Sender: sender, Domains: doms, Log: log, ReportingMTA: smtpDomain}
+			fb.DSN = &dsn.Notifier{Sender: chargedSender{Sender: sender, ctl: ctl, log: log}, Domains: doms, Log: log, ReportingMTA: smtpDomain}
 			log.Info("relay delivery status notifications on", slog.String("event", "relay.dsn_start"),
 				slog.String("domains", strings.Join(slices.Sorted(maps.Keys(doms)), ",")))
 		}
@@ -796,7 +834,10 @@ func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		ctl := sharedControl(st, obs.NewLogger(os.Stdout, obs.ParseLevel(os.Getenv("LOG_LEVEL"))))
+		ctl, err := sharedControl(st, obs.NewLogger(os.Stdout, obs.ParseLevel(os.Getenv("LOG_LEVEL"))))
+		if err != nil {
+			return err
+		}
 		op := ctl.Pause
 		if args[0] == "resume" {
 			op = ctl.Resume

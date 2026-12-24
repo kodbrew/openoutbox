@@ -81,7 +81,8 @@ Swarm's routing mesh publishes a port on every node and every address: `127.0.0.
 
 - Set `OPENOUTBOX_SENDER=ses` and prepare the account: [AWS setup](/aws-setup/).
 - Set the event queue (`OPENOUTBOX_SES_CONFIG_SET`, `OPENOUTBOX_SQS_QUEUE_URL`). Without it, bounces are not suppressed and the [reputation gate](/concepts/reputation/) does not run.
-- Set `OPENOUTBOX_MAX_RATE` a little below your SES sending rate.
+- Allow `ses:GetAccount` (it is in the [documented policy](/aws-setup/)). The sending rate and the 24-hour quota come from SES. Without the permission, sending stays at 1 per second unless `OPENOUTBOX_MAX_RATE` is set.
+- Does something else send through the same SES account? Set `OPENOUTBOX_MAX_RATE` below the account's rate and leave room for it. See [Sending pauses again and again](/concepts/ses-limits/#sending-pauses-again-and-again).
 
 ## Data retention
 
@@ -93,4 +94,4 @@ Run two or more replicas against the same database for availability. They all se
 
 ## Watch it
 
-Send logs to your log store, set `OTEL_EXPORTER_OTLP_ENDPOINT` for traces and metrics, and alert on the events listed in [Health checks](/operations/health/#what-to-watch) and [Retention jobs](/operations/retention-jobs/#the-log-line).
+Send logs to your log store, set `OTEL_EXPORTER_OTLP_ENDPOINT` for traces and metrics, alert at 80% of the daily limit ([example rule](/operations/observability/#alert-on-the-daily-limit)), and alert on the events listed in [Health checks](/operations/health/#what-to-watch) and [Retention jobs](/operations/retention-jobs/#the-log-line).
