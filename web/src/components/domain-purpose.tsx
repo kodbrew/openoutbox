@@ -103,7 +103,7 @@ export function DomainRatesPanel({ domain }: { domain: string }) {
       ) : r.sent === 0 ? (
         <p className="px-4 py-4 text-[13px] text-muted">No live mail from this domain in the last {r.window_hours} hours.</p>
       ) : (
-        <dl className="grid gap-4 px-4 py-4 sm:grid-cols-3" data-domain-rates>
+        <dl className="grid grid-cols-1 gap-4 px-4 py-4 sm:grid-cols-3" data-domain-rates>
           <div>
             <dt className="text-xs text-muted">Sent</dt>
             <dd className="mt-0.5 text-[13.5px] tabular">{number(r.sent)}</dd>

@@ -29,6 +29,7 @@ export function findProblems({ width, phone }: { width: number; phone: boolean }
     }
     return false
   }
+  const outside = (r: DOMRect) => r.right > width + 1 || r.left < -1
   const visible = [...document.body.querySelectorAll('*')].filter((el) => {
     const r = el.getBoundingClientRect()
     return r.width > 0 && r.height > 0 && el.checkVisibility({ visibilityProperty: true }) && !readerOnly(el)
@@ -37,7 +38,13 @@ export function findProblems({ width, phone }: { width: number; phone: boolean }
   for (const el of visible) {
     if (mayScroll(el)) continue
     const r = el.getBoundingClientRect()
-    if (r.right > width + 1 || r.left < -1) out.add(`outside the screen (${Math.round(r.left)} to ${Math.round(r.right)}): ${label(el)}`)
+    // Only the outermost box is named: what is in it is outside too.
+    if (outside(r) && !(el.parentElement && outside(el.parentElement.getBoundingClientRect())))
+      out.add(`outside the screen (${Math.round(r.left)} to ${Math.round(r.right)}): ${label(el)}`)
+    if (el instanceof SVGTextElement) {
+      const chart = el.ownerSVGElement!.getBoundingClientRect()
+      if (r.left < chart.left - 1 || r.right > chart.right + 1) out.add(`chart text is cut: ${label(el)}`)
+    }
     if (!phone || el instanceof SVGElement) continue
     const s = getComputedStyle(el)
     if (s.display === 'inline') continue

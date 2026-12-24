@@ -38,6 +38,8 @@ export function Dialog({
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex max-h-[88dvh] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col',
             'rounded-lg border border-rule bg-sheet shadow-[0_24px_60px_-20px_rgb(14_18_34/0.35)]',
+            // On a low screen the whole dialog scrolls, or its title and buttons would leave no room for the content.
+            'low:overflow-y-auto',
             wide ? 'max-w-3xl' : 'max-w-lg',
           )}
         >
@@ -50,7 +52,7 @@ export function Dialog({
               <X className="size-4" />
             </D.Close>
           </div>
-          <div className="overflow-y-auto px-5 py-4">{children}</div>
+          <div className="overflow-y-auto px-5 py-4 low:overflow-visible">{children}</div>
           {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-rule px-5 py-3">{footer}</div>}
         </D.Content>
       </D.Portal>

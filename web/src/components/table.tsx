@@ -55,8 +55,8 @@ export function Td({ children, className, cell, label }: { children?: ReactNode;
         'border-b border-rule px-4 py-2.5 align-middle',
         // In a card the row has the border and the padding, and a value wraps instead of being cut.
         '@max-2xl/table:block @max-2xl/table:w-auto @max-2xl/table:max-w-none @max-2xl/table:overflow-visible @max-2xl/table:border-0 @max-2xl/table:p-0 @max-2xl/table:wrap-anywhere @max-2xl/table:whitespace-normal',
-        // An action or a state this row does not have takes no line.
-        cell && cell !== 'title' && '@max-2xl/table:has-[>div:empty]:hidden',
+        // A value this row does not have takes no line.
+        '@max-2xl/table:has-[>div:empty]:hidden',
         cellClass[cell ?? 'field'],
         className,
       )}

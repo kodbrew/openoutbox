@@ -91,7 +91,7 @@ export function AppsPage() {
                 return (
                   <Tr key={a.slug} onClick={() => navigate({ to: '/apps/$slug', params: { slug: a.slug } })}>
                     <Td cell="title">
-                      <Link to="/apps/$slug" params={{ slug: a.slug }} className="tap font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                      <Link to="/apps/$slug" params={{ slug: a.slug }} className="tap touch:inline-block font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
                         {a.name || a.slug}
                       </Link>
                       <div className="flex flex-wrap items-center gap-2">
@@ -216,7 +216,7 @@ function AppDialog({ open, onOpenChange, app, apps }: { open: boolean; onOpenCha
         </>
       }
     >
-      <form id="app-form" onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <form id="app-form" onSubmit={submit} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <ErrorNote error={err} className="sm:col-span-2" />
         <Field label="Slug" hint={app ? 'The slug cannot be changed.' : 'Lowercase letters, digits and dashes. Used in logs and metrics.'}>
           {(id) => (
@@ -258,7 +258,7 @@ function AppDialog({ open, onOpenChange, app, apps }: { open: boolean; onOpenCha
                 <label key={o.slug} className="inline-flex items-center gap-2 text-[13px] touch:min-h-10">
                   <input
                     type="checkbox"
-                    className="size-4 accent-[var(--accent)]"
+                    className="size-4 shrink-0 accent-[var(--accent)]"
                     checked={f.acts_for.includes(o.slug)}
                     onChange={(e) =>
                       setF((x) => ({
@@ -267,7 +267,7 @@ function AppDialog({ open, onOpenChange, app, apps }: { open: boolean; onOpenCha
                       }))
                     }
                   />
-                  <Mono>{o.slug}</Mono>
+                  <Mono className="min-w-0">{o.slug}</Mono>
                 </label>
               ))}
             </div>
@@ -408,6 +408,19 @@ function Setting({ label, children }: { label: string; children: React.ReactNode
   )
 }
 
+/** Short values beside each other; one that does not fit goes to a line of its own. */
+function Values({ values }: { values: string[] }) {
+  return (
+    <span className="flex flex-wrap gap-x-2">
+      {values.map((v) => (
+        <Mono key={v} className="max-w-full">
+          {v}
+        </Mono>
+      ))}
+    </span>
+  )
+}
+
 export function AppPage() {
   const { slug } = useParams({ from: '/app/apps/$slug' })
   const q = useApp(slug)
@@ -487,7 +500,7 @@ export function AppPage() {
           {a.reputation_snapshot && <StopSnapshot s={a.reputation_snapshot} />}
         </Note>
       )}
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <Panel>
           <PanelHeader title="Limits and priority" />
           {a ? (
@@ -502,16 +515,12 @@ export function AppPage() {
                 {a.default_priority} · {priorityLabel[a.default_priority]}
               </Setting>
               <Setting label="Acts for">
-                {(a.acts_for ?? []).length ? (a.acts_for ?? []).map((s) => <Mono key={s} className="mr-2">{s}</Mono>) : <span className="text-muted">none</span>}
+                {(a.acts_for ?? []).length ? <Values values={a.acts_for ?? []} /> : <span className="text-muted">none</span>}
               </Setting>
               <Setting label="Created">{dateTime(a.created_at)}</Setting>
               {(a.sender_zones ?? []).length > 0 && (
                 <Setting label="Sender zones">
-                  {(a.sender_zones ?? []).map((z) => (
-                    <Mono key={z} className="mr-2">
-                      {z}
-                    </Mono>
-                  ))}
+                  <Values values={a.sender_zones ?? []} />
                 </Setting>
               )}
             </dl>
@@ -537,7 +546,7 @@ export function AppPage() {
             }
           />
           {r && t ? (
-            <dl className="grid gap-4 px-4 py-4 sm:grid-cols-3">
+            <dl className="grid grid-cols-1 gap-4 px-4 py-4 sm:grid-cols-3">
               <Setting label="Sent">{number(r.sent)}</Setting>
               <Setting label={`Bounce rate · stop ${percent(t.bounce_stop)}`}>
                 <span className="tabular">{percent(r.bounce_rate)}</span>
@@ -562,7 +571,7 @@ export function AppPage() {
             <p className="px-4 py-4 text-[13px] text-muted">{rep.data ? 'No live mail in the last 24 hours.' : ''}</p>
           )}
           <div className="border-t border-rule px-4 py-2.5 text-[13px]">
-            <Link to="/reputation" className="tap text-accent hover:underline">
+            <Link to="/reputation" className="tap touch:inline-block text-accent hover:underline">
               All applications and feedback events →
             </Link>
           </div>

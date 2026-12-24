@@ -84,7 +84,7 @@ export function MessagesPage() {
     <>
       <PageHeader title="Messages" description={messagesIntro(isAdmin)} />
       <Panel className="mb-4">
-        <form onSubmit={submit} className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto]" aria-label="Search messages">
+        <form onSubmit={submit} className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto]" aria-label="Search messages">
           <Field label="Recipient" hint="One exact address.">
             {(id) => <Input id={id} type="email" placeholder="name@example.com" value={form.recipient} onChange={(e) => set('recipient')(e.target.value)} />}
           </Field>
@@ -187,7 +187,7 @@ export function MessagesPage() {
                 {rows.map((m) => (
                   <Tr key={m.id} onClick={() => navigate({ to: '/messages/$id', params: { id: m.id } })}>
                     <Td {...(isAdmin ? { label: 'Created' } : { cell: 'title' })} className="whitespace-nowrap">
-                      <Link to="/messages/$id" params={{ id: m.id }} className="tap hover:underline" onClick={(e) => e.stopPropagation()}>
+                      <Link to="/messages/$id" params={{ id: m.id }} className="tap touch:inline-block hover:underline" onClick={(e) => e.stopPropagation()}>
                         {dateTime(m.created_at)}
                       </Link>
                     </Td>
@@ -256,13 +256,13 @@ export function MessagePage() {
       {q.isError ? (
         <ErrorNote error={q.error instanceof ApiError && q.error.status === 404 ? 'There is no message with this id (it may be past its retention period).' : q.error} />
       ) : (
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <Panel>
             <PanelHeader title="Details" />
             {m ? (
               <dl className="grid grid-cols-2 gap-4 px-4 py-4">
                 <Meta label="Application">
-                  <Link to="/apps/$slug" params={{ slug: m.app }} className="tap text-accent hover:underline">
+                  <Link to="/apps/$slug" params={{ slug: m.app }} className="tap touch:inline-block text-accent hover:underline">
                     {m.app}
                   </Link>
                   {m.caller_app !== m.app && <span className="text-muted"> via {m.caller_app}</span>}
@@ -417,7 +417,7 @@ function ContentPanel({ id, message }: { id: string; message?: Message }) {
           </p>
         ) : (
           <div className="space-y-4">
-            <dl className="grid gap-3 sm:grid-cols-2">
+            <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Meta label="Subject" className="sm:col-span-2">
                 {content.subject || <span className="text-muted">{content.addresses_reduced ? 'cleared by retention' : '(none)'}</span>}
               </Meta>

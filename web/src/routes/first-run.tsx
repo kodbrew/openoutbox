@@ -54,7 +54,7 @@ export function FirstRunView({ screen, closesAt, form, errors, error, busy, onCh
   const set = (k: keyof FirstAdminForm) => (e: ChangeEvent<HTMLInputElement>) => onChange?.({ ...form, [k]: e.target.value })
   const until = closesAtLabel(closesAt)
   return (
-    <div className="grid min-h-dvh place-items-center px-4 py-10 sm:px-6" data-first-run={screen}>
+    <div className="grid grid-cols-1 min-h-dvh place-items-center px-4 py-10 sm:px-6" data-first-run={screen}>
       <main className="w-full max-w-sm">
         <Logo suffix="admin" />
         {screen === 'timed_out' ? (

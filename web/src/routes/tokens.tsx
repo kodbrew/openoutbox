@@ -121,7 +121,7 @@ export function TokensPage() {
                     </div>
                   </Td>
                   <Td label="Application">
-                    <Link to="/apps/$slug" params={{ slug: t.app }} className="tap hover:underline">
+                    <Link to="/apps/$slug" params={{ slug: t.app }} className="tap touch:inline-block hover:underline">
                       {t.app}
                     </Link>
                   </Td>
@@ -283,17 +283,17 @@ export function CreateToken({
           </div>
           <fieldset className="space-y-1.5">
             <legend className="text-[13px] font-medium">Scopes</legend>
-            <div className="grid gap-1.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
               {TOKEN_SCOPES.map((s) => (
                 <label key={s} className="inline-flex items-center gap-2 text-[13px] touch:min-h-10">
                   <input
                     type="checkbox"
-                    className="size-4 accent-[var(--accent)]"
+                    className="size-4 shrink-0 accent-[var(--accent)]"
                     checked={scopes.includes(s)}
                     onChange={(e) => setScopes((x) => (e.target.checked ? [...x, s] : x.filter((y) => y !== s)))}
                   />
                   <Mono className="text-ink">{s}</Mono>
-                  <span className="text-muted">{scopeHint[s]}</span>
+                  <span className="min-w-0 text-muted">{scopeHint[s]}</span>
                 </label>
               ))}
             </div>

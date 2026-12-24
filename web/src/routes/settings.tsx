@@ -103,7 +103,7 @@ function SettingRow({ s, hashDays }: { s: Setting; hashDays?: number }) {
     void save(isDays ? n : v)
   }
   return (
-    <li className="grid gap-3 px-4 py-4 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+    <li className="grid grid-cols-1 gap-3 px-4 py-4 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
       <div className="min-w-0">
         <p className="flex flex-wrap items-center gap-2 font-medium">
           {text.label} <SourceBadge s={s} />
@@ -311,7 +311,7 @@ function UsersPanel() {
                   <Td label="Last sign-in" className="whitespace-nowrap text-muted">{u.last_login_at ? relative(u.last_login_at) : 'never'}</Td>
                   <Td cell="actions" className="text-right whitespace-nowrap">
                     {!self && (
-                      <>
+                      <div className="inline-flex">
                         {me.local_auth && !u.sso && !u.disabled_at && (
                           <Button size="sm" variant="ghost" onClick={() => setLinkFor(u)}>
                             <Link2 /> Password link
@@ -320,7 +320,7 @@ function UsersPanel() {
                         <Button size="sm" variant="ghost" className={u.disabled_at ? undefined : 'text-rose'} onClick={() => setToggling(u)}>
                           {u.disabled_at ? 'Enable' : 'Disable'}
                         </Button>
-                      </>
+                      </div>
                     )}
                   </Td>
                 </Tr>
@@ -551,7 +551,7 @@ function Audit() {
           e.preventDefault()
           setApplied(f)
         }}
-        className="grid gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[repeat(5,minmax(0,1fr))_auto]"
+        className="grid grid-cols-1 gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[repeat(5,minmax(0,1fr))_auto]"
         aria-label="Filter the audit log"
       >
         <Field label="Action">{(id) => <Input id={id} placeholder="app.update" value={f.action} onChange={(e) => setF({ ...f, action: e.target.value })} />}</Field>
@@ -640,7 +640,7 @@ function AuditRow({ e, open, onToggle }: { e: AuditEntry; open: boolean; onToggl
       {open && (
         <tr role="row" className="@max-2xl/table:block">
           <td role="cell" colSpan={5} className="border-b border-rule bg-paper px-4 py-3 @max-2xl/table:block">
-            <div className="grid gap-3 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
                 <p className="mb-1 text-xs text-muted">Before</p>
                 <Json v={e.before} />

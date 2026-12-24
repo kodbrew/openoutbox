@@ -142,7 +142,7 @@ export function DomainsPage() {
               {q.data.map((d) => (
                 <Tr key={d.domain} onClick={() => navigate({ to: '/domains/$domain', params: { domain: d.domain } })}>
                   <Td cell="title">
-                    <Link to="/domains/$domain" params={{ domain: d.domain }} className="tap font-mono text-[13px] font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                    <Link to="/domains/$domain" params={{ domain: d.domain }} className="tap touch:inline-block font-mono text-[13px] font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
                       {d.domain}
                     </Link>
                   </Td>
@@ -158,7 +158,9 @@ export function DomainsPage() {
                     )}
                   </Td>
                   <Td label="Detail" className="max-w-80 text-[13px] text-muted">
-                    <span className="line-clamp-2 @max-2xl/table:line-clamp-none">{explainDetail(d.detail) || (d.status === 'ready' ? `Ready since ${relative(d.ready_since)}` : '')}</span>
+                    {(d.detail || d.status === 'ready') && (
+                      <span className="line-clamp-2 @max-2xl/table:line-clamp-none">{explainDetail(d.detail) || `Ready since ${relative(d.ready_since)}`}</span>
+                    )}
                   </Td>
                   <Td label="Used by" className="text-[13px] text-ink-2">{usedBy(d.domain).join(', ') || <span className="text-muted">—</span>}</Td>
                   <Td label="Checked" className="whitespace-nowrap text-muted">{relative(d.checked_at)}</Td>
@@ -288,7 +290,7 @@ export function DomainPage() {
               : 'Publish the records below at your DNS provider. The DKIM records appear after the first check, usually within a minute.'}
         </Note>
       )}
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="min-w-0 space-y-5">
           {d ? <DnsCard domain={domain} highlight={search.new || manualNotReady} /> : !q.data ? <Skeleton className="h-64" /> : null}
           {d && apps.data && <PurposeAdvice d={d} apps={apps.data} />}
@@ -311,7 +313,7 @@ export function DomainPage() {
                 <dt className="flex items-center justify-between text-xs text-muted">
                   Purpose
                   <AdminOnly>
-                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5 touch:-my-2.5" onClick={() => setPurposeOpen(true)}>
+                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5 touch:my-0" onClick={() => setPurposeOpen(true)}>
                       <Pencil /> Change
                     </Button>
                   </AdminOnly>
@@ -331,7 +333,7 @@ export function DomainPage() {
                 <dt className="flex items-center justify-between text-xs text-muted">
                   MAIL FROM domain
                   <AdminOnly>
-                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5 touch:-my-2.5" onClick={() => setMailFromOpen(true)}>
+                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5 touch:my-0" onClick={() => setMailFromOpen(true)}>
                       <Pencil /> Change
                     </Button>
                   </AdminOnly>

@@ -25,7 +25,7 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
 export function SendingDefaultsView({ app }: { app: App }) {
   const warning = defaultFromWarning(app)
   return (
-    <dl className="grid gap-4 px-4 py-4 sm:grid-cols-2">
+    <dl className="grid grid-cols-1 gap-4 px-4 py-4 sm:grid-cols-2">
       {warning && (
         <div className="sm:col-span-2" data-default-from-warning>
           <Note tone="rose" icon={<TriangleAlert />} title="The default From is no longer allowed">
@@ -87,7 +87,7 @@ export function SendingDialog({ app, open, onOpenChange }: { app: App; open: boo
         </>
       }
     >
-      <form id="sending-form" onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <form id="sending-form" onSubmit={submit} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <ErrorNote error={err} className="sm:col-span-2" />
         <Field label="Default From" hint="Leave empty for none. A sender rule of this application must allow it.">
           {(id) => (

@@ -13,10 +13,14 @@
   }
 }
 
+/* A phone on its side: too low for a dialog's fixed title and buttons. */
+@custom-variant low (@media (height < 30rem));
+
 /* A 40 px high area to tap around a small link or button, without changing its size. */
 @utility tap {
   @variant touch {
     position: relative;
+    z-index: 1;
     &::after {
       content: '';
       position: absolute;
@@ -116,6 +120,10 @@
     line-height: 1.5;
     /* A long address, domain or id wraps instead of running out of its box. Column widths do not change. */
     overflow-wrap: break-word;
+  }
+  /* A browser never makes a fieldset narrower than its longest word. */
+  fieldset {
+    min-width: 0;
   }
   :focus-visible {
     outline: 2px solid var(--focus);

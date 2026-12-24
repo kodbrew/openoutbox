@@ -334,7 +334,7 @@ export function SendingPage() {
   return (
     <>
       <PageHeader title="Sending and limits" description="The shared sending state, the SES quota, and how much mail went out." />
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <SendingState />
         <Quota />
         <VolumePanel />

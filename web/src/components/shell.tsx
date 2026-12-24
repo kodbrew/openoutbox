@@ -181,9 +181,9 @@ function PausedBanner() {
   const q = useQuery({ queryKey: ['sending'], queryFn: polled<Sending>('/sending'), refetchInterval: 30_000 })
   if (q.data?.state !== 'manual') return null
   return (
-    <div role="status" className="flex items-center gap-2 border-b border-rose/30 bg-rose-wash px-4 py-2 text-[13px] text-rose lg:px-8">
+    <div role="status" className="flex items-center gap-2 border-b border-rose/30 bg-rose-wash px-4 py-2 text-[13px] text-rose touch:py-2.5 lg:px-8">
       <OctagonPause className="size-4 shrink-0" aria-hidden />
-      <span className="min-w-0 flex-1 sm:truncate">
+      <span className="min-w-0 flex-1 truncate touch:whitespace-normal">
         <strong className="font-semibold">All sending is paused</strong>
         {q.data.manual_reason && <> · {q.data.manual_reason}</>} · {relative(q.data.changed_at)}
       </span>
@@ -260,7 +260,7 @@ export function PageHeader({
 
 export function BackLink({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <Link to={to} className="tap text-[13px] text-muted hover:text-ink">
+    <Link to={to} className="tap touch:inline-block text-[13px] text-muted hover:text-ink">
       ← {children}
     </Link>
   )
@@ -276,7 +276,7 @@ export function AuthGate() {
   }, [s.isError])
   if (!s.data) {
     return (
-      <div className="grid min-h-dvh place-items-center">
+      <div className="grid grid-cols-1 min-h-dvh place-items-center">
         <Logo />
       </div>
     )

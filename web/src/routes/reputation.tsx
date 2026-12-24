@@ -96,7 +96,7 @@ function Rates() {
                 return (
                   <Tr key={r.app}>
                     <Td cell="title">
-                      <Link to="/apps/$slug" params={{ slug: r.app }} className="tap font-medium hover:underline">
+                      <Link to="/apps/$slug" params={{ slug: r.app }} className="tap touch:inline-block font-medium hover:underline">
                         {r.app}
                       </Link>
                     </Td>
@@ -266,7 +266,7 @@ function Events() {
   }
   return (
     <Panel>
-      <form onSubmit={submit} className="grid gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[10rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]" aria-label="Filter events">
+      <form onSubmit={submit} className="grid grid-cols-1 gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[10rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]" aria-label="Filter events">
         <Field label="Type">
           {(id) => (
             <Select
@@ -324,7 +324,7 @@ function Events() {
                   </Td>
                   <Td label="Detail" className="font-mono text-[12.5px] text-ink-2">{e.detail || '—'}</Td>
                   <Td cell="actions" className="text-right">
-                    <Link to="/messages/$id" params={{ id: e.message_id }} className="tap text-[13px] whitespace-nowrap text-accent hover:underline">
+                    <Link to="/messages/$id" params={{ id: e.message_id }} className="tap touch:inline-block text-[13px] whitespace-nowrap text-accent hover:underline">
                       Message →
                     </Link>
                   </Td>
@@ -365,7 +365,7 @@ function Suppressions() {
   }
   return (
     <Panel>
-      <form onSubmit={submit} className="grid gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10rem_auto]" aria-label="Search suppressions">
+      <form onSubmit={submit} className="grid grid-cols-1 gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10rem_auto]" aria-label="Search suppressions">
         <Field label="Address" hint="An exact address; matched by its keyed hash.">
           {(id) => <Input id={id} type="email" placeholder="name@example.com" value={f.address} onChange={(e) => setF({ ...f, address: e.target.value })} />}
         </Field>

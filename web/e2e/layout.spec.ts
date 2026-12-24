@@ -18,6 +18,8 @@ const phones: Screen[] = [
   { width: 390, height: 844, theme: 'light', phone: true },
 ]
 const larger: Screen[] = [768, 1024, 1440].map((width) => ({ width, height: 900, theme: 'light', phone: false }))
+/** A phone on its side, for the dialogs and lists: they must fit in very little height. */
+const onItsSide: Screen = { width: 640, height: 360, theme: 'light', phone: true }
 const scenarios: Scenario[] = ['long', 'empty', 'error', 'loading']
 
 async function open(page: Page, view: View, scenario: Scenario, screen: Screen) {
@@ -45,7 +47,7 @@ async function settle(page: Page, mock: Mock) {
   }
 }
 
-for (const screen of [...phones, ...larger]) {
+for (const screen of [...phones, onItsSide, ...larger]) {
   test.describe(`${screen.width} px, ${screen.theme}`, () => {
     test.use({
       viewport: { width: screen.width, height: screen.height },
@@ -56,7 +58,7 @@ for (const screen of [...phones, ...larger]) {
     })
     for (const [route, views] of Object.entries(pages))
       for (const [name, view] of Object.entries(views)) {
-        for (const scenario of scenarios)
+        for (const scenario of screen === onItsSide ? [] : scenarios)
           test(`${route}, ${name}: ${scenario}`, async ({ page }) => {
             const check = await open(page, view, scenario, screen)
             await check(scenario)
