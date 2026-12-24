@@ -258,13 +258,13 @@ function UsersPanel() {
           <ErrorNote error={q.error} />
         </div>
       ) : !q.data ? (
-        <TableSkeleton columns={[{ label: 'User', bar: 'w-32', sub: 'w-40' }, { label: 'Role', shape: 'badge' }, { label: 'Sign-in' }, { label: 'Last sign-in' }, { label: '' }]} />
+        <TableSkeleton columns={[{ label: 'User', cell: 'title', bar: 'w-32', sub: 'w-40' }, { label: 'Role', shape: 'badge' }, { label: 'Sign-in' }, { label: 'Last sign-in' }, { label: '', cell: 'actions' }]} />
       ) : q.data.length === 0 ? (
         <Empty icon={<Users />} title="No users" />
       ) : (
         <Table>
           <thead>
-            <tr>
+            <tr role="row">
               <Th>User</Th>
               <Th>Role</Th>
               <Th>Sign-in</Th>
@@ -277,7 +277,7 @@ function UsersPanel() {
               const self = u.id === me.user.id
               return (
                 <Tr key={u.id} className={u.disabled_at ? 'opacity-60' : undefined}>
-                  <Td>
+                  <Td cell="title">
                     <span className="font-medium">{u.name || u.email}</span>
                     {self && <Badge className="ml-2">you</Badge>}
                     {u.disabled_at && (
@@ -287,7 +287,7 @@ function UsersPanel() {
                     )}
                     {u.name && <div className="text-[12.5px] text-muted">{u.email}</div>}
                   </Td>
-                  <Td>
+                  <Td label="Role">
                     {self || u.disabled_at ? (
                       <RoleBadge role={u.role} />
                     ) : (
@@ -305,11 +305,11 @@ function UsersPanel() {
                       </div>
                     )}
                   </Td>
-                  <Td className="text-[13px] text-ink-2">
+                  <Td label="Sign-in" className="text-[13px] text-ink-2">
                     {u.sso ? 'Single sign-on' : u.has_password ? 'Password' : <span className="text-amber">Not set up yet</span>}
                   </Td>
-                  <Td className="whitespace-nowrap text-muted">{u.last_login_at ? relative(u.last_login_at) : 'never'}</Td>
-                  <Td className="text-right whitespace-nowrap">
+                  <Td label="Last sign-in" className="whitespace-nowrap text-muted">{u.last_login_at ? relative(u.last_login_at) : 'never'}</Td>
+                  <Td cell="actions" className="text-right whitespace-nowrap">
                     {!self && (
                       <>
                         {me.local_auth && !u.sso && !u.disabled_at && (
@@ -577,14 +577,14 @@ function Audit() {
           <ErrorNote error={q.error} />
         </div>
       ) : !q.data ? (
-        <TableSkeleton columns={[{ label: 'When', bar: 'w-28' }, { label: 'Who', bar: 'w-32' }, { label: 'Action', bar: 'w-28' }, { label: 'Target', bar: 'w-32' }, { label: '' }]} />
+        <TableSkeleton columns={[{ label: 'When', bar: 'w-28' }, { label: 'Who', bar: 'w-32' }, { label: 'Action', cell: 'title', bar: 'w-28' }, { label: 'Target', bar: 'w-32' }, { label: '', cell: 'actions' }]} />
       ) : rows.length === 0 ? (
         <Empty icon={<ScrollText />} title="No entries match" />
       ) : (
         <>
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>When</Th>
                 <Th>Who</Th>
                 <Th>Action</Th>
@@ -619,17 +619,17 @@ function AuditRow({ e, open, onToggle }: { e: AuditEntry; open: boolean; onToggl
   return (
     <>
       <Tr>
-        <Td className="whitespace-nowrap" >
+        <Td label="When" className="whitespace-nowrap">
           <span title={dateTimeFull(e.at)}>{dateTime(e.at)}</span>
         </Td>
-        <Td className="max-w-56 truncate">{e.actor}</Td>
-        <Td>
+        <Td label="Who" className="max-w-56 truncate">{e.actor}</Td>
+        <Td cell="title">
           <Mono className="text-ink">{e.action}</Mono>
         </Td>
-        <Td className="max-w-72 truncate">
+        <Td label="Target" className="max-w-72 truncate">
           <Mono>{e.target || '—'}</Mono>
         </Td>
-        <Td className="text-right">
+        <Td cell="actions" className="text-right">
           {has && (
             <Button size="sm" variant="ghost" aria-expanded={open} onClick={onToggle}>
               {open ? 'Hide' : 'Changes'}
@@ -638,8 +638,8 @@ function AuditRow({ e, open, onToggle }: { e: AuditEntry; open: boolean; onToggl
         </Td>
       </Tr>
       {open && (
-        <tr>
-          <td colSpan={5} className="border-b border-rule bg-paper px-4 py-3">
+        <tr role="row" className="@max-2xl/table:block">
+          <td role="cell" colSpan={5} className="border-b border-rule bg-paper px-4 py-3 @max-2xl/table:block">
             <div className="grid gap-3 md:grid-cols-2">
               <div>
                 <p className="mb-1 text-xs text-muted">Before</p>

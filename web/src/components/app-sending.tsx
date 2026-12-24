@@ -153,7 +153,7 @@ export function ReplyToView({ app, onChange }: { app: App; onChange?: () => void
             <dt className="text-xs text-muted">{app.reply_to_mode === 'domains' ? 'Allowed domains' : 'Sender domains'}</dt>
             <dd className="mt-1 flex flex-wrap gap-1.5">
               {ds.map((d) => (
-                <Badge key={d}>
+                <Badge key={d} wrap>
                   <Mono>{d}</Mono>
                 </Badge>
               ))}

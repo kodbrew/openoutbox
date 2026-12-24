@@ -13,11 +13,13 @@ const tones: Record<Tone, string> = {
   ink: 'bg-ink text-paper border-ink',
 }
 
-export function Badge({ tone = 'neutral', children, className }: { tone?: Tone; children: ReactNode; className?: string }) {
+/** wrap: the badge holds a value of any length (a tag, a domain), which breaks into lines when it does not fit. */
+export function Badge({ tone = 'neutral', wrap, children, className }: { tone?: Tone; wrap?: boolean; children: ReactNode; className?: string }) {
   return (
     <span
       className={cn(
         'inline-flex h-5 items-center gap-1 rounded border px-1.5 text-xs font-medium whitespace-nowrap [&_svg]:size-3',
+        wrap && 'h-auto min-h-5 max-w-full min-w-0 break-all whitespace-normal',
         tones[tone],
         className,
       )}
@@ -67,7 +69,7 @@ export function BadgeBar({ className }: { className?: string }) {
 }
 
 export function Panel({ children, className }: { children: ReactNode; className?: string }) {
-  return <section className={cn('rounded-lg border border-rule bg-sheet', className)}>{children}</section>
+  return <section className={cn('min-w-0 rounded-lg border border-rule bg-sheet', className)}>{children}</section>
 }
 
 export function PanelHeader({ title, description, actions }: { title: ReactNode; description?: ReactNode; actions?: ReactNode }) {
@@ -77,7 +79,7 @@ export function PanelHeader({ title, description, actions }: { title: ReactNode;
         <h2 className="text-[14px] font-semibold">{title}</h2>
         {description && <p className="mt-0.5 text-[13px] text-muted">{description}</p>}
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   )
 }
@@ -147,7 +149,7 @@ export function Note({
         {title && <p className="font-medium text-ink">{title}</p>}
         {children && <div className={cn(title && 'mt-0.5')}>{children}</div>}
       </div>
-      {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
+      {action && <div className={cn('flex shrink-0 flex-wrap items-center gap-2 max-sm:basis-full', icon && 'max-sm:pl-7')}>{action}</div>}
     </div>
   )
 }
@@ -175,7 +177,7 @@ export function Segmented<T extends string>({
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
           className={cn(
-            'h-7 rounded px-2.5 text-[13px] font-medium text-muted transition-colors hover:text-ink',
+            'h-7 rounded px-2.5 text-[13px] font-medium text-muted transition-colors hover:text-ink touch:h-10',
             value === o.value && 'bg-ink text-paper hover:text-paper',
           )}
         >

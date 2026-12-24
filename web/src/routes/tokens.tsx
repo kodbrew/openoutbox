@@ -62,7 +62,7 @@ export function TokensPage() {
           />
         </div>
         {revokedCount > 0 && (
-          <label className="inline-flex items-center gap-2 text-[13px] text-ink-2">
+          <label className="inline-flex items-center gap-2 text-[13px] text-ink-2 touch:min-h-10">
             <input type="checkbox" className="size-4 accent-[var(--accent)]" checked={showRevoked} onChange={(e) => setShowRevoked(e.target.checked)} />
             Show {revokedCount} revoked
           </label>
@@ -76,12 +76,12 @@ export function TokensPage() {
         ) : !q.data ? (
           <TableSkeleton
             columns={[
-              { label: 'Key', bar: 'w-40', sub: 'w-24' },
+              { label: 'Key', cell: 'title', bar: 'w-40', sub: 'w-24' },
               { label: 'Application', bar: 'w-20' },
-              { label: 'Mode', shape: 'badge' },
+              { label: 'Mode', cell: 'status', shape: 'badge' },
               { label: 'Scopes', bar: 'w-28' },
               { label: 'Last used', bar: 'w-16' },
-              { className: 'text-right', shape: 'control', bar: 'w-16' },
+              { cell: 'actions', className: 'text-right', shape: 'control', bar: 'w-16' },
             ]}
           />
         ) : rows.length === 0 ? (
@@ -102,7 +102,7 @@ export function TokensPage() {
         ) : (
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Key</Th>
                 <Th>Application</Th>
                 <Th>Mode</Th>
@@ -114,22 +114,22 @@ export function TokensPage() {
             <tbody>
               {rows.map((t) => (
                 <Tr key={t.id} className={t.revoked_at ? 'opacity-60' : undefined}>
-                  <Td>
+                  <Td cell="title">
                     <span className="font-medium">{t.label || <span className="text-muted">No label</span>}</span>
                     <div>
                       <Mono className="text-[12px] text-muted">{t.id}</Mono>
                     </div>
                   </Td>
-                  <Td>
-                    <Link to="/apps/$slug" params={{ slug: t.app }} className="hover:underline">
+                  <Td label="Application">
+                    <Link to="/apps/$slug" params={{ slug: t.app }} className="tap hover:underline">
                       {t.app}
                     </Link>
                   </Td>
-                  <Td>
+                  <Td cell="status">
                     <ModeBadge mode={t.mode} />
                   </Td>
-                  <Td>
-                    <div className="flex flex-wrap gap-1">
+                  <Td label="Scopes">
+                    <div className="flex flex-wrap gap-1 @max-2xl/table:justify-end">
                       {t.scopes.map((s) => (
                         <Badge key={s} className="font-mono">
                           {s}
@@ -137,11 +137,11 @@ export function TokensPage() {
                       ))}
                     </div>
                   </Td>
-                  <Td className="whitespace-nowrap text-muted" >
+                  <Td label="Last used" className="whitespace-nowrap text-muted">
                     <span title={dateTime(t.last_used_at)}>{t.last_used_at ? relative(t.last_used_at) : 'never'}</span>
                     <div className="text-[12px]">created {relative(t.created_at)}</div>
                   </Td>
-                  <Td className="text-right">
+                  <Td cell="actions" className="text-right">
                     {t.revoked_at ? (
                       <Badge>revoked {relative(t.revoked_at)}</Badge>
                     ) : (
@@ -285,7 +285,7 @@ export function CreateToken({
             <legend className="text-[13px] font-medium">Scopes</legend>
             <div className="grid gap-1.5 sm:grid-cols-2">
               {TOKEN_SCOPES.map((s) => (
-                <label key={s} className="inline-flex items-center gap-2 text-[13px]">
+                <label key={s} className="inline-flex items-center gap-2 text-[13px] touch:min-h-10">
                   <input
                     type="checkbox"
                     className="size-4 accent-[var(--accent)]"

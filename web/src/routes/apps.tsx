@@ -8,6 +8,7 @@ import { AdminOnly, useIsAdmin } from '@/lib/session'
 import { domainOf, useApp, useApps, useDomains, useReputation, useTokens } from '@/lib/queries'
 import type { App, Domain, ReputationSnapshot } from '@/lib/types'
 import { dateTime, number, percent, priorityLabel } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { BackLink, PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { Confirm } from '@/components/confirm'
@@ -52,7 +53,7 @@ export function AppsPage() {
         ) : !q.data ? (
           <TableSkeleton
             columns={[
-              { label: 'Application', bar: 'w-28', sub: 'w-16' },
+              { label: 'Application', cell: 'title', bar: 'w-28', sub: 'w-16' },
               { label: 'Senders', bar: 'w-32' },
               { label: 'Limits', bar: 'w-24' },
               { label: 'Priority', bar: 'w-20' },
@@ -76,7 +77,7 @@ export function AppsPage() {
         ) : (
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Application</Th>
                 <Th>Senders</Th>
                 <Th className="text-right">Limits (hour / day)</Th>
@@ -89,8 +90,8 @@ export function AppsPage() {
                 const r = repOf(a.slug)
                 return (
                   <Tr key={a.slug} onClick={() => navigate({ to: '/apps/$slug', params: { slug: a.slug } })}>
-                    <Td>
-                      <Link to="/apps/$slug" params={{ slug: a.slug }} className="font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                    <Td cell="title">
+                      <Link to="/apps/$slug" params={{ slug: a.slug }} className="tap font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
                         {a.name || a.slug}
                       </Link>
                       <div className="flex flex-wrap items-center gap-2">
@@ -107,18 +108,18 @@ export function AppsPage() {
                         )}
                       </div>
                     </Td>
-                    <Td className="max-w-72">
-                      <span className="line-clamp-2 font-mono text-[12.5px] text-ink-2">
+                    <Td label="Senders" className="max-w-72">
+                      <span className="line-clamp-2 @max-2xl/table:line-clamp-none font-mono text-[12.5px] text-ink-2">
                         {(a.sender_rules ?? []).join(', ') || <span className="font-sans text-muted">none</span>}
                       </span>
                     </Td>
-                    <Td className="text-right tabular">
+                    <Td label="Limits (hour / day)" className="text-right tabular">
                       {number(a.hourly_limit)} / {number(a.daily_limit)}
                     </Td>
-                    <Td className="text-[13px] whitespace-nowrap text-ink-2">
+                    <Td label="Priority" className="text-[13px] whitespace-nowrap text-ink-2">
                       up to {priorityLabel[a.max_priority]?.toLowerCase()}
                     </Td>
-                    <Td>
+                    <Td {...(a.reputation_paused ? { cell: 'status' } : { label: 'Reputation (24 h)' })}>
                       {a.reputation_paused ? (
                         <Badge tone="rose">
                           <ShieldAlert /> stopped
@@ -254,7 +255,7 @@ function AppDialog({ open, onOpenChange, app, apps }: { open: boolean; onOpenCha
           ) : (
             <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1">
               {others.map((o) => (
-                <label key={o.slug} className="inline-flex items-center gap-2 text-[13px]">
+                <label key={o.slug} className="inline-flex items-center gap-2 text-[13px] touch:min-h-10">
                   <input
                     type="checkbox"
                     className="size-4 accent-[var(--accent)]"
@@ -352,9 +353,9 @@ function ValueList({
   return (
     <ul className="divide-y divide-rule">
       {values.map((v) => (
-        <li key={v} className="flex items-center gap-2 px-4 py-2">
+        <li key={v} className={cn('flex items-center gap-2 px-4 py-2', aside && 'max-sm:flex-wrap')}>
           <span className="text-muted [&_svg]:size-3.5">{icon}</span>
-          <span className="min-w-0 flex-1">
+          <span className={cn('min-w-0 flex-1', aside && 'max-sm:basis-[calc(100%-1.5rem)]')}>
             <Mono className="break-all text-ink">{v}</Mono>
             {describe && <span className="block text-[12px] text-muted">{describe(v)}</span>}
           </span>
@@ -561,7 +562,7 @@ export function AppPage() {
             <p className="px-4 py-4 text-[13px] text-muted">{rep.data ? 'No live mail in the last 24 hours.' : ''}</p>
           )}
           <div className="border-t border-rule px-4 py-2.5 text-[13px]">
-            <Link to="/reputation" className="text-accent hover:underline">
+            <Link to="/reputation" className="tap text-accent hover:underline">
               All applications and feedback events →
             </Link>
           </div>
@@ -580,7 +581,7 @@ export function AppPage() {
             describe={describeRule}
             aside={(v) =>
               a && (
-                <span className="flex items-center gap-1">
+                <span className="flex items-center gap-1 max-sm:grow max-sm:justify-between max-sm:pl-5.5">
                   <RulePriorityBadge app={a} rule={v} />
                   <AdminOnly>
                     <Button size="icon" variant="ghost" aria-label={`Priorities of ${v}`} title="Priorities" onClick={() => setPrioRule(v)}>
@@ -689,7 +690,7 @@ export function AppPage() {
           ) : (
             <Table>
               <thead>
-                <tr>
+                <tr role="row">
                   <Th>Domain</Th>
                   <Th>Status</Th>
                   <Th>DNS</Th>
@@ -702,17 +703,17 @@ export function AppPage() {
                   const needsDns = row && row.dns_mode !== 'auto' && row.status !== 'ready'
                   return (
                     <Tr key={d}>
-                      <Td>
+                      <Td cell="title">
                         <span className="inline-flex items-center gap-2">
-                          <Globe className="size-3.5 text-muted" aria-hidden />
+                          <Globe className="size-3.5 shrink-0 text-muted" aria-hidden />
                           <Mono className="text-ink">{d}</Mono>
                         </span>
                       </Td>
-                      <Td>{row ? <DomainStatusBadge status={row.status} /> : doms.data ? <Badge>not set up</Badge> : null}</Td>
-                      <Td className="text-[13px] text-muted">
+                      <Td cell="status">{row ? <DomainStatusBadge status={row.status} /> : doms.data ? <Badge>not set up</Badge> : null}</Td>
+                      <Td label="DNS" className="text-[13px] text-muted">
                         {row ? (row.dns_mode === 'auto' ? 'Cloudflare (automatic)' : row.dns_mode === 'manual' ? 'Manual' : 'Not decided') : '—'}
                       </Td>
-                      <Td className="text-right">
+                      <Td cell="actions" className="text-right">
                         {row ? (
                           <Button size="sm" variant={needsDns ? 'primary' : 'ghost'} asChild>
                             <Link to="/domains/$domain" params={{ domain: d }}>

@@ -115,8 +115,8 @@ export function DomainsPage() {
         ) : !q.data ? (
           <TableSkeleton
             columns={[
-              { label: 'Domain', bar: 'w-36' },
-              { label: 'Status', shape: 'badge' },
+              { label: 'Domain', cell: 'title', bar: 'w-36' },
+              { label: 'Status', cell: 'status', shape: 'badge' },
               { label: 'DNS', bar: 'w-16' },
               { label: 'Detail', bar: 'w-40' },
               { label: 'Checked', bar: 'w-16' },
@@ -129,7 +129,7 @@ export function DomainsPage() {
         ) : (
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Domain</Th>
                 <Th>Status</Th>
                 <Th>DNS</Th>
@@ -141,15 +141,15 @@ export function DomainsPage() {
             <tbody>
               {q.data.map((d) => (
                 <Tr key={d.domain} onClick={() => navigate({ to: '/domains/$domain', params: { domain: d.domain } })}>
-                  <Td>
-                    <Link to="/domains/$domain" params={{ domain: d.domain }} className="font-mono text-[13px] font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                  <Td cell="title">
+                    <Link to="/domains/$domain" params={{ domain: d.domain }} className="tap font-mono text-[13px] font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
                       {d.domain}
                     </Link>
                   </Td>
-                  <Td>
+                  <Td cell="status">
                     <DomainStatusBadge status={d.status} />
                   </Td>
-                  <Td className="whitespace-nowrap">
+                  <Td label="DNS" className="whitespace-nowrap">
                     {modeLabel(d.dns_mode)}
                     {d.dns_mode !== 'auto' && d.status !== 'ready' && d.status !== 'external' && (
                       <Badge tone="amber" className="ml-2">
@@ -157,11 +157,11 @@ export function DomainsPage() {
                       </Badge>
                     )}
                   </Td>
-                  <Td className="max-w-80 text-[13px] text-muted">
-                    <span className="line-clamp-2">{explainDetail(d.detail) || (d.status === 'ready' ? `Ready since ${relative(d.ready_since)}` : '')}</span>
+                  <Td label="Detail" className="max-w-80 text-[13px] text-muted">
+                    <span className="line-clamp-2 @max-2xl/table:line-clamp-none">{explainDetail(d.detail) || (d.status === 'ready' ? `Ready since ${relative(d.ready_since)}` : '')}</span>
                   </Td>
-                  <Td className="text-[13px] text-ink-2">{usedBy(d.domain).join(', ') || <span className="text-muted">—</span>}</Td>
-                  <Td className="whitespace-nowrap text-muted">{relative(d.checked_at)}</Td>
+                  <Td label="Used by" className="text-[13px] text-ink-2">{usedBy(d.domain).join(', ') || <span className="text-muted">—</span>}</Td>
+                  <Td label="Checked" className="whitespace-nowrap text-muted">{relative(d.checked_at)}</Td>
                 </Tr>
               ))}
             </tbody>
@@ -311,7 +311,7 @@ export function DomainPage() {
                 <dt className="flex items-center justify-between text-xs text-muted">
                   Purpose
                   <AdminOnly>
-                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5" onClick={() => setPurposeOpen(true)}>
+                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5 touch:-my-2.5" onClick={() => setPurposeOpen(true)}>
                       <Pencil /> Change
                     </Button>
                   </AdminOnly>
@@ -331,7 +331,7 @@ export function DomainPage() {
                 <dt className="flex items-center justify-between text-xs text-muted">
                   MAIL FROM domain
                   <AdminOnly>
-                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5" onClick={() => setMailFromOpen(true)}>
+                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5 touch:-my-2.5" onClick={() => setMailFromOpen(true)}>
                       <Pencil /> Change
                     </Button>
                   </AdminOnly>
@@ -351,7 +351,7 @@ export function DomainPage() {
                     <span className="text-muted">No application has a sender rule for it.</span>
                   ) : (
                     users.map((a) => (
-                      <Link key={a.slug} to="/apps/$slug" params={{ slug: a.slug }} className="mr-2 text-accent hover:underline">
+                      <Link key={a.slug} to="/apps/$slug" params={{ slug: a.slug }} className="mr-2 text-accent hover:underline touch:inline-block touch:py-2.5">
                         {a.name || a.slug}
                       </Link>
                     ))

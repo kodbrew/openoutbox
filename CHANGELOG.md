@@ -9,6 +9,15 @@ has its own tag and may be released on its own; see [Releasing](docs/development
 
 ## [Unreleased]
 
+### Admin panel
+
+- Every page works on a phone. Tables turn into cards when there is no room for their columns, with every value and its
+  label; before, tables ran out of the screen, and on "Sending and limits" the whole page did.
+- Long addresses, domains and ids wrap instead of running out of their box, in panels, dialogs and lists.
+- On touch screens, buttons, menus, lists and pagers are at least 40 px high, and text fields have 16 px text, so iOS
+  does not zoom the page. With a mouse on a wide screen the panel looks as before.
+- CI opens every page and dialog in a browser from 360 px to 1440 px and fails when something does not fit.
+
 ## [0.2.2] - 2026-12-19
 
 Server: the domain checks can resolve DNS over HTTPS (`OPENOUTBOX_DNS_DOH_URL`), for hosts whose only way out is an

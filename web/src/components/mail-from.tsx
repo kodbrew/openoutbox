@@ -73,12 +73,12 @@ export function MailFromRecords({ name, mxHost }: { name: string; mxHost?: strin
     <ul className="divide-y divide-rule rounded-md border border-rule font-mono text-[12.5px]" aria-label={`Records for ${name}`}>
       <li className="flex flex-wrap gap-x-3 px-3 py-2">
         <span className="w-10 text-muted">MX</span>
-        <span className="text-ink">{name}</span>
+        <span className="min-w-0 text-ink">{name}</span>
         <span className="text-ink-2">10 {mxHost || 'feedback-smtp.<region>.amazonses.com'}</span>
       </li>
       <li className="flex flex-wrap gap-x-3 px-3 py-2">
         <span className="w-10 text-muted">TXT</span>
-        <span className="text-ink">{name}</span>
+        <span className="min-w-0 text-ink">{name}</span>
         <span className="text-ink-2">v=spf1 include:amazonses.com ~all</span>
       </li>
     </ul>
@@ -189,7 +189,7 @@ export function MailFromDialog({ d, open, onOpenChange, mxHost }: { d: Domain; o
       {mode === 'custom' && (
         <Field label="Label" error={err || undefined} hint="One DNS label. The default is send.">
           {(id) => (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               <Input
                 id={id}
                 value={label}
@@ -199,7 +199,7 @@ export function MailFromDialog({ d, open, onOpenChange, mxHost }: { d: Domain; o
                 autoComplete="off"
                 spellCheck={false}
               />
-              <Mono className="text-ink-2">.{d.domain}</Mono>
+              <Mono className="min-w-0 text-ink-2">.{d.domain}</Mono>
             </div>
           )}
         </Field>

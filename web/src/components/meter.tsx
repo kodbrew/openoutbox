@@ -24,7 +24,7 @@ export function RateMeter({
   const pos = (v: number) => `${Math.min(100, (v / max) * 100)}%`
   const tone = !judged ? 'bg-rule-strong' : rate > stop ? 'bg-rose' : 'bg-ok'
   return (
-    <div className="min-w-36">
+    <div className="min-w-36 @max-2xl/table:min-w-24">
       <div
         className="relative h-2 rounded-full bg-wash"
         role="meter"

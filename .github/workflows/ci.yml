@@ -244,6 +244,33 @@ jobs:
       - name: Binary with the UI embedded
         run: make build-ui
 
+  # Every page of the admin UI in a real browser, from 360 px to 1440 px, with the API mocked in the page: nothing may
+  # stick out of the screen or be cut. Always GitHub-hosted, whose image has the libraries Chromium needs.
+  web-layout:
+    name: Admin UI layout (browser)
+    if: github.event_name != 'schedule' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('web/package-lock.json') }}
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --only-shell chromium
+      - run: npm run test:layout
+
   secrets:
     name: Secret scan (gitleaks)
     runs-on: ${{ (vars.CI_RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","kodbrew"]') || 'ubuntu-latest' }}
@@ -316,7 +343,7 @@ jobs:
 
   result:
     name: CI result
-    needs: [go, vulncheck, sdk-ts, sdk-kotlin, web, secrets, image]
+    needs: [go, vulncheck, sdk-ts, sdk-kotlin, web, web-layout, secrets, image]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     # The same runner choice as the other jobs.
     runs-on: ${{ (vars.CI_RUNNER == 'self-hosted' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","kodbrew"]') || 'ubuntu-latest' }}
@@ -325,7 +352,7 @@ jobs:
       # Evaluated by GitHub, so the step needs no tool on the runner (such as jq).
       - env:
           FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
-          RESULTS: go=${{ needs.go.result }} vulncheck=${{ needs.vulncheck.result }} sdk-ts=${{ needs.sdk-ts.result }} sdk-kotlin=${{ needs.sdk-kotlin.result }} web=${{ needs.web.result }} secrets=${{ needs.secrets.result }} image=${{ needs.image.result }}
+          RESULTS: go=${{ needs.go.result }} vulncheck=${{ needs.vulncheck.result }} sdk-ts=${{ needs.sdk-ts.result }} sdk-kotlin=${{ needs.sdk-kotlin.result }} web=${{ needs.web.result }} web-layout=${{ needs.web-layout.result }} secrets=${{ needs.secrets.result }} image=${{ needs.image.result }}
         run: |
           set -eu
           if [ "$FAILED" = "true" ]; then echo "::error::a job failed or was cancelled: $RESULTS"; exit 1; fi

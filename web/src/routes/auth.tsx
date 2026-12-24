@@ -121,7 +121,7 @@ export function LoginPage() {
             {error && <ErrorNote error={error} />}
             {cfg.isError && <ErrorNote error={cfg.error} />}
             {cfg.data?.oidc && (
-              <Button asChild variant={cfg.data.local ? 'secondary' : 'primary'} className="w-full justify-center">
+              <Button asChild variant={cfg.data.local ? 'secondary' : 'primary'} className="h-auto min-h-9 w-full justify-center py-1.5 text-center whitespace-normal touch:h-auto touch:min-h-10">
                 <a href={`/admin/auth/oidc/start?return=${encodeURIComponent('/admin' + ret)}`}>
                   <KeyRound /> {cfg.data.oidc_label || 'Single sign-on'}
                 </a>

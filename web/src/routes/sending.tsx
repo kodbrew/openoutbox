@@ -236,7 +236,7 @@ function VolumePanel() {
         description="Messages created, by outcome."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <div className="w-40">
+            <div className="w-40 max-sm:grow">
               <Select
                 aria-label="Application"
                 size="sm"
@@ -245,7 +245,7 @@ function VolumePanel() {
                 options={[{ value: '', label: 'All applications' }, ...(apps.data ?? []).map((a) => ({ value: a.slug, label: a.name || a.slug }))]}
               />
             </div>
-            <div className="w-36">
+            <div className="w-36 max-sm:grow">
               <Select
                 aria-label="Time range"
                 size="sm"
@@ -305,7 +305,7 @@ function VolumePanel() {
       {byApp.length > 0 && (
         <Table className="border-t border-rule">
           <thead>
-            <tr>
+            <tr role="row">
               <Th>Application</Th>
               <Th className="text-right">Messages</Th>
               <Th className="text-right">Recipients</Th>
@@ -315,10 +315,10 @@ function VolumePanel() {
           <tbody>
             {byApp.map(([a, e]) => (
               <Tr key={a}>
-                <Td>{a}</Td>
-                <Td className="text-right tabular">{number(e.messages)}</Td>
-                <Td className="text-right tabular">{number(e.recipients)}</Td>
-                <Td className="text-right tabular">
+                <Td cell="title">{a}</Td>
+                <Td label="Messages" className="text-right tabular">{number(e.messages)}</Td>
+                <Td label="Recipients" className="text-right tabular">{number(e.recipients)}</Td>
+                <Td label="Bounced, complained or failed" className="text-right tabular">
                   {number(e.problem)} <span className="text-muted">{e.messages ? percent(e.problem / e.messages) : ''}</span>
                 </Td>
               </Tr>

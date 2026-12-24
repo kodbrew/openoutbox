@@ -22,7 +22,7 @@ export function Tabs<V extends string>({
             key={t.value}
             value={t.value}
             className={cn(
-              'border-b-2 border-transparent px-3 py-2 text-[13.5px] whitespace-nowrap text-muted hover:text-ink',
+              'border-b-2 border-transparent px-3 py-2 text-[13.5px] whitespace-nowrap text-muted hover:text-ink touch:min-h-10 max-sm:px-2',
               'data-[state=active]:border-accent data-[state=active]:font-medium data-[state=active]:text-ink',
             )}
           >

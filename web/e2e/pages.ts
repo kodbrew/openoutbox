@@ -1,0 +1,354 @@
+import type { Page } from '@playwright/test'
+import * as f from './fixtures'
+import { Refusal, type MockOptions } from './mock'
+
+/** One thing to open or change on a page. It leaves it open, so the layout is checked with it. */
+type Step = (page: Page) => Promise<unknown>
+
+export interface View {
+  path: string
+  /** The page's heading: the test waits for it, so a crash or a wrong page fails. */
+  heading: string | RegExp
+  signedIn?: boolean
+  role?: MockOptions['role']
+  over?: MockOptions['over']
+  steps?: Record<string, Step>
+}
+
+const button = (page: Page, name: string | RegExp, nth = 0) => page.getByRole('button', { name }).nth(nth).click()
+const inDialog = (page: Page, name: string | RegExp) => page.getByRole('dialog').getByRole('button', { name }).click()
+const list = (page: Page, name: string, nth = 0) => page.getByRole('combobox', { name }).nth(nth).click()
+const option = (page: Page, name: string | RegExp) => page.getByRole('option', { name }).first().click()
+/** Wait for the refusal every change gets from the mock. */
+const refused = (page: Page) => page.getByText(f.LONG_WORD).last().waitFor()
+
+/**
+ * Every route of the panel (src/router.tsx) and what to look at on it. routes.spec.ts fails when a route is missing here.
+ * Each view is checked with long, empty, refused and unanswered data; its steps with long data.
+ */
+export const pages: Record<string, Record<string, View>> = {
+  '/login': {
+    'sign in': {
+      path: '/login?error=sso_link_refused',
+      heading: 'Sign in',
+      signedIn: false,
+      steps: {
+        'refused sign-in': async (p) => {
+          await p.getByLabel('Email').fill(f.LONG_ADDRESS)
+          await p.getByLabel('Password').fill('long enough password')
+          await button(p, 'Sign in')
+          await refused(p)
+        },
+      },
+      over: { 'GET /first-run': () => ({ state: 'done' }) },
+    },
+  },
+  '/setup': {
+    'password link': {
+      path: '/setup#token',
+      heading: /password|This link does not work/,
+      signedIn: false,
+      steps: {
+        'refused password': async (p) => {
+          await p.getByLabel('Password', { exact: true }).fill('long enough password')
+          await p.getByLabel('Repeat the password').fill('long enough password')
+          await button(p, 'Save and sign in')
+          await refused(p)
+        },
+      },
+    },
+  },
+  '/first-run': {
+    form: {
+      path: '/first-run',
+      heading: 'Create the first admin',
+      signedIn: false,
+      over: { 'GET /first-run': () => f.firstRun },
+      steps: {
+        'field errors': (p) => button(p, /Create admin/),
+      },
+    },
+    'timed out': { path: '/first-run', heading: 'Setup timed out', signedIn: false, over: { 'GET /first-run': () => ({ state: 'timed_out' }) } },
+    'by address': {
+      path: '/first-run',
+      heading: 'Open the panel by its address',
+      signedIn: false,
+      over: { 'GET /first-run': () => new Refusal(403, 'first_run_host_not_allowed', 'not by name') },
+    },
+  },
+  '/': { redirect: { path: '/', heading: 'Sending and limits' } },
+  '/$': { redirect: { path: '/no/such/page', heading: 'Sending and limits' } },
+  '/apps': {
+    list: {
+      path: '/apps',
+      heading: 'Applications',
+      steps: {
+        'new application, refused': async (p) => {
+          await button(p, 'New application')
+          await p.getByLabel('Slug').fill('reports')
+          await inDialog(p, 'Create')
+          await refused(p)
+        },
+        'priority list': async (p) => {
+          await button(p, 'New application')
+          await list(p, 'Highest priority')
+        },
+      },
+    },
+    'list for a viewer': { path: '/apps', heading: 'Applications', role: 'viewer' },
+  },
+  '/apps/$slug': {
+    detail: {
+      path: `/apps/${f.LONG_SLUG}`,
+      heading: new RegExp(`${f.LONG_NAME}|${f.LONG_SLUG}|^$`),
+      steps: {
+        edit: (p) => button(p, 'Edit'),
+        'test email, refused': async (p) => {
+          await button(p, 'Send test email')
+          await p.getByLabel('To', { exact: true }).fill('pat@example.com')
+          await inDialog(p, 'Send test')
+          await refused(p)
+        },
+        'rule priorities': async (p) => {
+          await button(p, /^Priorities of/)
+          await inDialog(p, 'Save')
+          await refused(p)
+        },
+        'remove a rule': async (p) => {
+          await button(p, /^Remove rule/)
+          await inDialog(p, 'Remove rule')
+          await refused(p)
+        },
+        'invalid rule': async (p) => {
+          await p.getByLabel('New sender rule').fill(f.LONG_WORD)
+          await button(p, 'Add')
+        },
+        'release an address': (p) => button(p, /^Release address/),
+        'sending defaults': (p) => button(p, 'Edit', 1),
+        'reply-to modes': async (p) => {
+          await button(p, 'Choose a stricter mode')
+          await list(p, 'Mode')
+        },
+        'reply-to domains': async (p) => {
+          await button(p, 'Choose a stricter mode')
+          await list(p, 'Mode')
+          await option(p, /domains I list|listed|allowed/i)
+          await p.getByLabel('Allowed domains').fill(f.LONG_DOMAIN)
+        },
+        'reset reputation': (p) => button(p, 'Reset reputation'),
+      },
+    },
+    'reply-to by domain': { path: '/apps/billing', heading: /Billing|billing|^$/ },
+    'detail for a viewer': { path: `/apps/${f.LONG_SLUG}`, heading: new RegExp(`${f.LONG_NAME}|${f.LONG_SLUG}|^$`), role: 'viewer' },
+  },
+  '/domains': {
+    list: {
+      path: '/domains',
+      heading: 'Domains',
+      steps: {
+        'add a domain, refused': async (p) => {
+          await button(p, 'Add domain')
+          await p.getByLabel('Domain', { exact: true }).fill(f.LONG_DOMAIN)
+          await inDialog(p, 'Add domain')
+          await refused(p)
+        },
+      },
+    },
+  },
+  '/domains/$domain': {
+    detail: {
+      path: `/domains/${f.LONG_DOMAIN}?new=1`,
+      heading: f.LONG_DOMAIN,
+      steps: {
+        'check, refused': async (p) => {
+          await button(p, 'Check now')
+          await refused(p)
+        },
+        'status list': async (p) => {
+          await button(p, 'Set status')
+          await list(p, 'Status')
+        },
+        'test email': (p) => button(p, 'Send test email'),
+        purpose: (p) => button(p, 'Change'),
+        'mail from': (p) => button(p, 'Change', 1),
+        'mail from, wrong label': async (p) => {
+          await button(p, 'Change', 1)
+          await p.getByLabel('Label').fill('not a label')
+        },
+        'mail from off': async (p) => {
+          await button(p, 'Change', 1)
+          await p.getByRole('radio', { name: /^Off/ }).click()
+        },
+        'retry mail from': async (p) => {
+          await button(p, 'Retry MAIL FROM setup')
+          await inDialog(p, 'Retry MAIL FROM setup')
+          await refused(p)
+        },
+      },
+    },
+    'ready domain': { path: '/domains/example.com', heading: 'example.com' },
+    'detail for a viewer': { path: `/domains/${f.LONG_DOMAIN}`, heading: f.LONG_DOMAIN, role: 'viewer' },
+  },
+  '/tokens': {
+    list: {
+      path: '/tokens',
+      heading: 'API keys',
+      steps: {
+        'application list': (p) => list(p, 'Application'),
+        'with revoked keys': (p) => p.getByLabel(/revoked/).check(),
+        'new key, refused': async (p) => {
+          await button(p, 'New API key')
+          await inDialog(p, 'Create key')
+          await refused(p)
+        },
+        'new key, its secret': async (p) => {
+          await p.route('**/admin/api/tokens', (r) =>
+            r.request().method() === 'POST' ? r.fulfill({ json: { token: f.tokens[0], secret: `oobs_live_${f.LONG_WORD}${f.LONG_WORD}` } }) : r.fallback(),
+          )
+          await button(p, 'New API key')
+          await inDialog(p, 'Create key')
+          await p.getByRole('button', { name: 'I have copied it' }).waitFor()
+        },
+        'revoke a key': (p) => button(p, 'Revoke'),
+      },
+    },
+  },
+  '/messages': {
+    list: {
+      path: `/messages?app=${f.LONG_SLUG}&status=bounced`,
+      heading: 'Messages',
+      steps: {
+        'application list': (p) => list(p, 'Application'),
+        'status list': (p) => list(p, 'Status'),
+      },
+    },
+    'list for a viewer': { path: '/messages', heading: 'Messages', role: 'viewer' },
+  },
+  '/messages/$id': {
+    detail: {
+      path: `/messages/${f.messages[0].id}`,
+      heading: 'Message',
+      over: { 'POST /messages/:id/content': () => ({ content: f.messageContent }) },
+      steps: {
+        'before the content': (p) => button(p, 'Show content'),
+        ...Object.fromEntries(
+          ['Text', 'HTML preview', 'HTML source'].map((name) => [
+            `content, ${name}`,
+            async (p: Page) => {
+              await button(p, 'Show content')
+              await inDialog(p, 'Open and log it')
+              await p.getByRole('radio', { name }).click()
+            },
+          ]),
+        ),
+      },
+    },
+    'detail for a viewer': { path: `/messages/${f.messages[0].id}`, heading: 'Message', role: 'viewer' },
+  },
+  '/reputation': {
+    rates: { path: '/reputation', heading: 'Reputation and feedback', steps: { 'period list': (p) => list(p, 'Period') } },
+    events: {
+      path: '/reputation?tab=events',
+      heading: 'Reputation and feedback',
+      steps: { 'type list': (p) => list(p, 'Type') },
+    },
+    suppressions: {
+      path: '/reputation?tab=suppressions',
+      heading: 'Reputation and feedback',
+      steps: {
+        'remove a suppression, refused': async (p) => {
+          await button(p, /^Remove suppression/)
+          await p.getByRole('dialog').getByLabel('Address').fill(f.LONG_ADDRESS)
+          await inDialog(p, 'Remove suppression')
+          await refused(p)
+        },
+      },
+    },
+  },
+  '/sending': {
+    paused: {
+      path: '/sending',
+      heading: 'Sending and limits',
+      steps: {
+        navigation: (p) => button(p, 'Open navigation'),
+        'user menu': async (p) => {
+          await button(p, 'Open navigation')
+          await p.getByRole('dialog').getByRole('button', { name: /Maximiliana/ }).click()
+        },
+        'resume, refused': async (p) => {
+          await button(p, 'Resume sending')
+          await p.getByLabel('Reason').fill('The list is clean again')
+          await inDialog(p, 'Resume sending')
+          await refused(p)
+        },
+        'application list': (p) => list(p, 'Application'),
+        'last 90 days': async (p) => {
+          await list(p, 'Time range')
+          await option(p, 'Last 90 days')
+        },
+      },
+    },
+    running: {
+      path: '/sending',
+      heading: 'Sending and limits',
+      over: { 'GET /sending': () => f.sending({ state: 'warmup', warm_start: '2026-01-15T09:50:00Z', resume_at: null }) },
+      steps: { pause: (p) => button(p, 'Pause all sending') },
+    },
+    'for a viewer': {
+      path: '/sending',
+      heading: 'Sending and limits',
+      role: 'viewer',
+      steps: { navigation: (p) => button(p, 'Open navigation') },
+    },
+  },
+  '/settings': {
+    retention: {
+      path: '/settings',
+      heading: 'Settings',
+      steps: {
+        'wrong value': (p) => p.getByLabel('Message bodies, in days').fill('99999'),
+        'refused value': async (p) => {
+          await p.getByLabel('Message bodies, in days').fill('31')
+          await p.getByRole('form', { name: 'Message bodies' }).getByRole('button', { name: 'Save' }).click()
+          await refused(p)
+        },
+        'environment value': (p) => button(p, 'Use environment value'),
+      },
+    },
+    users: {
+      path: '/settings?tab=users',
+      heading: 'Settings',
+      over: {
+        'POST /users/:id/password-link': () => ({ path: `/admin/setup#${f.LONG_WORD}`, link: `https://${f.LONG_DOMAIN}/admin/setup#${f.LONG_WORD}`, expires_at: f.NOW }),
+      },
+      steps: {
+        'invite, role list': async (p) => {
+          await button(p, 'Invite user')
+          await list(p, 'Role')
+        },
+        'invite, refused': async (p) => {
+          await button(p, 'Invite user')
+          await p.getByLabel('Email').fill(f.LONG_ADDRESS)
+          await inDialog(p, 'Invite')
+          await refused(p)
+        },
+        'password link': async (p) => {
+          await button(p, 'Password link')
+          await inDialog(p, 'Create link')
+          await p.getByRole('button', { name: 'Done' }).waitFor()
+        },
+        'change a role': async (p) => {
+          await list(p, 'Role of new')
+          await option(p, 'admin')
+        },
+        disable: (p) => button(p, 'Disable'),
+      },
+    },
+    audit: {
+      path: '/settings?tab=audit',
+      heading: 'Settings',
+      steps: { changes: (p) => button(p, 'Changes'), 'user list': (p) => list(p, 'User') },
+    },
+    'users for a viewer': { path: '/settings?tab=users', heading: 'Settings', role: 'viewer' },
+  },
+}

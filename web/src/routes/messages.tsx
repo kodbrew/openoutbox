@@ -156,12 +156,12 @@ export function MessagesPage() {
           <TableSkeleton
             rows={8}
             columns={[
-              { label: 'Created', bar: 'w-24' },
+              { label: 'Created', bar: 'w-24', ...(!isAdmin && { cell: 'title' as const }) },
               { label: 'Application', bar: 'w-16' },
-              ...(isAdmin ? [{ label: 'Subject', bar: 'w-44' }] : []),
+              ...(isAdmin ? [{ label: 'Subject', cell: 'title' as const, bar: 'w-44' }] : []),
               { label: 'From', bar: 'w-40' },
               { label: 'To', bar: 'w-28' },
-              { label: 'Status', shape: 'badge' },
+              { label: 'Status', cell: 'status', shape: 'badge' },
               { label: 'Priority', bar: 'w-12' },
             ]}
           />
@@ -173,7 +173,7 @@ export function MessagesPage() {
           <>
             <Table>
               <thead>
-                <tr>
+                <tr role="row">
                   <Th>Created</Th>
                   <Th>Application</Th>
                   <SubjectHeader />
@@ -186,27 +186,27 @@ export function MessagesPage() {
               <tbody>
                 {rows.map((m) => (
                   <Tr key={m.id} onClick={() => navigate({ to: '/messages/$id', params: { id: m.id } })}>
-                    <Td className="whitespace-nowrap">
-                      <Link to="/messages/$id" params={{ id: m.id }} className="hover:underline" onClick={(e) => e.stopPropagation()}>
+                    <Td {...(isAdmin ? { label: 'Created' } : { cell: 'title' })} className="whitespace-nowrap">
+                      <Link to="/messages/$id" params={{ id: m.id }} className="tap hover:underline" onClick={(e) => e.stopPropagation()}>
                         {dateTime(m.created_at)}
                       </Link>
                     </Td>
-                    <Td>
+                    <Td label="Application">
                       {m.app}
                       {m.caller_app !== m.app && <div className="text-[12px] text-muted">via {m.caller_app}</div>}
                     </Td>
                     <SubjectCell m={m} />
-                    <Td className="max-w-64 truncate font-mono text-[12.5px]">{m.from}</Td>
-                    <Td className="font-mono text-[12.5px] whitespace-nowrap">
+                    <Td label="From" className="max-w-64 truncate font-mono text-[12.5px]">{m.from}</Td>
+                    <Td label="To" className="font-mono text-[12.5px] whitespace-nowrap">
                       *@{m.recipient_domain}
                       {m.recipient_count > 1 && <span className="font-sans text-muted"> +{m.recipient_count - 1}</span>}
                     </Td>
-                    <Td className="whitespace-nowrap">
+                    <Td cell="status" className="whitespace-nowrap">
                       <MessageStatusBadge status={m.status} />
                       {m.mode === 'test' && <Badge className="ml-1">test</Badge>}
                       {m.kind === 'relay' && <Badge className="ml-1">relay</Badge>}
                     </Td>
-                    <Td className="text-[13px] text-ink-2">{priorityLabel[m.priority] ?? m.priority}</Td>
+                    <Td label="Priority" className="text-[13px] text-ink-2">{priorityLabel[m.priority] ?? m.priority}</Td>
                   </Tr>
                 ))}
               </tbody>
@@ -262,7 +262,7 @@ export function MessagePage() {
             {m ? (
               <dl className="grid grid-cols-2 gap-4 px-4 py-4">
                 <Meta label="Application">
-                  <Link to="/apps/$slug" params={{ slug: m.app }} className="text-accent hover:underline">
+                  <Link to="/apps/$slug" params={{ slug: m.app }} className="tap text-accent hover:underline">
                     {m.app}
                   </Link>
                   {m.caller_app !== m.app && <span className="text-muted"> via {m.caller_app}</span>}
@@ -292,7 +292,7 @@ export function MessagePage() {
                   <Meta label="Tags" className="col-span-2">
                     <div className="flex flex-wrap gap-1">
                       {Object.entries(m.tags).map(([k, v]) => (
-                        <Badge key={k} className="font-mono">
+                        <Badge key={k} wrap className="font-mono">
                           {k}={v}
                         </Badge>
                       ))}
@@ -347,7 +347,7 @@ export function MessagePage() {
               </div>
             )}
           </Panel>
-          <div className="lg:col-span-2">{isAdmin ? <ContentPanel id={id} message={m} /> : <ViewerContentNote />}</div>
+          <div className="min-w-0 lg:col-span-2">{isAdmin ? <ContentPanel id={id} message={m} /> : <ViewerContentNote />}</div>
         </div>
       )}
     </>
@@ -461,8 +461,10 @@ function ContentPanel({ id, message }: { id: string; message?: Message }) {
                 <Meta label="Attachments" className="sm:col-span-2">
                   {content.attachments.map((a) => (
                     <div key={a.filename} className="flex items-center gap-2 text-[13px]">
-                      <Paperclip className="size-3.5 text-muted" aria-hidden />
-                      {a.filename} <span className="text-muted">· {a.content_type} · {number(Math.ceil(a.size / 1024))} KB</span>
+                      <Paperclip className="size-3.5 shrink-0 text-muted" aria-hidden />
+                      <span className="min-w-0">
+                        {a.filename} <span className="text-muted">· {a.content_type} · {number(Math.ceil(a.size / 1024))} KB</span>
+                      </span>
                     </div>
                   ))}
                 </Meta>

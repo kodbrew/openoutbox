@@ -70,11 +70,11 @@ function Rates() {
         ) : !q.data ? (
           <TableSkeleton
             columns={[
-              { label: 'Application', bar: 'w-24' },
+              { label: 'Application', cell: 'title', bar: 'w-24' },
               { label: 'Sent', bar: 'w-12' },
               { label: 'Bounce rate', bar: 'w-36' },
               { label: 'Complaint rate', bar: 'w-36' },
-              { label: 'State', shape: 'badge' },
+              { label: 'State', cell: 'status', shape: 'badge' },
             ]}
           />
         ) : q.data.apps.length === 0 ? (
@@ -82,7 +82,7 @@ function Rates() {
         ) : (
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Application</Th>
                 <Th className="text-right">Sent</Th>
                 <Th>Bounce rate</Th>
@@ -95,20 +95,20 @@ function Rates() {
                 const judged = r.sent >= t!.min_sent
                 return (
                   <Tr key={r.app}>
-                    <Td>
-                      <Link to="/apps/$slug" params={{ slug: r.app }} className="font-medium hover:underline">
+                    <Td cell="title">
+                      <Link to="/apps/$slug" params={{ slug: r.app }} className="tap font-medium hover:underline">
                         {r.app}
                       </Link>
                     </Td>
-                    <Td className="text-right tabular">{number(r.sent)}</Td>
-                    <Td>
+                    <Td label="Sent" className="text-right tabular">{number(r.sent)}</Td>
+                    <Td label="Bounce rate">
                       <div className="flex items-center gap-3">
                         <span className="w-14 text-right tabular">{percent(r.bounce_rate)}</span>
                         <RateMeter rate={r.bounce_rate} resume={t!.bounce_resume} stop={t!.bounce_stop} judged={judged} label={`Bounce rate of ${r.app}`} />
                       </div>
                       <span className="text-[12px] text-muted">{number(r.bounced)} bounced</span>
                     </Td>
-                    <Td>
+                    <Td label="Complaint rate">
                       <div className="flex items-center gap-3">
                         <span className="w-14 text-right tabular">{percent(r.complaint_rate)}</span>
                         <RateMeter
@@ -121,7 +121,7 @@ function Rates() {
                       </div>
                       <span className="text-[12px] text-muted">{number(r.complained)} complaints</span>
                     </Td>
-                    <Td>
+                    <Td cell="status">
                       {r.paused ? (
                         <Badge tone="rose">
                           <ShieldAlert /> stopped {relative(r.paused_at)}
@@ -183,13 +183,13 @@ function Rates() {
             <ErrorNote error={sum.error} />
           </div>
         ) : !sum.data ? (
-          <TableSkeleton columns={[{ label: 'Domain', bar: 'w-32' }, { label: 'Bounces' }, { label: 'Complaints' }, { label: 'Suppressed' }]} rows={3} />
+          <TableSkeleton columns={[{ label: 'Domain', cell: 'title', bar: 'w-32' }, { label: 'Bounces' }, { label: 'Complaints' }, { label: 'Suppressed' }]} rows={3} />
         ) : sum.data.domains.length === 0 ? (
           <p className="px-4 py-4 text-[13px] text-muted">No bounces, complaints or suppressions in this period.</p>
         ) : (
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Sender domain</Th>
                 <Th className="text-right">Bounces</Th>
                 <Th className="text-right">Complaints</Th>
@@ -199,13 +199,13 @@ function Rates() {
             <tbody>
               {sum.data.domains.map((d) => (
                 <Tr key={d.sender_domain}>
-                  <Td>
+                  <Td cell="title">
                     <Mono className="text-ink">{d.sender_domain}</Mono>
                   </Td>
-                  <Td className="text-right tabular">{number(d.bounces)}</Td>
-                  <Td className="text-right tabular">{number(d.complaints)}</Td>
-                  <Td>
-                    <div className="flex flex-wrap gap-1">
+                  <Td label="Bounces" className="text-right tabular">{number(d.bounces)}</Td>
+                  <Td label="Complaints" className="text-right tabular">{number(d.complaints)}</Td>
+                  <Td label="Suppressed addresses">
+                    <div className="flex flex-wrap gap-1 @max-2xl/table:justify-end">
                       {Object.entries(d.suppressions ?? {}).map(([reason, n]) => (
                         <Badge key={reason} tone={reason === 'complaint' ? 'rose' : reason === 'bounce' ? 'amber' : 'neutral'}>
                           {reason} {number(n)}
@@ -295,14 +295,14 @@ function Events() {
           <ErrorNote error={q.error} />
         </div>
       ) : !q.data ? (
-        <TableSkeleton columns={[{ label: 'When', bar: 'w-24' }, { label: 'Type', shape: 'badge' }, { label: 'Application' }, { label: 'Sender domain' }, { label: 'Detail', bar: 'w-48' }]} />
+        <TableSkeleton columns={[{ label: 'When', bar: 'w-24' }, { label: 'Type', cell: 'status', shape: 'badge' }, { label: 'Application', cell: 'title' }, { label: 'Sender domain' }, { label: 'Detail', bar: 'w-48' }]} />
       ) : q.data.events.length === 0 ? (
         <Empty icon={<ShieldCheck />} title="No bounces or complaints match" />
       ) : (
         <>
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>When</Th>
                 <Th>Type</Th>
                 <Th>Application</Th>
@@ -314,17 +314,17 @@ function Events() {
             <tbody>
               {q.data.events.map((e) => (
                 <Tr key={e.id}>
-                  <Td className="whitespace-nowrap">{dateTime(e.occurred_at)}</Td>
-                  <Td>
+                  <Td label="When" className="whitespace-nowrap">{dateTime(e.occurred_at)}</Td>
+                  <Td cell="status">
                     <Badge tone={e.type === 'complained' ? 'rose' : 'amber'}>{e.type === 'complained' ? 'complaint' : 'bounce'}</Badge>
                   </Td>
-                  <Td>{e.app}</Td>
-                  <Td>
-                    <Mono className="whitespace-nowrap">{e.sender_domain}</Mono>
+                  <Td cell="title">{e.app}</Td>
+                  <Td label="Sender domain" className="whitespace-nowrap">
+                    <Mono>{e.sender_domain}</Mono>
                   </Td>
-                  <Td className="font-mono text-[12.5px] text-ink-2">{e.detail || '—'}</Td>
-                  <Td className="text-right">
-                    <Link to="/messages/$id" params={{ id: e.message_id }} className="text-[13px] whitespace-nowrap text-accent hover:underline">
+                  <Td label="Detail" className="font-mono text-[12.5px] text-ink-2">{e.detail || '—'}</Td>
+                  <Td cell="actions" className="text-right">
+                    <Link to="/messages/$id" params={{ id: e.message_id }} className="tap text-[13px] whitespace-nowrap text-accent hover:underline">
                       Message →
                     </Link>
                   </Td>
@@ -402,7 +402,7 @@ function Suppressions() {
           <ErrorNote error={q.error} />
         </div>
       ) : !q.data ? (
-        <TableSkeleton columns={[{ label: 'Address', bar: 'w-32' }, { label: 'Sender domain' }, { label: 'Reason', shape: 'badge' }, { label: 'Since' }, { label: 'Ends' }]} />
+        <TableSkeleton columns={[{ label: 'Address', cell: 'title', bar: 'w-32' }, { label: 'Sender domain' }, { label: 'Reason', cell: 'status', shape: 'badge' }, { label: 'Since' }, { label: 'Ends' }]} />
       ) : q.data.suppressions.length === 0 ? (
         <Empty icon={<ShieldCheck />} title="No suppressions match">
           An address is suppressed after a hard bounce or a complaint, per sender domain.
@@ -411,7 +411,7 @@ function Suppressions() {
         <>
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Address</Th>
                 <Th>Sender domain</Th>
                 <Th>Reason</Th>
@@ -424,19 +424,19 @@ function Suppressions() {
             <tbody>
               {q.data.suppressions.map((s, i) => (
                 <Tr key={s.sender_domain + s.masked + i}>
-                  <Td>
+                  <Td cell="title">
                     <Mono className="text-ink">{s.masked}</Mono>
                   </Td>
-                  <Td>
-                    <Mono className="whitespace-nowrap">{s.sender_domain}</Mono>
+                  <Td label="Sender domain" className="whitespace-nowrap">
+                    <Mono>{s.sender_domain}</Mono>
                   </Td>
-                  <Td>
+                  <Td cell="status">
                     <Badge tone={s.reason === 'complaint' ? 'rose' : s.reason === 'bounce' ? 'amber' : 'neutral'}>{s.reason}</Badge>
                   </Td>
-                  <Td className="whitespace-nowrap">{dateTime(s.created_at)}</Td>
-                  <Td className="whitespace-nowrap text-muted">{relative(s.last_at)}</Td>
-                  <Td className="whitespace-nowrap text-muted">{s.expires_at ? dateTime(s.expires_at) : 'permanent'}</Td>
-                  <Td className="text-right">
+                  <Td label="Since" className="whitespace-nowrap">{dateTime(s.created_at)}</Td>
+                  <Td label="Last event" className="whitespace-nowrap text-muted">{relative(s.last_at)}</Td>
+                  <Td label="Ends" className="whitespace-nowrap text-muted">{s.expires_at ? dateTime(s.expires_at) : 'permanent'}</Td>
+                  <Td cell="actions" className="text-right">
                     <AdminOnly>
                       <Button
                         size="icon"

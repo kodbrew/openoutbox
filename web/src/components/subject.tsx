@@ -21,9 +21,9 @@ export function SubjectCell({ m }: { m: Pick<Message, 'subject_preview' | 'addre
   if (!useIsAdmin()) return null
   const s = m.subject_preview
   return (
-    <Td className="max-w-72">
+    <Td cell="title" className="max-w-72">
       {s ? (
-        <span className="block truncate text-[13px] text-ink" title={s} data-subject>
+        <span className="block truncate text-[13px] text-ink @max-2xl/table:font-medium @max-2xl/table:whitespace-normal" title={s} data-subject>
           {s.length >= PREVIEW_LENGTH ? s + '…' : s}
         </span>
       ) : (

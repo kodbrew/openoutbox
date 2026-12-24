@@ -75,18 +75,18 @@ function UserMenu({ me }: { me: Session }) {
   const initials = (me.user.name || me.user.email).slice(0, 1).toUpperCase()
   return (
     <Menu>
-      <MenuTrigger className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-wash">
+      <MenuTrigger className="flex w-full items-center gap-2.5 rounded-md px-2 py-1.5 text-left hover:bg-wash touch:min-h-10">
         <span className="grid size-7 shrink-0 place-items-center rounded-full bg-ink text-xs font-semibold text-paper" aria-hidden>
           {initials}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-medium">{me.user.name || me.user.email}</span>
+          <span className="block text-[13px] font-medium lg:truncate">{me.user.name || me.user.email}</span>
           <span className="flex items-center gap-1.5 text-xs text-muted">
-            {me.user.name && <span className="truncate">{me.user.email}</span>}
+            {me.user.name && <span className="min-w-0 lg:truncate">{me.user.email}</span>}
           </span>
         </span>
         <RoleBadge role={me.user.role} />
-        <ChevronsUpDown className="size-4 text-muted" aria-hidden />
+        <ChevronsUpDown className="size-4 shrink-0 text-muted" aria-hidden />
       </MenuTrigger>
       <MenuContent align="start" className="w-60">
         <MenuLabel>Theme</MenuLabel>
@@ -119,7 +119,7 @@ function NavLink({ to, icon, children }: { to: string; icon: ReactNode; children
       to={to}
       aria-current={active ? 'page' : undefined}
       className={cn(
-        'flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13.5px] text-ink-2 hover:bg-wash hover:text-ink [&_svg]:size-4 [&_svg]:text-muted',
+        'flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-[13.5px] text-ink-2 hover:bg-wash hover:text-ink touch:min-h-10 [&_svg]:size-4 [&_svg]:text-muted',
         active && 'bg-sheet font-medium text-ink shadow-[0_0_0_1px_var(--rule)] [&_svg]:text-accent',
       )}
     >
@@ -135,8 +135,8 @@ function Group({ children }: { children: ReactNode }) {
 
 function Sidebar({ me }: { me: Session }) {
   return (
-    <div className="flex h-full flex-col gap-4 p-3">
-      <Link to="/sending" className="flex items-center gap-2 px-1.5 pt-1">
+    <div className="flex h-full flex-col gap-4 overflow-y-auto p-3">
+      <Link to="/sending" className="tap flex items-center gap-2 px-1.5 pt-1">
         <Logo suffix="admin" />
       </Link>
       <nav className="flex flex-col gap-0.5" aria-label="Main">
@@ -183,11 +183,11 @@ function PausedBanner() {
   return (
     <div role="status" className="flex items-center gap-2 border-b border-rose/30 bg-rose-wash px-4 py-2 text-[13px] text-rose lg:px-8">
       <OctagonPause className="size-4 shrink-0" aria-hidden />
-      <span className="min-w-0 flex-1 truncate">
+      <span className="min-w-0 flex-1 sm:truncate">
         <strong className="font-semibold">All sending is paused</strong>
         {q.data.manual_reason && <> · {q.data.manual_reason}</>} · {relative(q.data.changed_at)}
       </span>
-      <Link to="/sending" className="shrink-0 font-medium underline underline-offset-2">
+      <Link to="/sending" className="tap shrink-0 px-1 font-medium underline underline-offset-2">
         Open
       </Link>
     </div>
@@ -208,7 +208,7 @@ export function AppShell({ me }: { me: Session }) {
           <D.Overlay className="fixed inset-0 z-40 bg-ink/30 lg:hidden" />
           <D.Content className="fixed inset-y-0 left-0 z-50 w-[280px] border-r border-rule bg-sidebar lg:hidden" aria-describedby={undefined}>
             <D.Title className="sr-only">Navigation</D.Title>
-            <D.Close className="absolute top-3 right-3 rounded p-1 text-muted hover:bg-wash" aria-label="Close navigation">
+            <D.Close className="absolute top-1.5 right-1.5 z-10 grid size-10 place-items-center rounded text-muted hover:bg-wash" aria-label="Close navigation">
               <X className="size-4" />
             </D.Close>
             <Sidebar me={me} />
@@ -217,7 +217,7 @@ export function AppShell({ me }: { me: Session }) {
       </D.Root>
       <div className="lg:pl-[240px]">
         <header className="sticky top-0 z-10 flex h-12 items-center gap-3 border-b border-rule bg-paper/90 px-4 backdrop-blur lg:hidden">
-          <button className="rounded-md p-1.5 text-ink-2 hover:bg-wash" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
+          <button className="-ml-2.5 grid size-10 place-items-center rounded-md text-ink-2 hover:bg-wash" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
             <MenuIcon className="size-5" />
           </button>
           <Logo compact suffix="admin" />
@@ -260,7 +260,7 @@ export function PageHeader({
 
 export function BackLink({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <Link to={to} className="text-[13px] text-muted hover:text-ink">
+    <Link to={to} className="tap text-[13px] text-muted hover:text-ink">
       ← {children}
     </Link>
   )

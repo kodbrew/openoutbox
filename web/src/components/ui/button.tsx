@@ -14,9 +14,9 @@ const variants: Record<Variant, string> = {
   dangerOutline: 'bg-sheet text-rose border border-rose/50 hover:bg-rose/10',
 }
 const sizes: Record<Size, string> = {
-  sm: 'h-8 px-2.5 text-[13px] gap-1.5',
-  md: 'h-9 px-3.5 text-sm gap-2',
-  icon: 'h-8 w-8 justify-center',
+  sm: 'h-8 px-2.5 text-[13px] gap-1.5 touch:h-10',
+  md: 'h-9 px-3.5 text-sm gap-2 touch:h-10',
+  icon: 'h-8 w-8 justify-center touch:h-10 touch:w-10',
 }
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {

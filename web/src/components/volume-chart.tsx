@@ -89,7 +89,7 @@ export function VolumeChart({ data, height = 220 }: { data: Volume; height?: num
         viewBox={`0 0 ${W} ${height}`}
         width={W}
         height={height}
-        className="block"
+        className="block max-w-full"
         role="img"
         aria-label={`Messages per ${data.bucket}, stacked by outcome. The table below has the numbers.`}
         onMouseLeave={() => setHover(null)}
