@@ -2,8 +2,10 @@
 package ses
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"net/mail"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -79,7 +81,7 @@ func Classify(err error) *Error {
 
 // Raw is one message ready for SES.
 type Raw struct {
-	From             string // envelope sender (the From address)
+	From             string // the sender's bare address; the From header in Data may add a name
 	To               []string
 	Data             []byte
 	ConfigurationSet string // empty: none
@@ -109,9 +111,30 @@ type API interface {
 // Client is the real Sender.
 type Client struct{ API API }
 
+// maxSender is the longest FromEmailAddress sent with a name. SES documents no limit for the name, and a very long one
+// is not worth a refused message.
+const maxSender = 320
+
+// sender is the FromEmailAddress of m. SES replaces the message's From header with it, so it carries what that header
+// says, the display name included. Without exactly one readable From address there, it is m.From.
+func sender(m Raw) string {
+	msg, err := mail.ReadMessage(bytes.NewReader(m.Data))
+	if err != nil || len(msg.Header["From"]) != 1 {
+		return m.From
+	}
+	from, err := msg.Header.AddressList("From")
+	if err != nil || len(from) != 1 {
+		return m.From
+	}
+	if v := from[0].String(); from[0].Name != "" && len(v) <= maxSender {
+		return v // a non-ASCII name is encoded (RFC 2047), as in the header
+	}
+	return from[0].Address
+}
+
 func (c Client) Send(ctx context.Context, m Raw) (string, error) {
 	in := &sesv2.SendEmailInput{
-		FromEmailAddress: aws.String(m.From),
+		FromEmailAddress: aws.String(sender(m)),
 		Destination:      &types.Destination{ToAddresses: m.To},
 		Content:          &types.EmailContent{Raw: &types.RawMessage{Data: m.Data}},
 	}

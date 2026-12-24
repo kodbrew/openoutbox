@@ -9,6 +9,29 @@ has its own tag and may be released on its own; see [Releasing](docs/development
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-25
+
+Server: recipients see the sender's display name again. Upgrading from 0.2.2 needs no migration and no configuration
+change: roll out the new image. The SDKs do not change.
+
+### Fixed
+
+- **The sender's display name reaches the recipient.** The message had it, but the SES request named the bare address
+  only, and SES replaces the message's `From` header with the address in the request. Mail sent through the API, over
+  SMTP submission and through the relay arrived with an address and no name. Applications change nothing.
+
+### Changed
+
+- **Relay: the `From` address of the message is kept.** For the same reason, a relayed message whose `From` address
+  differs from its envelope sender (`MAIL FROM`) arrived with the envelope sender as `From`. Now the recipient sees the
+  `From` the client wrote. Both addresses still have to pass the application's sender rules. SES checks the `From`
+  address too: its domain must be verified in SES, or SES refuses the message.
+
+### Added
+
+- `openoutbox admin app-from-name -app <slug> -name <name>` sets an application's default display name without the admin
+  UI, for example from a deployment job. The name is used when a request, or an SMTP message, names none.
+
 ## [0.2.2] - 2026-12-19
 
 Server: the domain checks can resolve DNS over HTTPS (`OPENOUTBOX_DNS_DOH_URL`), for hosts whose only way out is an
@@ -318,7 +341,8 @@ relay, per-application sender rules, limits and reputation stops, feedback throu
 retention, and OpenTelemetry. Image `ghcr.io/kodbrew/openoutbox:0.1.0`, multi-platform, signed with cosign, with an
 SBOM and a provenance attestation.
 
-[Unreleased]: https://github.com/kodbrew/openoutbox/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/kodbrew/openoutbox/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/kodbrew/openoutbox/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/kodbrew/openoutbox/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/kodbrew/openoutbox/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kodbrew/openoutbox/compare/v0.1.0...v0.2.0
