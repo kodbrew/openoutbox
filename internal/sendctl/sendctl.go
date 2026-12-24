@@ -81,6 +81,13 @@ func (s *Shared) Current(ctx context.Context, now time.Time) (store.SendControl,
 	return row, s.advanced(row, now), nil
 }
 
+// Forget drops the cached row: it was changed on another connection of this process.
+func (s *Shared) Forget() {
+	s.mu.Lock()
+	s.cached = false
+	s.mu.Unlock()
+}
+
 // machine is the state machine's configuration with the rate that applies now.
 func (s *Shared) machine(row store.SendControl) limiter.Config {
 	cfg := s.Limits

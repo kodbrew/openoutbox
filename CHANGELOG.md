@@ -9,7 +9,7 @@ has its own tag and may be released on its own; see [Releasing](docs/development
 
 ## [Unreleased]
 
-Upgrading needs a migration (`00027`); see [Upgrading](docs/operations/upgrading.md#upgrading-to-the-release-with-the-ses-sending-rate).
+Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operations/upgrading.md#upgrading-to-the-release-with-the-ses-sending-rate).
 
 ### Changed
 
@@ -31,6 +31,9 @@ Upgrading needs a migration (`00027`); see [Upgrading](docs/operations/upgrading
 
 ### Added
 
+- **Limits set by hand.** Admins can set the rate and the daily limit under **Sending and limits**, or with
+  `openoutbox admin limit-set`, and go back to automatic. A manual value applies on every replica without a restart, goes
+  before the environment, and never above a known SES limit. Changes are audited (`sending.limit`).
 - **Sending and limits** shows the SES limit, the value that applies and why, and the last read from SES, also when it
   failed.
 - Metrics `sender.daily_usage`, `sender.daily_used` and `sender.daily_limit`, with an example alert at 80%.

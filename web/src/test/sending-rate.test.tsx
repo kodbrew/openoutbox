@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { SendingLimits, limitReason } from '@/components/sending-rate'
-import type { Sending, SendingLimit } from '@/lib/types'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { LimitFields, SendingLimits, limitReason, limitWarning, parseLimit } from '@/components/sending-rate'
+import { WithSession } from '@/lib/session'
+import type { Sending, SendingLimit, Session } from '@/lib/types'
 
 const limit = (over: Partial<SendingLimit> = {}): SendingLimit => ({
   ses: 14,
   ses_unlimited: false,
+  manual: null,
   setting: null,
   applied: 14,
   source: 'ses',
@@ -27,11 +30,18 @@ const sending = (rate: Partial<SendingLimit> = {}, daily: Partial<SendingLimit> 
   ses_sender: true,
   relay_enabled: false,
   rate_now: 14,
-  limits: { rate: limit(rate), daily: limit({ ses: 50000, applied: 50000, queue: 50000, ...daily }) },
+  limits: { revision: 1, rate: limit(rate), daily: limit({ ses: 50000, applied: 50000, queue: 50000, ...daily }) },
   usage: { app_sent_24h: 0, relay_sent_24h: 0, app_window_frees_at: null, relay_window_frees_at: null },
   ...over,
 })
-const html = (s: Sending) => renderToStaticMarkup(<SendingLimits s={s} />)
+const html = (s: Sending, role: 'admin' | 'viewer' = 'admin') =>
+  renderToStaticMarkup(
+    <QueryClientProvider client={new QueryClient()}>
+      <WithSession session={{ user: { role } } as Session}>
+        <SendingLimits s={s} />
+      </WithSession>
+    </QueryClientProvider>,
+  )
 
 describe('sending limits', () => {
   it('gives the reason for every source', () => {
@@ -39,6 +49,9 @@ describe('sending limits', () => {
     expect(r({})).toBe('The SES limit, as it is.')
     expect(r({ source: 'setting', setting: 12, applied: 12 })).toBe('Set by OPENOUTBOX_MAX_RATE.')
     expect(r({ source: 'setting', setting: 50, capped: true })).toContain('above the SES limit')
+    expect(r({ source: 'manual', manual: 5, applied: 5 })).toBe('Set by hand.')
+    expect(r({ source: 'manual', manual: 50, capped: true })).toContain('above the SES limit')
+    expect(r({ source: 'manual', manual: 5, ses: null })).toBe('The SES limit was never read: the manual value is used as it is.')
     expect(r({ source: 'not_read', ses: null, applied: 1 })).toContain('1 per second until it is')
     expect(r({ source: 'setting', ses: null, setting: 12 })).toBe('The SES limit was never read: OPENOUTBOX_MAX_RATE is used as it is.')
     expect(r({ source: 'fixed', ses: null, applied: 12 }, false)).toContain('not sent through SES')
@@ -59,6 +72,36 @@ describe('sending limits', () => {
     expect(warm).toContain('4 / s')
     expect(warm).toContain('warming up')
     expect(warm).not.toContain('relay share')
-    expect(html(sending({ queue: 12, relay: 2 }, {}, { relay_enabled: true }))).toContain('Queue and relay share it')
+    expect(html(sending({ queue: 12, relay: 2 }, {}, { relay_enabled: true }))).toContain('Queue / relay')
+  })
+
+  it('offers changes to admins only, and the way back only from a manual value', () => {
+    expect(html(sending())).toContain('Change')
+    expect(html(sending())).not.toContain('Back to automatic')
+    expect(html(sending({ source: 'manual', manual: 5, applied: 5 }))).toContain('Back to automatic')
+    const viewer = html(sending({ source: 'manual', manual: 5, applied: 5 }), 'viewer')
+    expect(viewer).not.toContain('<button')
+    expect(viewer).toContain('5 / s')
+  })
+
+  it('reads numbers and leaves the rest to the server', () => {
+    expect(parseLimit('12')).toBe(12)
+    expect(parseLimit(' 1.5 ')).toBe(1.5)
+    expect(parseLimit('50,000')).toBe(50000)
+    expect(parseLimit('-3')).toBe(-3)
+    for (const bad of ['', '1,5', '12/s', 'NaN', '1e3', 'Infinity']) expect(parseLimit(bad)).toBeNull()
+  })
+
+  it('warns about a value above the SES limit, and shows a field error instead of the warning', () => {
+    expect(limitWarning('rate', limit(), 14)).toBeNull()
+    expect(limitWarning('rate', limit({ ses: null }), 500)).toBeNull()
+    expect(limitWarning('rate', limit(), 20)).toContain('14 applies until SES raises it')
+    const fields = (text: string, error?: string) =>
+      renderToStaticMarkup(
+        <LimitFields kind="rate" l={limit()} mode="manual" onMode={() => {}} text={text} onText={() => {}} error={error} />,
+      )
+    expect(fields('20')).toContain('Above the SES limit')
+    expect(fields('0', 'The rate must be a number')).toContain('aria-invalid="true"')
+    expect(fields('20')).toMatch(/class="[^"]*text-base/) // 16 px: iOS does not zoom in
   })
 })

@@ -111,7 +111,7 @@ func apiMux(apiSrv *api.Server) *http.ServeMux {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | user password-link [flags] | admin <noop|app-create|app-from-name|rule-add|reserve|domain-set|domain-dns|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | user password-link [flags] | admin <noop|app-create|app-from-name|rule-add|reserve|domain-set|domain-dns|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume|limit-set> [flags]")
 }
 
 // devMode: OPENOUTBOX_ENV=development (KB_ENV=development is accepted for compatibility).
@@ -848,6 +848,55 @@ func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "sending state: %s\n", c.State)
 		return nil
+	case "limit-set":
+		// The panel's manual sending limits, for an operator who cannot reach it. Audited like a change in the panel.
+		name := fs.String("limit", "", "rate (recipients per second) or daily (recipients per 24 hours)")
+		val := fs.String("value", "", "a number, or auto for the automatic value")
+		by := fs.String("by", "", "who (operator or agent name)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*by) == "" {
+			return errors.New("limit-set needs -by")
+		}
+		var value *float64
+		if *val != "auto" {
+			v, err := strconv.ParseFloat(*val, 64)
+			if err != nil {
+				return fmt.Errorf("-value must be a number or auto, not %q", *val)
+			}
+			value = &v
+		}
+		return st.InTx(ctx, func(tx *store.Store) error {
+			ctl, err := sharedControl(tx, cmdLogger())
+			if err != nil {
+				return err
+			}
+			limit := sendctl.LimitName(*name)
+			if limit != sendctl.LimitRate && limit != sendctl.LimitDaily {
+				return fmt.Errorf("-limit must be rate or daily, not %q", *name)
+			}
+			before, after, err := ctl.SetManual(ctx, time.Now(), limit, value, nil)
+			if err != nil {
+				return err
+			}
+			au := sendctl.ManualAudit(after, limit)
+			au["by"] = strings.TrimSpace(*by)
+			if err := tx.Audit(ctx, store.AuditEntry{Actor: "cli", Action: "sending.limit", Target: string(limit),
+				Before: sendctl.ManualAudit(before, limit), After: au}); err != nil {
+				return err
+			}
+			note := ""
+			ses := after.AccountMaxRate
+			if limit == sendctl.LimitDaily {
+				ses = after.AccountMax24h
+			}
+			if value != nil && ses > 0 && *value > ses {
+				note = fmt.Sprintf(" (SES allows %g, so %g applies)", ses, ses)
+			}
+			fmt.Fprintf(out, "%s limit: %s%s\n", limit, *val, note)
+			return nil
+		})
 	case "token-revoke":
 		id := fs.String("id", "", "token id (oobk_... or kbmk_...)")
 		if err := fs.Parse(args[1:]); err != nil {

@@ -550,6 +550,7 @@ func TestEveryMutationIsAudited(t *testing.T) {
 		{"POST", "/admin/api/suppressions/remove", map[string]any{"domain": "acme.example", "address": "bounced@example.net"}, "suppression.remove", 1},
 		{"POST", "/admin/api/sending/pause", map[string]any{"reason": "maintenance"}, "sending.pause", 1},
 		{"POST", "/admin/api/sending/resume", map[string]any{"reason": "done"}, "sending.resume", 1},
+		{"PUT", "/admin/api/sending/limits/rate", map[string]any{"value": 5, "revision": 0}, "sending.limit", 1},
 		{"PATCH", "/admin/api/settings", map[string]any{"retention.mode": "on", "retention.content_days": 10}, "settings.update", 2},
 		{"POST", "/admin/api/users", map[string]any{"email": "third@example.org", "role": "admin"}, "user.create", 1},
 		{"PATCH", "/admin/api/users/" + view.ID.String(), map[string]any{"role": "admin"}, "user.update", 1},

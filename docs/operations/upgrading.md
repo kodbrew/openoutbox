@@ -145,7 +145,7 @@ Migrations `00021` to `00024` change nothing for existing applications until an 
 
 ### Upgrading to the release with the SES sending rate
 
-Migration `00027` adds the SES account's sending rate to the shared state. Run `openoutbox migrate` first, as always:
+Migration `00027` adds the SES account's sending rate to the shared state, and `00028` the limits an admin sets by hand. Run `openoutbox migrate` first, as always:
 replicas of the release before keep working next to the new schema.
 
 - **The rate comes from SES.** Without `OPENOUTBOX_MAX_RATE`, the queue sent 12 recipients per second. Now queue and
@@ -156,6 +156,8 @@ replicas of the release before keep working next to the new schema.
   without `OPENOUTBOX_MAX_RATE`, sending stays at **1 per second**. With the setting, the configured value is used as it
   is and the log has a warning. Until the new leader has read the account once, about 10 seconds after it starts to lead,
   the same rules apply.
+- **Admins can set both limits by hand** under [Sending and limits](/concepts/ses-limits/#set-a-limit-by-hand). A manual
+  value goes before the environment and never above SES. Nothing is set by the upgrade.
 - **The daily limit is the SES quota as it is.** The 3% safety margin is gone.
 - **Without the SMTP relay nothing is set aside for it.** If `OPENOUTBOX_SMTP_LISTEN` is not set, the queue's daily share
   grows by `OPENOUTBOX_RELAY_DAILY` (5000 by default). With the relay on, its share is now at most half of each limit.

@@ -33,6 +33,7 @@ type Settings struct {
 type Source string
 
 const (
+	SourceManual  Source = "manual"   // an admin's own value (SetManual)
 	SourceSES     Source = "ses"      // the account's own value
 	SourceSetting Source = "setting"  // the environment
 	SourceNotRead Source = "not_read" // UnreadRate
@@ -42,6 +43,7 @@ const (
 // Limit is one limit as it applies now, with everything that decided it. Recipients per second, or per 24 hours.
 type Limit struct {
 	SES     float64 // the account's value; 0 = never read, SESUnlimited = no limit
+	Manual  float64 // the admin's value; 0 = none
 	Setting float64 // the environment's value; 0 = none
 	Applied float64 // the total for queue and relay together; +Inf = no limit
 	Source  Source
@@ -70,12 +72,14 @@ func (l *Limit) atMostSES() {
 	}
 }
 
-// Rate is the sending rate in force. This is the one place that decides it: the configured value, else the account's,
-// else (never read) UnreadRate; never above a known account value.
+// Rate is the sending rate in force. This is the one place that decides it: the admin's value, else the environment's,
+// else the account's, else (never read) UnreadRate; never above a known account value.
 func (s Settings) Rate(c store.SendControl) Limit {
-	l := Limit{SES: c.AccountMaxRate, Setting: s.MaxRate, ReadAt: c.AccountRateReadAt,
+	l := Limit{SES: c.AccountMaxRate, Manual: c.ManualRate, Setting: s.MaxRate, ReadAt: c.AccountRateReadAt,
 		FailedAt: failedAfter(c.AccountFailedAt, c.AccountRateReadAt)}
 	switch {
+	case usable(l.Manual):
+		l.Applied, l.Source = l.Manual, SourceManual
 	case usable(l.Setting):
 		l.Applied, l.Source = l.Setting, SourceSetting
 	case usable(l.SES):
@@ -96,11 +100,14 @@ func (s Settings) Rate(c store.SendControl) Limit {
 	return l
 }
 
-// Daily is the rolling 24-hour limit in force: the account's, or OPENOUTBOX_ACCOUNT_DAILY until it was read once.
+// Daily is the rolling 24-hour limit in force: the admin's value, else the account's, or OPENOUTBOX_ACCOUNT_DAILY until
+// that was read once; never above a known account value.
 func (s Settings) Daily(c store.SendControl) Limit {
-	l := Limit{SES: c.AccountMax24h, Setting: s.AccountDaily, ReadAt: c.AccountReadAt,
+	l := Limit{SES: c.AccountMax24h, Manual: c.ManualDaily, Setting: s.AccountDaily, ReadAt: c.AccountReadAt,
 		FailedAt: failedAfter(c.AccountFailedAt, c.AccountReadAt)}
 	switch {
+	case usable(l.Manual):
+		l.Applied, l.Source = l.Manual, SourceManual
 	case l.SES == SESUnlimited:
 		l.Applied, l.Source = math.Inf(1), SourceSES
 	case usable(l.SES):

@@ -15,16 +15,18 @@ its own, without a restart.
 
 | Situation | Recipients per second, queue and relay together |
 |---|---|
-| Nothing configured | The SES rate, as it is. |
+| Nothing set | The SES rate, as it is. |
+| A manual value in the admin UI | That value, but never more than the SES rate. It wins over `OPENOUTBOX_MAX_RATE`. |
 | `OPENOUTBOX_MAX_RATE` is set | That value, but never more than the SES rate. |
-| SES was never read, `OPENOUTBOX_MAX_RATE` is set | That value, as it is. The panel says so and the log has a warning. |
-| SES was never read, nothing configured | 1, the rate of an account in the SES sandbox. |
+| SES was never read, a value is set | That value, as it is. The admin UI says so and the log has a warning. |
+| SES was never read, nothing set | 1, the rate of an account in the SES sandbox. |
 | A later read fails | The last value read stays. |
 
-Reading needs the `ses:GetAccount` permission, which the [documented policy](/aws-setup/) has. Without it and
-without `OPENOUTBOX_MAX_RATE`, sending stays at 1 per second.
+Reading needs the `ses:GetAccount` permission, which the [documented policy](/aws-setup/) has. Without it, and
+with neither a manual value nor `OPENOUTBOX_MAX_RATE`, sending stays at 1 per second.
 
-**Sending and limits** in the admin UI shows the SES limit, the value that applies and why, and the time of the last read.
+**Sending and limits** in the admin UI shows, for the rate and for the daily limit, what SES allows, the manual value,
+the value that applies and why, and the time of the last read.
 
 SES counts every recipient, and so does OpenOutbox. Queue and relay, on all replicas, together send at most the SES rate
 in any single second, evenly spaced and without bursts. A message to more recipients than one second allows cannot be
@@ -38,7 +40,25 @@ bounds it too.
 
 If sending pauses for 60 seconds over and over because SES says the rate is exceeded (`sender.throttled` in the log),
 something else is probably sending through the same account, or the network bunches calls together. Set
-`OPENOUTBOX_MAX_RATE` a little below the SES rate, for example 12 on an account with 14.
+a manual rate a little below the SES rate under **Sending and limits**, for example 12 on an account with 14. It applies
+at once, without a restart. `OPENOUTBOX_MAX_RATE` does the same from the environment.
+
+## Set a limit by hand
+
+An admin can switch each limit from **Automatic (SES)** to **Manual** under **Sending and limits**. The value is stored
+in the database and applies on every replica within about a second. **Back to automatic** removes it.
+
+- The rate may be 0.1 to 10,000 recipients per second, the daily limit a whole number from 10 to 100,000,000. To stop
+  sending, use **Pause all sending**.
+- A value above the SES limit can be saved, for example ahead of a raise you asked AWS for. The form warns, and the SES
+  limit applies until SES allows more.
+- When SES later lowers its limit below the manual value, the SES limit applies.
+- Queue and relay share the value, like the automatic one.
+- A pause keeps its end and a warm-up its step.
+- Every change is in the audit log (`sending.limit`) with the old and the new value. If someone else changed a limit
+  after you opened the page, your change is refused once, and you see the current value first.
+
+[`openoutbox admin limit-set`](/admin-commands/) does the same from the command line.
 
 ## States
 
@@ -63,7 +83,7 @@ second.
 ## Daily limit
 
 The daily limit is the account's 24-hour quota, as SES gives it. Until the leader has read it, `OPENOUTBOX_ACCOUNT_DAILY`
-(default 50000) is used. An account without a daily limit (SES reports `-1`) has none here either. Use is counted over a
+(default 50000) is used. A manual value goes before both, but never above a known quota. An account without a daily limit (SES reports `-1`) has none here either. Use is counted over a
 **rolling** 24 hours.
 
 The queue may use everything the relay's share leaves. A message that would pass the limit waits until the window frees

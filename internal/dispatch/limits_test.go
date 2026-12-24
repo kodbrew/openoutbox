@@ -140,6 +140,39 @@ func TestRaisedDailyLimitEndsTheQueuesPause(t *testing.T) {
 	}
 }
 
+// An admin changes a limit through another replica: the sender follows without a restart, down, up and back to automatic.
+func TestManualLimitsReachTheSender(t *testing.T) {
+	e := newEnv(t, limiter.Config{})
+	other, _ := withControl(t, e, thousand(false))
+	ctx := context.Background()
+	set := func(name sendctl.LimitName, v float64) {
+		t.Helper()
+		value := &v
+		if v == 0 {
+			value = nil
+		}
+		if _, _, err := other.SetManual(ctx, time.Now(), name, value, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ manual, want float64 }{{3, 3}, {200, 200}, {0, 1000}} {
+		set(sendctl.LimitRate, tc.manual)
+		e.steps(t, 1)
+		if got := e.lim.Snapshot(time.Now()).Rate; got != tc.want {
+			t.Fatalf("manual rate %v: sending at %v, want %v", tc.manual, got, tc.want)
+		}
+	}
+	e.used(t, "app", 2, 100, time.Hour)
+	e.enqueue(t, "acme", 2, "waits")
+	set(sendctl.LimitDaily, 100)
+	e.steps(t, 3)
+	if n := len(e.fake.subjects()); n != 0 {
+		t.Fatalf("%d sent past the manual daily limit", n)
+	}
+	set(sendctl.LimitDaily, 0)
+	e.drain(t, func() bool { return len(e.fake.subjects()) == 1 }, 5*time.Second)
+}
+
 type timedSES struct {
 	mu   sync.Mutex
 	at   []time.Time

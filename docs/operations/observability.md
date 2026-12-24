@@ -54,7 +54,7 @@ The default metric export interval is 60 seconds (`OTEL_METRIC_EXPORT_INTERVAL`)
 ### Alert on the daily limit
 
 Only the leader reports the three `daily` gauges. They are absent, not 0, on the other replicas, until the quota was
-read from SES for the first time, and for an account without a daily limit. While the leader changes, two replicas may
+read from SES for the first time (unless an admin set the limit by hand), and for an account without a daily limit. While the leader changes, two replicas may
 report for a moment, so take the maximum. A Prometheus rule that warns at 80%:
 
 ```yaml

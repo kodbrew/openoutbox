@@ -289,3 +289,70 @@ func TestAdminAppFromName(t *testing.T) {
 		t.Fatalf("a refused change left name %q, %d audit rows", name, audits)
 	}
 }
+
+// admin limit-set is the panel's manual limit from the command line: same bounds, same audit action.
+func TestLimitSetCommand(t *testing.T) {
+	pool := testdb.New(t)
+	t.Setenv("OPENOUTBOX_DATABASE_URL", pool.Config().ConnString())
+	t.Setenv("OPENOUTBOX_TOKEN_PEPPER", strings.Repeat("test-pepper-", 4))
+	if _, err := pool.Exec(t.Context(), `UPDATE send_control SET account_max_rate = 14`); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := adminCmd(t.Context(), append([]string{"limit-set"}, args...), &out)
+		return out.String(), err
+	}
+	for _, tc := range []struct{ limit, value, out string }{
+		{"rate", "20", "rate limit: 20 (SES allows 14, so 14 applies)\n"},
+		{"daily", "20000", "daily limit: 20000\n"},
+		{"rate", "auto", "rate limit: auto\n"},
+	} {
+		if out, err := run("-limit", tc.limit, "-value", tc.value, "-by", "ops"); err != nil || out != tc.out {
+			t.Fatalf("%v: %q, %v", tc, out, err)
+		}
+	}
+	for _, bad := range [][]string{
+		{"-limit", "rate", "-value", "5"}, {"-limit", "rate", "-value", "0", "-by", "ops"}, {"-limit", "rate", "-value", "NaN", "-by", "ops"},
+		{"-limit", "rate", "-by", "ops"}, {"-limit", "hourly", "-value", "5", "-by", "ops"}, {"-limit", "daily", "-value", "Inf", "-by", "ops"},
+	} {
+		if _, err := run(bad...); err == nil {
+			t.Errorf("%v was accepted", bad)
+		}
+	}
+	var rate, daily *float64
+	var audits int
+	if err := pool.QueryRow(t.Context(), `SELECT manual_rate, manual_daily, (SELECT count(*) FROM audit_log
+		WHERE action = 'sending.limit' AND actor = 'cli' AND after->>'by' = 'ops') FROM send_control`).Scan(&rate, &daily, &audits); err != nil {
+		t.Fatal(err)
+	}
+	if rate != nil || daily == nil || *daily != 20000 || audits != 3 {
+		t.Fatalf("rate %v, daily %v, %d audit rows", rate, daily, audits)
+	}
+}
+
+// The limits of the environment: unset is not the same as a number, and a wrong value stops the start.
+func TestSendSettings(t *testing.T) {
+	for _, tc := range []struct {
+		rate, daily, listen string
+		ok                  bool
+		wantRate, wantDaily float64
+	}{
+		{"", "", "", true, 0, 50000},
+		{"0.5", "1000", ":2525", true, 0.5, 1000},
+		{"0", "", "", false, 0, 0},
+		{"-1", "", "", false, 0, 0},
+		{"NaN", "", "", false, 0, 0},
+		{"Inf", "", "", false, 0, 0},
+		{"12/s", "", "", false, 0, 0},
+		{"", "0", "", false, 0, 0},
+	} {
+		t.Setenv("OPENOUTBOX_MAX_RATE", tc.rate)
+		t.Setenv("OPENOUTBOX_ACCOUNT_DAILY", tc.daily)
+		t.Setenv("OPENOUTBOX_SMTP_LISTEN", tc.listen)
+		s, err := sendSettings()
+		if (err == nil) != tc.ok || (tc.ok && (s.MaxRate != tc.wantRate || s.AccountDaily != tc.wantDaily || s.Relay != (tc.listen != ""))) {
+			t.Errorf("%+v: %+v, %v", tc, s, err)
+		}
+	}
+}

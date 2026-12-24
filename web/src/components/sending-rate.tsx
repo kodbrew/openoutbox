@@ -1,15 +1,37 @@
-import type { ReactNode } from 'react'
-import { Info, TriangleAlert } from 'lucide-react'
-import type { Sending, SendingLimit } from '@/lib/types'
+import { useState, type FormEvent, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { Info, Pencil, RotateCcw, TriangleAlert } from 'lucide-react'
+import { ApiError, put } from '@/lib/api'
+import { AdminOnly } from '@/lib/session'
+import type { Sending, SendingLimit, SendingLimits as Limits } from '@/lib/types'
 import { dateTime, number, relative } from '@/lib/format'
+import { Confirm } from './confirm'
 import { sendStateLabel } from './status'
-import { Note, Panel, PanelHeader } from './ui/misc'
+import { Button } from './ui/button'
+import { Dialog } from './ui/dialog'
+import { Field, Input } from './ui/field'
+import { Badge, ErrorNote, Note, Panel, PanelHeader, Segmented } from './ui/misc'
 
 type Kind = 'rate' | 'daily'
 
 const texts = {
-  rate: { title: 'Per second', unit: '/ s', env: 'OPENOUTBOX_MAX_RATE' },
-  daily: { title: 'Per 24 hours', unit: '/ 24 h', env: 'OPENOUTBOX_ACCOUNT_DAILY' },
+  rate: {
+    title: 'Per second',
+    unit: '/ s',
+    env: 'OPENOUTBOX_MAX_RATE',
+    dialog: 'Limit per second',
+    field: 'Recipients per second',
+    hint: 'From 0.1 to 10,000, for queue and relay together.',
+  },
+  daily: {
+    title: 'Per 24 hours',
+    unit: '/ 24 h',
+    env: 'OPENOUTBOX_ACCOUNT_DAILY',
+    dialog: 'Limit per 24 hours',
+    field: 'Recipients per rolling 24 hours',
+    hint: 'A whole number from 10 to 100,000,000, for queue and relay together.',
+  },
 }
 
 /** Up to two decimals: a small rate may be a fraction. */
@@ -18,12 +40,185 @@ const amount = (n: number) => number(Math.round(n * 100) / 100)
 /** Why the applied value is what it is, in one sentence. */
 export function limitReason(kind: Kind, l: SendingLimit, sesSender: boolean): string {
   const env = texts[kind].env
+  if (l.source === 'manual') {
+    if (l.capped) return 'The manual value is above the SES limit, so the SES limit applies.'
+    if (sesSender && l.ses === null && !l.ses_unlimited) return 'The SES limit was never read: the manual value is used as it is.'
+    return 'Set by hand.'
+  }
   if (!sesSender) return l.source === 'fixed' ? 'Mail is not sent through SES: a fixed rate.' : `Mail is not sent through SES: ${env} applies.`
   if (l.source === 'not_read') return 'The SES limit was never read: 1 per second until it is.'
   if (l.source === 'ses') return l.ses_unlimited ? 'SES sets no daily limit for this account.' : 'The SES limit, as it is.'
   if (kind === 'daily') return `The SES limit was never read: ${env} applies until it is.`
   if (l.ses === null) return `The SES limit was never read: ${env} is used as it is.`
   return l.capped ? `${env} is above the SES limit, so the SES limit applies.` : `Set by ${env}.`
+}
+
+/** The number a person typed, or null: digit groups are accepted ("50,000"), everything else is for the server to refuse. */
+export function parseLimit(text: string): number | null {
+  const t = text.trim().replace(/,(?=\d{3}(\D|$))/g, '')
+  return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null
+}
+
+/** What the form says about a value that can be saved but does not apply as typed; null: nothing. */
+export function limitWarning(kind: Kind, l: SendingLimit, value: number | null): string | null {
+  if (value === null || l.ses === null || value <= l.ses) return null
+  return `SES allows this account ${amount(l.ses)} ${texts[kind].unit}. ${amount(l.ses)} applies until SES raises it; then up to ${amount(value)}.`
+}
+
+const save = (kind: Kind, value: number | string | null, revision: number) => put<{ limits: Limits }>(`/sending/limits/${kind}`, { value, revision })
+
+function useSaved() {
+  const qc = useQueryClient()
+  return {
+    /** Shows the saved limits at once; the next refresh brings the rest. */
+    apply: (limits: Limits) => {
+      qc.setQueryData<Sending>(['sending'], (s) => s && { ...s, limits })
+      return qc.invalidateQueries({ queryKey: ['sending'] })
+    },
+    /** After a conflict: the current limits. */
+    reload: async () => {
+      await qc.refetchQueries({ queryKey: ['sending'] })
+      return qc.getQueryData<Sending>(['sending'])?.limits
+    },
+  }
+}
+
+/** The fields of the dialog: automatic or manual, and the number. */
+export function LimitFields({
+  kind,
+  l,
+  mode,
+  onMode,
+  text,
+  onText,
+  error,
+}: {
+  kind: Kind
+  l: SendingLimit
+  mode: 'auto' | 'manual'
+  onMode: (m: 'auto' | 'manual') => void
+  text: string
+  onText: (t: string) => void
+  error?: string
+}) {
+  const t = texts[kind]
+  const warning = mode === 'manual' ? limitWarning(kind, l, parseLimit(text)) : null
+  return (
+    <>
+      <Segmented
+        aria-label={t.dialog}
+        value={mode}
+        onChange={onMode}
+        className="flex [&_button]:h-10 [&_button]:flex-1 sm:[&_button]:h-8"
+        options={[
+          { value: 'auto', label: 'Automatic (SES)' },
+          { value: 'manual', label: 'Manual' },
+        ]}
+      />
+      {mode === 'auto' ? (
+        <p className="text-[13.5px] text-ink-2">
+          {kind === 'rate' && l.setting !== null
+            ? `OPENOUTBOX_MAX_RATE (${amount(l.setting)} ${t.unit}) applies, never above the SES limit.`
+            : 'The SES limit applies as it is, and follows SES when it changes.'}
+        </p>
+      ) : (
+        <>
+          <Field label={t.field} hint={t.hint} error={error}>
+            {(id) => (
+              <Input
+                id={id}
+                className="h-10 text-base sm:h-9 sm:text-sm"
+                inputMode="decimal"
+                autoComplete="off"
+                required
+                aria-invalid={!!error}
+                value={text}
+                onChange={(e) => onText(e.target.value)}
+              />
+            )}
+          </Field>
+          {!error && warning && (
+            <Note tone="amber" icon={<TriangleAlert />} title="Above the SES limit">
+              {warning}
+            </Note>
+          )}
+        </>
+      )}
+    </>
+  )
+}
+
+function LimitDialog({ kind, s, onClose }: { kind: Kind; s: Sending; onClose: () => void }) {
+  const l = s.limits[kind]
+  const { apply, reload } = useSaved()
+  const [mode, setMode] = useState<'auto' | 'manual'>(l.manual === null ? 'auto' : 'manual')
+  const [text, setText] = useState(l.manual === null ? '' : String(l.manual))
+  // The revision the person sees: a change by someone else meanwhile is refused, not overwritten.
+  const [revision, setRevision] = useState(s.limits.revision)
+  const [err, setErr] = useState<unknown>(null)
+  const [busy, setBusy] = useState(false)
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setBusy(true)
+    setErr(null)
+    try {
+      await apply((await save(kind, mode === 'auto' ? null : (parseLimit(text) ?? text), revision)).limits)
+      toast.success('Limit saved')
+      onClose()
+    } catch (e) {
+      setErr(e)
+      if (e instanceof ApiError && e.code === 'concurrent_change') {
+        const now = await reload()
+        if (now) setRevision(now.revision)
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+  const code = err instanceof ApiError ? err.code : ''
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={texts[kind].dialog}
+      description="Applies on every replica within about a second. To stop sending, use Pause all sending."
+      footer={
+        <>
+          <Button className="h-10 sm:h-9" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button className="h-10 sm:h-9" variant="primary" type="submit" form="limit-form" loading={busy}>
+            Save
+          </Button>
+        </>
+      }
+    >
+      <form id="limit-form" noValidate onSubmit={submit} className="space-y-4">
+        {code === 'concurrent_change' ? (
+          <Note tone="amber" icon={<TriangleAlert />} title="Someone changed the limits meanwhile">
+            Nothing was saved. This limit is now {l.manual === null ? 'automatic' : `${amount(l.manual)} ${texts[kind].unit}`}. Save again to replace it.
+          </Note>
+        ) : (
+          code !== 'invalid_limit' && <ErrorNote error={err} />
+        )}
+        <LimitFields
+          kind={kind}
+          l={l}
+          mode={mode}
+          onMode={(m) => {
+            setMode(m)
+            setErr(null)
+          }}
+          text={text}
+          onText={(t) => {
+            setText(t)
+            setErr(null)
+          }}
+          error={code === 'invalid_limit' ? (err as ApiError).message.replace(/^./, (c) => c.toUpperCase()) + '.' : undefined}
+        />
+      </form>
+    </Dialog>
+  )
 }
 
 function Row({ label, children }: { label: ReactNode; children: ReactNode }) {
@@ -38,11 +233,16 @@ function Row({ label, children }: { label: ReactNode; children: ReactNode }) {
 function LimitCard({ kind, s }: { kind: Kind; s: Sending }) {
   const l = s.limits[kind]
   const t = texts[kind]
+  const { apply } = useSaved()
+  const [open, setOpen] = useState<'edit' | 'reset' | null>(null)
   const unread = s.ses_sender && l.read_at === null
   return (
     <div className="space-y-3 px-4 py-4 text-[13.5px]" data-limit={kind} data-source={l.source}>
       <div>
-        <h3 className="text-[13px] font-medium">{t.title}</h3>
+        <h3 className="flex flex-wrap items-center gap-2 text-[13px] font-medium">
+          {t.title}
+          <Badge tone={l.manual === null ? 'neutral' : 'accent'}>{l.manual === null ? 'Automatic' : 'Manual'}</Badge>
+        </h3>
         <p className="mt-1 tabular">
           <span className="text-[22px] font-semibold">{l.applied === null ? 'No limit' : amount(l.applied)}</span>
           {l.applied !== null && <span className="text-muted"> {t.unit}</span>}
@@ -57,34 +257,56 @@ function LimitCard({ kind, s }: { kind: Kind; s: Sending }) {
       )}
       <dl className="divide-y divide-rule border-y border-rule">
         <Row label="SES limit">{l.ses_unlimited ? 'No limit' : l.ses === null ? 'Not read' : `${amount(l.ses)} ${t.unit}`}</Row>
+        <Row label="Manual value">{l.manual === null ? 'None' : `${amount(l.manual)} ${t.unit}`}</Row>
         {kind === 'rate' && l.setting !== null && (
-          <Row label="Environment setting">
+          <Row label="OPENOUTBOX_MAX_RATE">
             {amount(l.setting)} {t.unit}
           </Row>
         )}
         {kind === 'rate' && (
           <Row label="Now">
-            {s.state === 'normal' ? (
-              `${amount(s.rate_now)} ${t.unit}`
-            ) : (
-              <>
-                {amount(s.rate_now)} {t.unit} <span className="text-muted">· {sendStateLabel[s.state].toLowerCase()}</span>
-              </>
-            )}
+            {amount(s.rate_now)} {t.unit}
+            {s.state !== 'normal' && <span className="text-muted"> · {sendStateLabel[s.state].toLowerCase()}</span>}
           </Row>
         )}
         {s.relay_enabled && (
-          <Row label="Queue and relay share it">
-            {l.queue === null ? 'No limit' : amount(l.queue)} <span className="text-muted">and</span> {amount(l.relay)}
+          <Row label="Queue / relay">
+            {l.queue === null ? 'No limit' : amount(l.queue)} <span className="text-muted">/</span> {amount(l.relay)}
           </Row>
         )}
         {s.ses_sender && <Row label="Read from SES">{l.read_at ? <span title={dateTime(l.read_at)}>{relative(l.read_at)}</span> : 'Never'}</Row>}
       </dl>
+      <AdminOnly>
+        <div className="flex flex-wrap gap-2">
+          <Button className="h-10 sm:h-9" onClick={() => setOpen('edit')} aria-label={`Change the limit ${t.title.toLowerCase()}`}>
+            <Pencil /> Change
+          </Button>
+          {l.manual !== null && (
+            <Button className="h-10 sm:h-9" variant="ghost" onClick={() => setOpen('reset')}>
+              <RotateCcw /> Back to automatic
+            </Button>
+          )}
+        </div>
+      </AdminOnly>
+      {open === 'edit' && <LimitDialog kind={kind} s={s} onClose={() => setOpen(null)} />}
+      <Confirm
+        open={open === 'reset'}
+        onOpenChange={(o) => !o && setOpen(null)}
+        title={`${t.dialog}: back to automatic?`}
+        description={
+          kind === 'rate' && l.setting !== null
+            ? `The manual value is removed, and OPENOUTBOX_MAX_RATE (${amount(l.setting)} ${t.unit}) applies, never above the SES limit.`
+            : 'The manual value is removed, and the SES limit applies.'
+        }
+        confirmLabel="Back to automatic"
+        success="The limit is automatic again"
+        onConfirm={async () => apply((await save(kind, null, s.limits.revision)).limits)}
+      />
     </div>
   )
 }
 
-/** The two sending limits: what SES allows, what applies, why, and when SES was last read. */
+/** The two sending limits: what SES allows, what an admin set, what applies and why, and when SES was last read. */
 export function SendingLimits({ s }: { s: Sending }) {
   return (
     <Panel className="lg:col-span-2">

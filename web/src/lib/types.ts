@@ -312,10 +312,12 @@ export interface SendingLimit {
   /** The account's value; null: never read, or no limit (ses_unlimited). */
   ses: number | null
   ses_unlimited: boolean
+  /** The value an admin set; null: automatic. */
+  manual: number | null
   /** The value from the environment. */
   setting: number | null
   applied: number | null
-  source: 'ses' | 'setting' | 'not_read' | 'fixed'
+  source: 'manual' | 'ses' | 'setting' | 'not_read' | 'fixed'
   /** The source's value is above the account's, so the account's applies. */
   capped: boolean
   queue: number | null
@@ -323,6 +325,13 @@ export interface SendingLimit {
   read_at: string | null
   /** A read after read_at failed. */
   failed_at: string | null
+}
+
+export interface SendingLimits {
+  /** Goes up with every manual change; a change names the one it was made on. */
+  revision: number
+  rate: SendingLimit
+  daily: SendingLimit
 }
 
 export interface Sending {
@@ -337,7 +346,7 @@ export interface Sending {
   relay_enabled: boolean
   /** Recipients per second at this moment: lower than the applied rate while warming up, 0 while paused. */
   rate_now: number
-  limits: { rate: SendingLimit; daily: SendingLimit }
+  limits: SendingLimits
   usage: {
     app_sent_24h: number
     relay_sent_24h: number

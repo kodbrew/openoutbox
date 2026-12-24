@@ -81,8 +81,8 @@ Swarm's routing mesh publishes a port on every node and every address: `127.0.0.
 
 - Set `OPENOUTBOX_SENDER=ses` and prepare the account: [AWS setup](/aws-setup/).
 - Set the event queue (`OPENOUTBOX_SES_CONFIG_SET`, `OPENOUTBOX_SQS_QUEUE_URL`). Without it, bounces are not suppressed and the [reputation gate](/concepts/reputation/) does not run.
-- Allow `ses:GetAccount` (it is in the [documented policy](/aws-setup/)). The sending rate and the 24-hour quota come from SES. Without the permission, sending stays at 1 per second unless `OPENOUTBOX_MAX_RATE` is set.
-- Does something else send through the same SES account? Set `OPENOUTBOX_MAX_RATE` below the account's rate and leave room for it. See [Sending pauses again and again](/concepts/ses-limits/#sending-pauses-again-and-again).
+- Allow `ses:GetAccount` (it is in the [documented policy](/aws-setup/)). The sending rate and the 24-hour quota come from SES. Without the permission, sending stays at 1 per second unless a manual rate or `OPENOUTBOX_MAX_RATE` is set.
+- Does something else send through the same SES account? Set a manual rate below the account's under **Sending and limits** (or `OPENOUTBOX_MAX_RATE`) and leave room for it. Do the same if sending pauses for 60 seconds again and again: 12 on an account with 14 is a good start. See [Sending pauses again and again](/concepts/ses-limits/#sending-pauses-again-and-again).
 
 ## Data retention
 

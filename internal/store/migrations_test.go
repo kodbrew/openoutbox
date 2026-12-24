@@ -165,7 +165,7 @@ func TestMigrationKeepsReadyDomains(t *testing.T) {
 	}
 }
 
-// 00027: a rolling update. The row keeps its pause and quota, the rate counts as never read until the new leader reads
+// 00027 and 00028: a rolling update. The row keeps its pause and quota, the rate counts as never read until the new leader reads
 // it, and the statements of the release before still work next to the new one's without losing the new values.
 func TestMigrationSESRateDuringARollingUpdate(t *testing.T) {
 	ctx := context.Background()
@@ -191,12 +191,13 @@ func TestMigrationSESRateDuringARollingUpdate(t *testing.T) {
 	st := store.New(pool, []byte("test-pepper-test-pepper-test-pep"))
 	row, err := st.ReadSendControl(ctx)
 	if err != nil || row.State != "paused" || row.Cooldown != time.Minute || row.AccountMax24h != 70000 || row.AccountMaxRate != 0 ||
+		row.ManualRate != 0 || row.ManualDaily != 0 || row.LimitsRevision != 0 ||
 		!row.AccountRateReadAt.IsZero() || !row.AccountFailedAt.IsZero() {
 		t.Fatalf("after the migration: %+v, %v", row, err)
 	}
 	now := time.Now()
 	if _, err := st.UpdateSendControl(ctx, time.Second, func(r *store.SendControl) error {
-		r.AccountMaxRate, r.AccountRateReadAt = 14, now
+		r.AccountMaxRate, r.AccountRateReadAt, r.ManualRate, r.ManualDaily, r.LimitsRevision = 14, now, 5, 20000, 2
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -204,7 +205,8 @@ func TestMigrationSESRateDuringARollingUpdate(t *testing.T) {
 	if _, err := pool.Exec(ctx, oldUpdate, "paused", 120000, 70000.0); err != nil { // a replica of the old release
 		t.Fatal(err)
 	}
-	if row, err = st.ReadSendControl(ctx); err != nil || row.AccountMaxRate != 14 || row.Cooldown != 2*time.Minute || row.AccountRateReadAt.IsZero() {
+	if row, err = st.ReadSendControl(ctx); err != nil || row.AccountMaxRate != 14 || row.Cooldown != 2*time.Minute || row.AccountRateReadAt.IsZero() ||
+		row.ManualRate != 5 || row.ManualDaily != 20000 || row.LimitsRevision != 2 {
 		t.Fatalf("after a write of the old release: %+v, %v", row, err)
 	}
 }

@@ -24,17 +24,21 @@ type SendControl struct {
 	AccountMaxRate    float64 // recipients per second
 	AccountRateReadAt time.Time
 	AccountFailedAt   time.Time // the last read that failed for at least one of the two
+	// An admin's own limits: 0 = automatic. LimitsRevision goes up with every change of them.
+	ManualRate     float64 // recipients per second
+	ManualDaily    float64 // recipients per rolling 24 hours
+	LimitsRevision int64
 }
 
 const sendControlCols = `state, resume_at, warm_start, cooldown_ms, changed_at, manual_by, manual_reason, account_max24h, account_read_at,
-	account_max_rate, account_rate_read_at, account_failed_at`
+	account_max_rate, account_rate_read_at, account_failed_at, coalesce(manual_rate, 0), coalesce(manual_daily, 0), limits_revision`
 
 func scanSendControl(row pgx.Row) (SendControl, error) {
 	var c SendControl
 	var resume, warm, readAt, rateAt, failedAt *time.Time
 	var cooldownMS int64
 	if err := row.Scan(&c.State, &resume, &warm, &cooldownMS, &c.ChangedAt, &c.ManualBy, &c.ManualReason, &c.AccountMax24h, &readAt,
-		&c.AccountMaxRate, &rateAt, &failedAt); err != nil {
+		&c.AccountMaxRate, &rateAt, &failedAt, &c.ManualRate, &c.ManualDaily, &c.LimitsRevision); err != nil {
 		return SendControl{}, err
 	}
 	c.Cooldown = time.Duration(cooldownMS) * time.Millisecond
@@ -89,10 +93,12 @@ func (s *Store) UpdateSendControl(ctx context.Context, lockTimeout time.Duration
 	if err := tx.QueryRow(ctx, `UPDATE send_control SET state = $1, resume_at = $2, warm_start = $3, cooldown_ms = $4,
 			changed_at = CASE WHEN state = $1 THEN changed_at ELSE clock_timestamp() END,
 			manual_by = $5, manual_reason = $6, account_max24h = $7, account_read_at = $8,
-			account_max_rate = $9, account_rate_read_at = $10, account_failed_at = $11
+			account_max_rate = $9, account_rate_read_at = $10, account_failed_at = $11,
+			manual_rate = nullif($12::float8, 0), manual_daily = nullif($13::float8, 0), limits_revision = $14
 		WHERE id = 1 RETURNING changed_at`,
 		c.State, nullTime(c.ResumeAt), nullTime(c.WarmStart), c.Cooldown.Milliseconds(), c.ManualBy, c.ManualReason,
-		c.AccountMax24h, nullTime(c.AccountReadAt), c.AccountMaxRate, nullTime(c.AccountRateReadAt), nullTime(c.AccountFailedAt)).Scan(&c.ChangedAt); err != nil {
+		c.AccountMax24h, nullTime(c.AccountReadAt), c.AccountMaxRate, nullTime(c.AccountRateReadAt), nullTime(c.AccountFailedAt),
+		c.ManualRate, c.ManualDaily, c.LimitsRevision).Scan(&c.ChangedAt); err != nil {
 		return SendControl{}, err
 	}
 	return c, tx.Commit(ctx)

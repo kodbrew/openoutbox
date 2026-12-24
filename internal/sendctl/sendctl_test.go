@@ -302,3 +302,75 @@ func TestRateChangeKeepsTheSharedState(t *testing.T) {
 		t.Fatalf("a rate change ended a manual pause: %+v", c)
 	}
 }
+
+// A manual value reaches the other replica at runtime, a change made on an outdated view is refused, and going back to
+// automatic brings the account's value back. The sending state does not move.
+func TestSetManual(t *testing.T) {
+	a, b, _, _ := replicas(t)
+	ctx := context.Background()
+	now := time.Now()
+	if err := a.RefreshAccount(ctx, fakeAccount{daily: 50000, rate: 14}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Throttle(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	rev := func() *int64 { r := current(t, a).LimitsRevision; return &r }
+	v := func(f float64) *float64 { return &f }
+	seen := rev()
+	if _, _, err := a.SetManual(ctx, now, sendctl.LimitRate, v(5), seen); err != nil {
+		t.Fatal(err)
+	}
+	row, c, err := b.Current(ctx, now)
+	if err != nil || settings.Rate(row).Applied != 5 || settings.Daily(row).Applied != 50000 || c.State != limiter.Paused {
+		t.Fatalf("the other replica: %+v %+v %v", row, c, err)
+	}
+	// A second admin saves on the same view: nothing is written, not even for the other limit.
+	if _, _, err := b.SetManual(ctx, now, sendctl.LimitDaily, v(1000), seen); !errors.Is(err, sendctl.ErrLimitsChanged) {
+		t.Fatalf("an outdated change: %v", err)
+	}
+	if row = current(t, b); row.ManualDaily != 0 || row.ManualRate != 5 {
+		t.Fatalf("after the refused change: %+v", row)
+	}
+	if _, _, err := b.SetManual(ctx, now, sendctl.LimitDaily, v(1000), rev()); err != nil {
+		t.Fatal(err)
+	}
+	// SES goes below the manual rate, and back.
+	for _, tc := range []struct{ ses, want float64 }{{3, 3}, {14, 5}} {
+		if err := a.RefreshAccount(ctx, fakeAccount{daily: 50000, rate: tc.ses}, now); err != nil {
+			t.Fatal(err)
+		}
+		if l := settings.Rate(current(t, b)); l.Applied != tc.want || l.Manual != 5 {
+			t.Fatalf("SES at %v: %+v", tc.ses, l)
+		}
+	}
+	before, after, err := a.SetManual(ctx, now, sendctl.LimitRate, nil, rev())
+	if err != nil || before.ManualRate != 5 || after.ManualRate != 0 {
+		t.Fatalf("back to automatic: %+v %+v %v", before, after, err)
+	}
+	if row = current(t, b); settings.Rate(row).Applied != 14 || settings.Rate(row).Source != sendctl.SourceSES || settings.Daily(row).Applied != 1000 {
+		t.Fatalf("automatic again: %+v", row)
+	}
+	if _, _, err := a.SetManual(ctx, now, sendctl.LimitRate, v(math.NaN()), nil); !errors.Is(err, sendctl.ErrLimitValue) {
+		t.Fatalf("NaN: %v", err)
+	}
+}
+
+// Two admins save at the same time on the same view: exactly one wins.
+func TestSetManualAtOnce(t *testing.T) {
+	a, b, _, _ := replicas(t)
+	rev := current(t, a).LimitsRevision
+	errs := make(chan error, 2)
+	for i, s := range []*sendctl.Shared{a, b} {
+		go func() {
+			v := float64(i + 2)
+			s.LockTimeout = 5 * time.Second
+			_, _, err := s.SetManual(context.Background(), time.Now(), sendctl.LimitRate, &v, &rev)
+			errs <- err
+		}()
+	}
+	e1, e2 := <-errs, <-errs
+	if (e1 == nil) == (e2 == nil) || !errors.Is(errors.Join(e1, e2), sendctl.ErrLimitsChanged) {
+		t.Fatalf("errors %v, %v: want one winner", e1, e2)
+	}
+}
