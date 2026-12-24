@@ -20,7 +20,11 @@ Every piece of software that sends mail through OpenOutbox is an **application**
 | Default display name | The name used when a request's From, or an SMTP message's `From` header, has no name. |
 | Reply-To mode | Which Reply-To addresses requests may set: `any`, `sender_domains` (default), `domains` or `none`. |
 
-The default From, the display name and the Reply-To mode are set in the admin UI (the application's page) or with the
+A display name is sent only when the encoded `From` value fits 320 characters; a longer one goes out as the bare
+address. Letters such as `ş` or `é` take six characters each when encoded, so keep a name with many of them under about
+35 characters.
+
+The default From, the display name (also with [`admin app-from-name`](/admin-commands/)) and the Reply-To mode are set in the admin UI (the application's page) or with the
 admin API (`PATCH /admin/api/apps/<slug>`), and every change is in the audit log.
 
 ![The Applications page: four applications (accounts, billing, newsletter and shop) with their sender addresses, hourly and daily limits, highest priority and 24-hour reputation. Newsletter is marked stopped.](/screenshots/applications-list.webp)

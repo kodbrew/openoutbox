@@ -169,13 +169,16 @@ func checkReplyTo(a *store.App) error {
 // maxFromName is the longest display name, as the send API allows.
 const maxFromName = 100
 
+// ValidFromName reports whether name can be an application's default display name: one line of at most 100 characters.
+func ValidFromName(name string) bool {
+	return utf8.ValidString(name) && !strings.ContainsAny(name, "\r\n\x00") && utf8.RuneCountInString(name) <= maxFromName
+}
+
 // checkDefaultFrom: a default From address is a bare address the application's sender rules allow (not one reserved
 // for another application); the display name is one line of at most 100 characters. Only a changed value is checked,
 // so a rule removed later does not block other edits (sending from the default then fails with sender_not_allowed).
 func checkDefaultFrom(r *http.Request, tx *store.Store, before, a store.App) error {
-	if a.DefaultFromName != before.DefaultFromName &&
-		(!utf8.ValidString(a.DefaultFromName) || strings.ContainsAny(a.DefaultFromName, "\r\n\x00") ||
-			utf8.RuneCountInString(a.DefaultFromName) > maxFromName) {
+	if a.DefaultFromName != before.DefaultFromName && !ValidFromName(a.DefaultFromName) {
 		return newErr(http.StatusBadRequest, "invalid_default_from_name", "the display name is one line of at most %d characters", maxFromName)
 	}
 	if a.DefaultFrom == "" || a.DefaultFrom == before.DefaultFrom {

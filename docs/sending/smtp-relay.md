@@ -22,7 +22,8 @@ secret. See [SMTP submission](/sending/smtp-submission/) for how to turn the end
 
 ## Rules
 
-- The envelope sender and the `From` header must both be addresses the application's sender rules allow. For a null
+- The envelope sender and the `From` header must both be addresses the application's sender rules allow. The recipient
+  sees the `From` header as the client wrote it, name included; its domain must be verified in SES. For a null
   reverse-path (a bounce or an auto-reply), the `From` header is used.
 - There must be exactly one `From` header and at most one `Sender` header.
 - Every address in the `Reply-To`, `Mail-Reply-To` and `Mail-Followup-To` headers must pass the application's

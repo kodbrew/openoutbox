@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -242,5 +243,49 @@ func TestAutoMigrateRefusals(t *testing.T) {
 	t.Setenv("OPENOUTBOX_DB_POOLER", "1")
 	if _, _, _, err := openServeStore(t.Context(), cmdLogger()); err == nil || !strings.Contains(err.Error(), "direct database connection") {
 		t.Fatalf("with the pooler: %v", err)
+	}
+}
+
+// admin app-from-name sets, keeps and removes the default display name, and writes one audit row per change.
+func TestAdminAppFromName(t *testing.T) {
+	pool := testdb.New(t)
+	t.Setenv("OPENOUTBOX_DATABASE_URL", pool.Config().ConnString())
+	t.Setenv("OPENOUTBOX_TOKEN_PEPPER", strings.Repeat("a1", 32))
+	run := func(args ...string) error { return adminCmd(t.Context(), args, io.Discard) }
+	if err := run("app-create", "-app", "shop", "-name", "Shop", "-hourly-limit", "7"); err != nil {
+		t.Fatal(err)
+	}
+	state := func() (name string, hourly, audits int) {
+		t.Helper()
+		if err := pool.QueryRow(t.Context(), `SELECT default_from_name, hourly_limit,
+			(SELECT count(*) FROM audit_log WHERE action = 'app.update' AND actor = 'cli' AND target = 'shop') FROM apps WHERE slug = 'shop'`).
+			Scan(&name, &hourly, &audits); err != nil {
+			t.Fatal(err)
+		}
+		return name, hourly, audits
+	}
+	for i, c := range []struct {
+		set, want string
+		audits    int
+	}{{"Çiçek Okulları", "Çiçek Okulları", 1}, {" Çiçek Okulları ", "Çiçek Okulları", 1}, {"", "", 2}} {
+		if err := run("app-from-name", "-app", "shop", "-name", c.set); err != nil {
+			t.Fatal(err)
+		}
+		if name, hourly, audits := state(); name != c.want || hourly != 7 || audits != c.audits {
+			t.Fatalf("step %d: name %q, hourly limit %d, %d audit rows", i, name, hourly, audits)
+		}
+	}
+	for _, args := range [][]string{
+		{"app-from-name", "-app", "shop"},
+		{"app-from-name", "-app", "nobody", "-name", "x"},
+		{"app-from-name", "-app", "shop", "-name", "a\r\nBcc: x@example.com"},
+		{"app-from-name", "-app", "shop", "-name", strings.Repeat("ş", 101)},
+	} {
+		if err := run(args...); err == nil {
+			t.Errorf("%q: no error", args)
+		}
+	}
+	if name, _, audits := state(); name != "" || audits != 2 {
+		t.Fatalf("a refused change left name %q, %d audit rows", name, audits)
 	}
 }
