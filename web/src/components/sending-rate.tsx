@@ -323,7 +323,10 @@ function LimitCard({ kind, s }: { kind: Kind; s: Sending }) {
           try {
             await apply((await save(kind, null, reset ?? 0)).limits)
           } catch (e) {
-            if (e instanceof ApiError && e.code === 'concurrent_change') await reload()
+            if (e instanceof ApiError && e.code === 'concurrent_change') {
+              const now = await reload() // refused once; the page now shows the other person's value
+              if (now) setReset(now.revision)
+            }
             throw e
           }
         }}
