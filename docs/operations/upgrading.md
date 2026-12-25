@@ -30,14 +30,14 @@ Each release is published to GitHub Container Registry for `linux/amd64` and `li
 provenance attestation, and signed with cosign. There is no `latest` tag: pin a version.
 
 ```sh
-docker pull ghcr.io/kodbrew/openoutbox:0.2.1
+docker pull ghcr.io/kodbrew/openoutbox:0.3.0
 ```
 
 Check that an image was built by this repository's release workflow before you run it. This needs cosign v3 or later;
 v2 cannot read the signature format and reports "no signatures found".
 
 ```sh
-cosign verify ghcr.io/kodbrew/openoutbox:0.2.1 \
+cosign verify ghcr.io/kodbrew/openoutbox:0.3.0 \
   --certificate-identity-regexp '^https://github.com/kodbrew/openoutbox/.github/workflows/release-image.yml@refs/tags/v' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -143,10 +143,10 @@ Migrations `00021` to `00024` change nothing for existing applications until an 
 - **Test email.** Admins can send test emails from the panel (at most 5 per admin per hour). They are live mail and
   count against the application's limits and reputation like its own.
 
-### Upgrading to the release with the SES sending rate
+### Upgrading from 0.2.x to 0.3.0
 
-Migration `00027` adds the SES account's sending rate to the shared state, and `00028` the limits an admin sets by hand. Run `openoutbox migrate` first, as always:
-replicas of the release before keep working next to the new schema.
+Migration `00027` adds the SES account's sending rate to the shared state, and `00028` the limits an admin sets by hand.
+Run `openoutbox migrate` first, as always: replicas of the release before keep working next to the new schema.
 
 - **The rate comes from SES.** Without `OPENOUTBOX_MAX_RATE`, the queue sent 12 recipients per second. Now queue and
   relay together send at the account's own rate, which may be higher or lower.
@@ -169,6 +169,8 @@ replicas of the release before keep working next to the new schema.
   number is ignored as before, now with a warning.
 - **Messages larger than the daily limit wait.** A message to more recipients than the queue's whole daily share stays
   queued until the limit is raised, and the others go on. Its page in the admin UI says why.
+- **Dashboards and alerts:** every replica now reports `queue.depth` and `sender.state`. Take the maximum over the
+  replicas, not the sum. See [Observability](/operations/observability/).
 - While replicas of both releases run, the old ones keep their own fixed rates. Keep the rolling update short, or set
   `OPENOUTBOX_MAX_RATE` below the account's rate until it is done.
 

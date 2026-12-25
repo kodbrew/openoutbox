@@ -9,7 +9,12 @@ has its own tag and may be released on its own; see [Releasing](docs/development
 
 ## [Unreleased]
 
-Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operations/upgrading.md#upgrading-to-the-release-with-the-ses-sending-rate).
+## [0.3.0] - 2026-12-25
+
+Server: the sending rate and the daily limit come from the SES account, and admins can set both by hand; a replica that
+hangs no longer stops the queue; the admin panel works on a phone. Upgrading from 0.2.x needs two migrations (`00027`,
+`00028`), and some settings work differently: read
+[Upgrading](docs/operations/upgrading.md#upgrading-from-02x-to-030) first. The SDKs do not change.
 
 ### Changed
 
@@ -73,7 +78,8 @@ Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operatio
   priority, and reads the day once. When a lookup is still too slow, the other priorities go on.
 - A message whose delivery event came before the sender had recorded it as sent now counts in the daily use.
 - When the database does not answer while a relayed message is recorded as sent, the mail server gets its `250` after 5
-  seconds at most, and the record is tried again for 5 minutes. Before, both waited without a limit.
+  seconds at most, and the record is tried again for 5 minutes, as long as the server runs. Before, both waited without a
+  limit.
 - The docs said that a message is never sent twice. OpenOutbox sends at least once: a call to SES that gets no answer
   within 30 seconds, or during which the process was frozen, is tried again, and SES may get the message twice. The
   behaviour did not change; see [Retries](docs/concepts/retries.md#at-least-once).
@@ -431,7 +437,8 @@ relay, per-application sender rules, limits and reputation stops, feedback throu
 retention, and OpenTelemetry. Image `ghcr.io/kodbrew/openoutbox:0.1.0`, multi-platform, signed with cosign, with an
 SBOM and a provenance attestation.
 
-[Unreleased]: https://github.com/kodbrew/openoutbox/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/kodbrew/openoutbox/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/kodbrew/openoutbox/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/kodbrew/openoutbox/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/kodbrew/openoutbox/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/kodbrew/openoutbox/compare/v0.2.0...v0.2.1

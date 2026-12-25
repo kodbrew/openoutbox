@@ -6,7 +6,7 @@ description: Run the published OpenOutbox image with the log sender, create an a
 
 This runs OpenOutbox on your machine with Docker, sets up an application in the admin panel, and queues a first message. It uses the `log` sender: mail is accepted, queued and logged, but never sent, so you need no AWS account. Plan for about ten minutes.
 
-You need Docker and `curl`. Nothing is cloned or built: the server is the published image `ghcr.io/kodbrew/openoutbox:0.2.0`, signed with cosign (see [verifying an image](/operations/upgrading/#released-images)).
+You need Docker and `curl`. Nothing is cloned or built: the server is the published image `ghcr.io/kodbrew/openoutbox:0.3.0`, signed with cosign (see [verifying an image](/operations/upgrading/#released-images)).
 
 ## 1. Start PostgreSQL
 
@@ -30,7 +30,7 @@ docker run -d --name openoutbox --network openoutbox --restart unless-stopped \
   -e OPENOUTBOX_DATABASE_URL='postgres://openoutbox:openoutbox@openoutbox-db:5432/openoutbox?sslmode=disable' \
   -e OPENOUTBOX_AUTO_MIGRATE=true \
   -e OPENOUTBOX_SENDER=log \
-  ghcr.io/kodbrew/openoutbox:0.2.0
+  ghcr.io/kodbrew/openoutbox:0.3.0
 ```
 
 On the first start, OpenOutbox:

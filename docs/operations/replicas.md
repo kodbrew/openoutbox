@@ -58,3 +58,13 @@ without the relay sets nothing aside for it, and the relay then answers `451` mo
 
 Use a direct connection for `migrate`. The service itself works through PgBouncer in transaction pooling mode (set
 `OPENOUTBOX_DB_POOLER=1`); it keeps no session state.
+
+Behind a pooler the replicas share its server connections. A replica that freezes in the middle of its transactions keeps
+those connections, and when it holds all of them the other replicas wait too. So limit how long a transaction may sit
+idle, with one of these:
+
+- in PostgreSQL, for OpenOutbox's own role: `ALTER ROLE openoutbox SET idle_in_transaction_session_timeout = '10s'`. It
+  applies to new connections;
+- in PgBouncer, for everything behind it: `idle_transaction_timeout = 10`.
+
+Do not make the pool very small either.

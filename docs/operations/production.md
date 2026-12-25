@@ -39,7 +39,8 @@ Losing the pepper means every API token, SMTP secret and sealed secret stops wor
 
 - Run `openoutbox migrate` as its own step before each upgrade, over a direct connection. `OPENOUTBOX_AUTO_MIGRATE=true` is convenient on a single machine; with several replicas, migrate once from one place. (Replicas that auto-migrate together take a lock and apply each migration once, but a separate step lets you watch it and roll back before any replica runs the new version.)
 - Use a strong password, and don't publish PostgreSQL's port beyond the machine or private network.
-- Behind PgBouncer in transaction pooling mode, set `OPENOUTBOX_DB_POOLER=1`.
+- Behind PgBouncer in transaction pooling mode, set `OPENOUTBOX_DB_POOLER=1` and a limit for idle transactions (see
+  [Replicas](/operations/replicas/)).
 
 ## Backups
 
