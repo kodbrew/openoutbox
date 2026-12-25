@@ -1,6 +1,6 @@
 // Package sendctl is the sending state shared by every replica (the send_control row): the leader's queue sender and
-// the SMTP relay obey one pause / warmup state, share the SES account's rate and its daily quota (limits.go), and pace
-// what they send together (pace.go).
+// the SMTP relay obey one pause / warmup state, share the SES account's rate and its daily quota (limits.go), and take
+// turns within that rate (pace.go).
 //
 // Failure rule: when the row cannot be read or locked, nothing is sent (the relay answers 451, the queue does not pick).
 package sendctl
@@ -36,8 +36,8 @@ type Shared struct {
 	Settings    Settings       // the environment's part of the limits
 	LockTimeout time.Duration  // longest wait for another replica's row lock (2s)
 	CacheFor    time.Duration  // a read is reused this long (1s)
+	SESTimeout  time.Duration  // longest wait for GetAccount (30s)
 	Log         *slog.Logger
-	Clock       func() time.Time // tests: the time the pacing uses instead of the database's
 
 	failure atomic.Pointer[string] // the account read failure last logged (RefreshAccount)
 
@@ -55,6 +55,13 @@ func (s *Shared) lockTimeout() time.Duration {
 		return s.LockTimeout
 	}
 	return 2 * time.Second
+}
+
+func (s *Shared) accountTimeout() time.Duration {
+	if s.SESTimeout > 0 {
+		return s.SESTimeout
+	}
+	return 30 * time.Second
 }
 
 func (s *Shared) cacheFor() time.Duration {
@@ -173,7 +180,9 @@ type AccountAPI interface {
 // own: one that SES does not give keeps its last value (or stays unread) and the other is stored. A failure is stored
 // with its time, returned, and logged once until it changes or a read goes well.
 func (s *Shared) RefreshAccount(ctx context.Context, api AccountAPI, now time.Time) error {
-	out, err := api.GetAccount(ctx, &sesv2.GetAccountInput{})
+	rctx, cancel := context.WithTimeout(ctx, s.accountTimeout())
+	out, err := api.GetAccount(rctx, &sesv2.GetAccountInput{})
+	cancel()
 	var rate, daily float64
 	if err == nil && out != nil && out.SendQuota != nil {
 		rate, daily = out.SendQuota.MaxSendRate, out.SendQuota.Max24HourSend
@@ -185,8 +194,11 @@ func (s *Shared) RefreshAccount(ctx context.Context, api AccountAPI, now time.Ti
 	if err == nil && !dailyOK {
 		err = errors.New("sendctl: GetAccount returned no 24-hour quota")
 	}
+	// The write has a time of its own: a call to SES that hung until its end must still be recorded.
+	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
 	var before store.SendControl
-	row, werr := s.Store.UpdateSendControl(ctx, s.lockTimeout(), func(r *store.SendControl) error {
+	row, werr := s.Store.UpdateSendControl(wctx, s.lockTimeout(), func(r *store.SendControl) error {
 		before = *r
 		if rateOK {
 			r.AccountMaxRate, r.AccountRateReadAt = rate, now
@@ -199,9 +211,14 @@ func (s *Shared) RefreshAccount(ctx context.Context, api AccountAPI, now time.Ti
 		}
 		return nil
 	})
-	if werr != nil {
-		s.logFailure(err, before, "")
-		return errors.Join(err, werr)
+	if werr != nil { // nothing changed: what was in force stays, as far as it can be read
+		err = errors.Join(err, werr)
+		if row, _, cerr := s.Current(wctx, time.Now()); cerr == nil {
+			s.logFailure(err, "the values were not stored: "+s.failureNote(false, row), &row)
+		} else {
+			s.logFailure(err, "the shared state cannot be read or written: nothing is sent", nil)
+		}
+		return err
 	}
 	s.remember(row, now)
 	if row.AccountMaxRate != before.AccountMaxRate || row.AccountMax24h != before.AccountMax24h {
@@ -210,7 +227,7 @@ func (s *Shared) RefreshAccount(ctx context.Context, api AccountAPI, now time.Ti
 			slog.String("event", "sender.account_quota"))
 	}
 	if err != nil {
-		s.logFailure(err, row, s.failureNote(rateOK, row))
+		s.logFailure(err, s.failureNote(rateOK, row), &row)
 		return err
 	}
 	s.failure.Store(nil)
@@ -229,16 +246,17 @@ func (s *Shared) failureNote(rateOK bool, row store.SendControl) string {
 	return "the rate was never read: the configured rate is used as it is"
 }
 
-func (s *Shared) logFailure(err error, row store.SendControl, note string) {
-	if err == nil {
-		return
-	}
+// logFailure logs one line per kind of failure; row is the state in force, nil when unknown.
+func (s *Shared) logFailure(err error, note string, row *store.SendControl) {
 	if last := s.failure.Swap(&note); last != nil && *last == note {
 		return // a retry of the same failure
 	}
-	l := s.Settings.Rate(row)
-	s.Log.Warn("ses account limits not read", obs.Err(err), slog.String("in_use", note), slog.Float64("rate", l.Applied),
-		slog.String("rate_source", string(l.Source)), slog.String("event", "sender.account_read_failed"))
+	attrs := []any{obs.Err(err), slog.String("in_use", note), slog.String("event", "sender.account_read_failed")}
+	if row != nil {
+		l := s.Settings.Rate(*row)
+		attrs = append(attrs, slog.Float64("rate", l.Applied), slog.String("rate_source", string(l.Source)))
+	}
+	s.Log.Warn("ses account limits not read", attrs...)
 }
 
 // RunAccountRefresh refreshes the account's limits every interval while leader() is true, first soon after leading.
@@ -257,13 +275,11 @@ func (s *Shared) RunAccountRefresh(ctx context.Context, api AccountAPI, leader f
 			if !leader() || now.Before(next) {
 				continue
 			}
-			rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			if err := s.RefreshAccount(rctx, api, now); err != nil {
+			if err := s.RefreshAccount(ctx, api, now); err != nil {
 				next = now.Add(time.Minute)
 			} else {
 				next = now.Add(interval)
 			}
-			cancel()
 		}
 	}
 }

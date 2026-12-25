@@ -2,6 +2,7 @@ package sendctl
 
 import (
 	"context"
+	"errors"
 	"math"
 	"time"
 
@@ -11,104 +12,73 @@ import (
 
 // Pacing keeps everything that goes to SES (the queue's leader, the relay on any replica, the relay's bounce reports)
 // within the account's rate, also inside a single second: SES answers a burst with a throttle, which costs a cooldown
-// and a warm-up. The send_pace row is the one place that knows what was just sent, so a leader change or a replica
-// with another configuration cannot add up to more. Two rules, for a message to n recipients:
-//
-//   - spacing: n recipients take n/rate seconds, and the next message waits until they are over;
-//   - window: any one second holds at most the account's rate. A message to more recipients than that cannot be split:
-//     it waits for an empty second and goes out alone.
+// and a warm-up. Every message books its start in the send_pace row (store.BookSend) and then waits for it in memory.
+// The booking is the turn: whoever asks first goes first, whatever its size, and nobody can take its place. The row is
+// the one place that knows what goes out when, so a leader change or a replica with another configuration cannot add
+// up to more.
 
-// paceWindow is the time SES's rate is counted over.
-const paceWindow = time.Second
-
-// paceTake records a send of n recipients at now and returns 0, or returns how long to wait and changes nothing that
-// matters. rate is the rate in force, window the most recipients one second may hold.
-func paceTake(p *store.SendPace, now time.Time, n int, rate, window float64) time.Duration {
-	total := paceForget(p, now)
-	wait := time.Duration(math.Ceil(owedAt(p, now, rate) / rate * float64(time.Second)))
-	for i, left := 0, total; left > 0 && float64(left+n) > math.Ceil(window); i++ {
-		left -= int(p.RecentN[i])
-		wait = max(wait, p.RecentAt[i].Add(paceWindow).Sub(now))
-	}
-	if wait > 0 {
-		return wait
-	}
-	paceAdd(p, now, n, rate)
-	return 0
-}
-
-// paceAdd records a send of n recipients at now, whether or not there was room.
-func paceAdd(p *store.SendPace, now time.Time, n int, rate float64) {
-	p.Owed = owedAt(p, now, rate) + float64(n)
-	p.LastAt = now
-	p.RecentAt, p.RecentN = append(p.RecentAt, now), append(p.RecentN, int32(n))
-}
-
-func owedAt(p *store.SendPace, now time.Time, rate float64) float64 {
-	if p.LastAt.IsZero() {
-		return 0
-	}
-	return max(0, p.Owed-max(0, now.Sub(p.LastAt).Seconds())*rate)
-}
-
-// paceForget drops the sends older than the window and returns the recipients of the rest. Times ahead of now (the
-// database's clock was set back) are dropped too.
-func paceForget(p *store.SendPace, now time.Time) int {
-	if p.LastAt.After(now.Add(paceWindow)) {
-		*p = store.SendPace{}
-	}
-	total, keep := 0, 0
-	for i, at := range p.RecentAt {
-		if now.Sub(at) < paceWindow {
-			p.RecentAt[keep], p.RecentN[keep] = at, p.RecentN[i]
-			total += int(p.RecentN[i])
-			keep++
-		}
-	}
-	p.RecentAt, p.RecentN = p.RecentAt[:keep], p.RecentN[:keep]
-	return total
-}
-
-// pausedWait is what a take answers while sending is paused: longer than any caller holds a message.
+// pausedWait is what Take answers while sending is paused: longer than any caller waits.
 const pausedWait = time.Minute
 
-// pace takes room for n recipients at the current rate, or says how long to wait.
-func (s *Shared) pace(ctx context.Context, now time.Time, n int) (time.Duration, error) {
-	row, c, err := s.Current(ctx, now)
-	if err != nil {
-		return 0, err
-	}
-	l := s.Settings.Rate(row)
-	rate := s.RateNow(row, c, now)
-	if rate <= 0 {
-		return pausedWait, nil
-	}
-	window := l.Applied
-	if usable(l.SES) {
-		window = l.SES
-	}
-	var wait time.Duration
-	err = s.Store.UpdateSendPace(ctx, s.lockTimeout(), func(at time.Time, p *store.SendPace) bool {
-		if s.Clock != nil {
-			at = s.Clock()
+// Take waits, at most maxWait, for the turn of a message to n recipients. It returns 0 when the message must go out
+// now. Otherwise it may not go out, nothing is booked for it, and the result says how far away its turn would be.
+func (s *Shared) Take(ctx context.Context, n int, maxWait time.Duration) (time.Duration, error) {
+	for until := time.Now().Add(maxWait); ; {
+		rate, second, err := s.paceRate(ctx)
+		if err != nil {
+			return 0, err
 		}
-		wait = paceTake(p, at, n, rate, window)
-		return wait == 0
-	})
-	return wait, err
+		if rate <= 0 {
+			return pausedWait, nil
+		}
+		wait, ok, err := s.book(ctx, n, rate, second, time.Until(until))
+		if err != nil || !ok || wait <= 0 {
+			return max(wait, 0), err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(wait):
+		}
+		// Sending may have been paused or slowed down meanwhile: then the old place is worth nothing.
+		if now, _, err := s.paceRate(ctx); err != nil || now >= rate {
+			return 0, err
+		}
+	}
 }
 
-// TakeQueue takes the account's room for a queued message to n recipients. It returns 0 when the message may go out
-// now, otherwise how long to wait before asking again. The queue's own share of the rate is the caller's limiter.
-func (s *Shared) TakeQueue(ctx context.Context, now time.Time, n int) (time.Duration, error) {
-	return s.pace(ctx, now, n)
+func (s *Shared) book(ctx context.Context, n int, rate, second float64, maxWait time.Duration) (time.Duration, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.lockTimeout())
+	defer cancel()
+	return s.Store.BookSend(ctx, store.Booking{N: n, Rate: rate, PerSecond: second, MaxWait: max(maxWait, 0)})
+}
+
+// paceRate is the total rate in force now and the most recipients one second may hold.
+func (s *Shared) paceRate(ctx context.Context) (rate, second float64, err error) {
+	now := time.Now()
+	row, c, err := s.Current(ctx, now)
+	if err != nil {
+		return 0, 0, err
+	}
+	rate = s.RateNow(row, c, now)
+	return rate, perSecond(rate, row.AccountMaxRate), nil
+}
+
+// perSecond is the most recipients any one second may hold at a rate. A fraction cannot be sent: 1.5 per second is two
+// in one second and one in the next. Where that would pass the account's own rate, the second holds only one.
+func perSecond(rate, ses float64) float64 {
+	second := math.Ceil(rate)
+	if usable(ses) {
+		second = min(second, ses)
+	}
+	return second
 }
 
 // relayBucket is the relay's row in rate_buckets.
 const relayBucket = "relay"
 
-// TakeRelay takes the relay's share of the rate and the account's room for a relay message to n recipients. When the
-// share is used up it returns false at once; the short wait for the account's room is at most maxWait.
+// TakeRelay takes the relay's share of the rate for a relay message to n recipients and waits, at most maxWait, for its
+// turn. When the share is used up it returns false at once.
 func (s *Shared) TakeRelay(ctx context.Context, n int, maxWait time.Duration) (bool, error) {
 	now := time.Now()
 	row, c, err := s.Current(ctx, now)
@@ -123,39 +93,43 @@ func (s *Shared) TakeRelay(ctx context.Context, n int, maxWait time.Duration) (b
 	if ok, err := s.Store.TakeTokens(ctx, relayBucket, n, share); err != nil || !ok {
 		return false, err
 	}
-	for until := now.Add(maxWait); ; {
-		wait, err := s.pace(ctx, time.Now(), n)
-		if err == nil && wait == 0 {
-			return true, nil
-		}
-		if err != nil || time.Now().Add(wait).After(until) {
-			_, terr := s.Store.TakeTokens(context.WithoutCancel(ctx), relayBucket, -n, share) // not used: give it back
-			if err == nil {
-				err = terr
+	rest, err := s.Take(ctx, n, maxWait)
+	if err == nil && rest == 0 {
+		return true, nil
+	}
+	_, terr := s.Store.TakeTokens(context.WithoutCancel(ctx), relayBucket, -n, share) // not used: give it back
+	return false, errors.Join(err, terr)
+}
+
+// reportTurn is how long a bounce report waits for one turn before it looks again, reportRest how long it rests while
+// there is no room today or sending is paused.
+const (
+	reportTurn = 30 * time.Second
+	reportRest = 5 * time.Second
+)
+
+// TakeReport waits until ctx ends for room for a bounce report of the relay to n recipients: its turn in the account's
+// rate, and room in the daily limit. The report uses the whole account's room, not the relay's share: it must not be
+// lost because the relay sent much today. The caller counts it with store.ReportSent.
+func (s *Shared) TakeReport(ctx context.Context, n int) error {
+	for {
+		now := time.Now()
+		row, _, err := s.Current(ctx, now)
+		if err == nil {
+			var used store.Usage
+			if used, err = s.Store.SentUsage(ctx, now); err == nil && float64(used.Total()+n) <= s.Settings.Daily(row).Applied {
+				var rest time.Duration
+				if rest, err = s.Take(ctx, n, reportTurn); err == nil && rest == 0 {
+					return nil
+				}
 			}
-			return false, err
 		}
 		select {
 		case <-ctx.Done():
-			return false, ctx.Err()
-		case <-time.After(wait):
+			return errors.Join(errors.New("sendctl: no room for the bounce report"), err)
+		case <-time.After(reportRest):
 		}
 	}
-}
-
-// Charge records a message to n recipients that goes out without waiting (a bounce report of the relay), so that the
-// queue and the relay make room for it.
-func (s *Shared) Charge(ctx context.Context, n int) error {
-	row, _, err := s.Current(ctx, time.Now())
-	if err != nil {
-		return err
-	}
-	rate := s.Settings.Rate(row).Applied
-	return s.Store.UpdateSendPace(ctx, s.lockTimeout(), func(at time.Time, p *store.SendPace) bool {
-		paceForget(p, at)
-		paceAdd(p, at, n, rate)
-		return true
-	})
 }
 
 // RateNow is the total rate the shared state allows at now: 0 while paused, the warm-up's rate, or the applied rate.

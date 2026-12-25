@@ -7,18 +7,25 @@ ALTER TABLE send_control ADD COLUMN account_max_rate double precision NOT NULL D
     ADD COLUMN account_rate_read_at timestamptz,
     ADD COLUMN account_failed_at timestamptz;
 
--- What was just handed to SES, by the queue and the relay on every replica, so that together they stay within the
--- account's rate in every single second, also when the leader changes. One row; every send updates it in a short
--- SELECT ... FOR UPDATE transaction (no session state: safe under PgBouncer transaction pooling).
+-- The places booked in the account's rate, by the queue and the relay on every replica: whoever asks first goes first,
+-- and together they stay within the rate in every single second, also when the leader changes. One row; every booking
+-- is one statement, so no replica can hold the row's lock while it is away.
 CREATE TABLE send_pace (
     id        smallint PRIMARY KEY CHECK (id = 1),
-    last_at   timestamptz,                             -- the last send
-    owed      double precision NOT NULL DEFAULT 0,     -- recipients still to be paid for at last_at, at the current rate
-    recent_at timestamptz[] NOT NULL DEFAULT '{}',     -- the sends of the last second, and their recipients
-    recent_n  integer[] NOT NULL DEFAULT '{}'
+    booked_at timestamptz[] NOT NULL DEFAULT '{}',     -- when each message starts, in order: the last second's and those ahead
+    booked_n  integer[] NOT NULL DEFAULT '{}'          -- its recipients
 );
 INSERT INTO send_pace (id) VALUES (1);
 
+-- The relay's bounce reports of the last 24 hours: mail that has no row in messages but counts for the daily limit.
+CREATE TABLE relay_reports (
+    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    sent_at    timestamptz NOT NULL DEFAULT now(),
+    recipients integer NOT NULL
+);
+CREATE INDEX relay_reports_sent_at ON relay_reports (sent_at);
+
 -- +goose Down
+DROP TABLE relay_reports;
 DROP TABLE send_pace;
 ALTER TABLE send_control DROP COLUMN account_max_rate, DROP COLUMN account_rate_read_at, DROP COLUMN account_failed_at;

@@ -124,44 +124,87 @@ func limiterConfig() limiter.Config {
 }
 
 // sendSettings is the environment's part of the sending limits (sendctl.Settings.Rate and Daily decide what applies).
-func sendSettings() (sendctl.Settings, error) {
-	s := sendctl.Settings{SES: env.Get("SENDER") == "ses", Relay: env.Get("SMTP_LISTEN") != "",
+// A limit that is not a number is left out, with a warning for the log. One of 0 or less is an error: earlier releases
+// stopped the queue with it, so taking it as "automatic" could release mail that was meant to wait. The settings
+// returned with an error have the automatic value in its place.
+func sendSettings() (s sendctl.Settings, warnings []string, err error) {
+	s = sendctl.Settings{SES: env.Get("SENDER") == "ses", Relay: env.Get("SMTP_LISTEN") != "",
 		RelayRate: env.Float("RELAY_RATE", 2), RelayDaily: env.Int("RELAY_DAILY", 5000)}
+	for _, name := range []string{"RELAY_RATE", "RELAY_DAILY"} {
+		_, _, _, ferr := env.Lookup(name)
+		err = errors.Join(err, ferr)
+	}
 	for _, v := range []struct {
 		name string
 		def  float64
 		dst  *float64
-	}{{"MAX_RATE", 0, &s.MaxRate}, {"ACCOUNT_DAILY", 50000, &s.AccountDaily}} {
+		stop string
+	}{
+		{"MAX_RATE", 0, &s.MaxRate, "remove the setting for the account's own rate, or pause sending in the panel"},
+		{"ACCOUNT_DAILY", 50000, &s.AccountDaily, "remove the setting for the account's own quota, or pause sending in the panel"},
+	} {
 		*v.dst = v.def
-		if raw := env.Get(v.name); raw != "" {
-			f, err := strconv.ParseFloat(raw, 64)
-			if err != nil || !(f > 0) || math.IsInf(f, 0) {
-				return s, fmt.Errorf("%s must be a number above 0, not %q", env.Name(v.name), raw)
-			}
+		raw, _, _, ferr := env.Lookup(v.name)
+		err = errors.Join(err, ferr)
+		if raw = strings.TrimSpace(raw); raw == "" {
+			continue
+		}
+		f, perr := strconv.ParseFloat(raw, 64)
+		switch {
+		case errors.Is(perr, strconv.ErrSyntax) || math.IsNaN(f) || math.IsInf(f, 1):
+			warnings = append(warnings, fmt.Sprintf("%s is not a number (%q): the automatic value is used", env.Name(v.name), raw))
+		case f <= 0:
+			err = errors.Join(err, fmt.Errorf("%s must be above 0, not %s: %s", env.Name(v.name), raw, v.stop))
+		default:
 			*v.dst = f
 		}
 	}
-	return s, nil
+	return s, warnings, err
 }
 
 // sharedControl is the send_control reader / writer.
-func sharedControl(st *store.Store, log *slog.Logger) (*sendctl.Shared, error) {
-	settings, err := sendSettings()
-	return &sendctl.Shared{Store: st, Limits: limiterConfig(), Settings: settings, Log: log}, err
+func sharedControl(st *store.Store, settings sendctl.Settings, log *slog.Logger) *sendctl.Shared {
+	return &sendctl.Shared{Store: st, Limits: limiterConfig(), Settings: settings, Log: log}
 }
 
-// chargedSender sends the relay's bounce reports: they go out at once, and the queue and the relay make room for them.
-type chargedSender struct {
+// operatorControl is sharedControl for a command: pausing must work whatever is wrong with the limits' settings, which
+// serve reports.
+func operatorControl(st *store.Store, log *slog.Logger) *sendctl.Shared {
+	settings, _, _ := sendSettings()
+	return sharedControl(st, settings, log)
+}
+
+// reportWait is how long a bounce report waits for room in the account's limits before it is given up.
+const reportWait = 6 * time.Hour
+
+// reportSender sends the relay's bounce reports within the account's limits: each waits for its turn, and is counted.
+type reportSender struct {
 	ses.Sender
 	ctl *sendctl.Shared
 	log *slog.Logger
+	one chan struct{} // capacity 1: the reports stand in line one at a time, so many bounces do not push mail back
 }
 
-func (c chargedSender) Send(ctx context.Context, m ses.Raw) (string, error) {
-	if err := c.ctl.Charge(ctx, len(m.To)); err != nil {
-		c.log.WarnContext(ctx, "bounce report not counted against the sending rate", obs.Err(err), slog.String("event", "relay.dsn_not_paced"))
+func (r reportSender) Send(ctx context.Context, m ses.Raw) (string, error) {
+	wctx, cancel := context.WithTimeout(ctx, reportWait)
+	defer cancel()
+	select {
+	case r.one <- struct{}{}:
+		defer func() { <-r.one }()
+	case <-wctx.Done():
+		return "", wctx.Err()
 	}
-	return c.Sender.Send(ctx, m)
+	if err := r.ctl.TakeReport(wctx, len(m.To)); err != nil {
+		return "", err
+	}
+	id, err := r.Sender.Send(ctx, m)
+	if err != nil {
+		return id, err
+	}
+	if cerr := r.ctl.Store.ReportSent(context.WithoutCancel(ctx), len(m.To)); cerr != nil {
+		r.log.WarnContext(ctx, "bounce report not counted against the daily limit", obs.Err(cerr), slog.String("event", "relay.dsn_not_counted"))
+	}
+	return id, nil
 }
 
 // openServeStore is serve's openStore: with OPENOUTBOX_AUTO_MIGRATE=true it applies pending migrations first (before
@@ -301,6 +344,13 @@ func serve(ctx context.Context) error {
 	}
 	metrics := obs.NewMetrics(tel.MeterProvider(), metricsPrefix)
 
+	settings, warnings, err := sendSettings() // before a migration: a wrong setting must not leave a half-done upgrade
+	if err != nil {
+		return err
+	}
+	for _, w := range warnings {
+		log.Warn(w, slog.String("event", "sender.setting_ignored"))
+	}
 	st, tokenPepper, closeDB, err := openServeStore(ctx, log, db.WithTracer(obs.DBTracer()))
 	if err != nil {
 		return err
@@ -343,10 +393,7 @@ func serve(ctx context.Context) error {
 		log.Warn("sending state changed", slog.String("from", string(from)), slog.String("to_state", string(to)), slog.String("event", "sender.state"))
 		metrics.State(context.Background(), string(to))
 	}
-	ctl, err := sharedControl(st, log)
-	if err != nil {
-		return err
-	}
+	ctl := sharedControl(st, settings, log)
 	limCfg.MaxRate = ctl.Settings.Rate(store.SendControl{}).Applied // until the first read of the shared state
 	lim := limiter.New(limCfg, time.Now())
 	metrics.State(ctx, string(limiter.Normal))
@@ -484,7 +531,7 @@ func serve(ctx context.Context) error {
 				}
 			}
 			smtpDomain, _ := env.String("SMTP_DOMAIN", "")
-			fb.DSN = &dsn.Notifier{Sender: chargedSender{Sender: sender, ctl: ctl, log: log}, Domains: doms, Log: log, ReportingMTA: smtpDomain}
+			fb.DSN = &dsn.Notifier{Sender: reportSender{Sender: sender, ctl: ctl, log: log, one: make(chan struct{}, 1)}, Domains: doms, Log: log, ReportingMTA: smtpDomain}
 			log.Info("relay delivery status notifications on", slog.String("event", "relay.dsn_start"),
 				slog.String("domains", strings.Join(slices.Sorted(maps.Keys(doms)), ",")))
 		}
@@ -834,10 +881,7 @@ func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		ctl, err := sharedControl(st, obs.NewLogger(os.Stdout, obs.ParseLevel(os.Getenv("LOG_LEVEL"))))
-		if err != nil {
-			return err
-		}
+		ctl := operatorControl(st, obs.NewLogger(os.Stdout, obs.ParseLevel(os.Getenv("LOG_LEVEL"))))
 		op := ctl.Pause
 		if args[0] == "resume" {
 			op = ctl.Resume
@@ -868,10 +912,7 @@ func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 			value = &v
 		}
 		return st.InTx(ctx, func(tx *store.Store) error {
-			ctl, err := sharedControl(tx, cmdLogger())
-			if err != nil {
-				return err
-			}
+			ctl := operatorControl(tx, cmdLogger())
 			limit := sendctl.LimitName(*name)
 			if limit != sendctl.LimitRate && limit != sendctl.LimitDaily {
 				return fmt.Errorf("-limit must be rate or daily, not %q", *name)

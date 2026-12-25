@@ -58,11 +58,15 @@ a random key.
 
 If a remote server bounces a relayed message after SES accepted it, the sender needs to learn about it. Either use SES
 email feedback forwarding on the domain, or list the domain in `OPENOUTBOX_DSN_DOMAINS` so OpenOutbox sends an RFC 3464
-bounce report itself. Use it only for domains without feedback forwarding.
+bounce report itself. Use it only for domains without feedback forwarding. Reports keep to the sending limits: one waits
+up to 6 hours for room or for the end of a pause. After that, or when the server stops meanwhile, it is not sent and the
+log has `relay.dsn_failed`.
 
 ## Settings
 
 `OPENOUTBOX_RELAY_DAILY` (default 5000 recipients per rolling 24 hours), `OPENOUTBOX_RELAY_RATE` (default 2 recipients
 per second), `OPENOUTBOX_DSN_DOMAINS`. See [Configuration](/configuration/). The relay gets at most half of each
-[sending limit](/concepts/ses-limits/#the-relay-s-share). Past its share it answers `451` at once; when only the queue is
-using the rate at that moment, it waits up to 5 seconds first.
+[sending limit](/concepts/ses-limits/#the-relay-s-share). Past its share it answers `451` at once. Within it, a
+message waits for its turn between the queue's messages, at most 5 seconds. A message to more recipients than the relay's
+whole daily share is refused with `554`, since it could never be sent; with `OPENOUTBOX_RELAY_DAILY=0` everything gets
+`451` instead.

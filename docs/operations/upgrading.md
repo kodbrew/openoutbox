@@ -163,8 +163,12 @@ replicas of the release before keep working next to the new schema.
   grows by `OPENOUTBOX_RELAY_DAILY` (5000 by default). With the relay on, its share is now at most half of each limit.
 - **Bulk waits at 80%.** Once the queue has used 80% of its daily share, bulk mail waits, and critical and
   transactional mail go on.
-- An `OPENOUTBOX_MAX_RATE` or `OPENOUTBOX_ACCOUNT_DAILY` that is not a number above 0 now stops the start. It was
-  replaced by the default without a word.
+- **`OPENOUTBOX_MAX_RATE=0` stops the start.** Before, a rate of 0 stopped the queue. If you used it for that, pause
+  sending in the admin UI or with `openoutbox admin pause`, then remove the setting; otherwise waiting mail would go out.
+  The same goes for any value of 0 or less, also of `OPENOUTBOX_ACCOUNT_DAILY`. The check runs before
+  `OPENOUTBOX_AUTO_MIGRATE` changes the database. A value that is not a number is ignored as before, now with a warning.
+- **Messages larger than the daily limit fail.** A message to more recipients than its whole daily share could never be
+  sent within the limit. In the queue it now fails with the reason, and the relay refuses it with `554`.
 - While replicas of both releases run, the old ones keep their own fixed rates. Keep the rolling update short, or set
   `OPENOUTBOX_MAX_RATE` below the account's rate until it is done.
 

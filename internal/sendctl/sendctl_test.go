@@ -123,6 +123,29 @@ func TestLockWaitIsBoundedAndFailsClosed(t *testing.T) {
 	}
 }
 
+// A replica vanishes in the middle of a change, holding the row: the others get it after a moment, not when TCP gives up.
+func TestVanishedReplicaLetsGoOfTheRow(t *testing.T) {
+	a, b, owner, _ := replicas(t)
+	b.LockTimeout = 0 // the service's own
+	locked, end := make(chan struct{}), make(chan struct{})
+	defer close(end)
+	go func() {
+		_, _ = owner.UpdateSendControl(context.Background(), time.Second, func(*store.SendControl) error {
+			close(locked)
+			<-end
+			return nil
+		})
+	}()
+	<-locked
+	start := time.Now()
+	if _, err := b.Throttle(context.Background(), time.Now()); err != nil {
+		t.Fatalf("after %s: %v", time.Since(start), err)
+	}
+	if row := current(t, a); row.State != string(limiter.Paused) {
+		t.Fatalf("state %q", row.State)
+	}
+}
+
 func TestUnreadableRowIsAnError(t *testing.T) {
 	a, _, owner, _ := replicas(t)
 	ctx := context.Background()
@@ -208,6 +231,48 @@ func TestRefreshAccountFailures(t *testing.T) {
 	}
 	if n := strings.Count(logs.String(), `"event":"sender.account_read_failed"`); n != 2 {
 		t.Fatalf("%d warnings, want one per state change (2)", n)
+	}
+}
+
+type hangingAccount struct{}
+
+func (hangingAccount) GetAccount(ctx context.Context, _ *sesv2.GetAccountInput, _ ...func(*sesv2.Options)) (*sesv2.GetAccountOutput, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A call to SES that never answers is recorded like any other failure.
+func TestRefreshAccountThatHangs(t *testing.T) {
+	a, b, _, _ := replicas(t)
+	a.SESTimeout = 100 * time.Millisecond
+	if err := a.RefreshAccount(context.Background(), hangingAccount{}, time.Now()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	if l := settings.Rate(current(t, b)); l.FailedAt.IsZero() {
+		t.Fatalf("the failure was not stored: %+v", l)
+	}
+}
+
+// When the result cannot be stored, the log says what is really in force.
+func TestRefreshAccountNotStored(t *testing.T) {
+	a, _, owner, logs := replicas(t)
+	ctx := context.Background()
+	if err := a.RefreshAccount(ctx, fakeAccount{daily: 50000, rate: 14}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := owner.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM send_control FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.RefreshAccount(ctx, fakeAccount{daily: 50000, rate: 20}, time.Now()); err == nil {
+		t.Fatal("a value that was not stored is not an error")
+	}
+	if got := logs.String(); !strings.Contains(got, `"event":"sender.account_read_failed"`) || !strings.Contains(got, `"rate":14,"rate_source":"ses"`) {
+		t.Fatalf("log = %s", got)
 	}
 }
 

@@ -63,24 +63,31 @@ func (s *Store) ReadSendControl(ctx context.Context) (SendControl, error) {
 	return scanSendControl(s.db.QueryRow(ctx, `SELECT `+sendControlCols+` FROM send_control WHERE id = 1`))
 }
 
-func setLockTimeout(ctx context.Context, tx pgx.Tx, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
-	_, err := tx.Exec(ctx, fmt.Sprintf(`SET LOCAL lock_timeout = '%dms'`, max(1, d.Milliseconds())))
+// rowHold ends a transaction that holds the send_control row and stopped talking (its replica vanished): without it the
+// row would stay locked for every replica until the TCP connection is given up. It is shorter than the callers' lock
+// timeout (2s), so whoever waits meanwhile gets the row.
+const rowHold = time.Second
+
+// boundRowLock limits the wait for a row's lock, and how long this transaction may hold one while idle. Both are
+// transaction scoped, safe under PgBouncer transaction pooling.
+func boundRowLock(ctx context.Context, tx pgx.Tx, wait time.Duration) error {
+	_, err := tx.Exec(ctx, `SELECT set_config('lock_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true)`,
+		millis(wait), millis(rowHold))
 	return err
 }
 
+func millis(d time.Duration) string { return fmt.Sprintf("%dms", max(1, d.Milliseconds())) }
+
 // UpdateSendControl locks the row, lets fn change it and writes it back, in one short transaction. lockTimeout bounds
-// the wait for another replica's lock (SET LOCAL: transaction scoped, safe under PgBouncer transaction pooling); a wait
-// past it is an error, and the caller fails closed. changed_at moves only when the state does.
+// the wait for another replica's lock; a wait past it is an error, and the caller fails closed. changed_at moves only
+// when the state does.
 func (s *Store) UpdateSendControl(ctx context.Context, lockTimeout time.Duration, fn func(*SendControl) error) (SendControl, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return SendControl{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := setLockTimeout(ctx, tx, lockTimeout); err != nil {
+	if err := boundRowLock(ctx, tx, lockTimeout); err != nil {
 		return SendControl{}, err
 	}
 	c, err := scanSendControl(tx.QueryRow(ctx, `SELECT `+sendControlCols+` FROM send_control WHERE id = 1 FOR UPDATE`))
@@ -104,44 +111,46 @@ func (s *Store) UpdateSendControl(ctx context.Context, lockTimeout time.Duration
 	return c, tx.Commit(ctx)
 }
 
-// SendPace is the send_pace row: what was just handed to SES, by every sender of the account.
-type SendPace struct {
-	LastAt   time.Time // the last send; zero: none yet
-	Owed     float64   // recipients still to be paid for at LastAt
-	RecentAt []time.Time
-	RecentN  []int32
+// Booking asks for a place in the account's rate for a message to N recipients.
+type Booking struct {
+	N         int
+	Rate      float64       // recipients per second in force
+	PerSecond float64       // the most recipients any one second may hold
+	MaxWait   time.Duration // a place later than this is not booked
+	Now       time.Time     // tests: the time to use instead of the database's
 }
 
-// UpdateSendPace locks the row, gives fn the row and the database's time (one clock for every replica, read once the
-// lock is held), and writes the row back when fn returns true. lockTimeout as in UpdateSendControl.
-func (s *Store) UpdateSendPace(ctx context.Context, lockTimeout time.Duration, fn func(now time.Time, p *SendPace) bool) error {
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return err
+// BookSend books the next free place, in the order of the calls, and returns how long it is until then (by the
+// database's clock, one for every replica). When that is more than MaxWait nothing is booked and ok is false. Two rules
+// decide the start:
+//
+//   - spacing: the message before takes its recipients/Rate seconds;
+//   - window: no second holds more than PerSecond. A message to more recipients than that cannot be split: the second
+//     before it stays empty, and it goes out alone.
+//
+// It is one statement, so the row is never locked while a replica is waited for: one that vanishes stops nobody.
+// Bookings more than a minute ahead mean that the database's clock was set back; they are dropped.
+func (s *Store) BookSend(ctx context.Context, b Booking) (wait time.Duration, ok bool, err error) {
+	var now *time.Time
+	if !b.Now.IsZero() {
+		now = &b.Now
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := setLockTimeout(ctx, tx, lockTimeout); err != nil {
-		return err
-	}
-	var p SendPace
-	var lastAt *time.Time
-	var now time.Time
-	if err := tx.QueryRow(ctx, `WITH p AS MATERIALIZED (SELECT last_at, owed, recent_at, recent_n FROM send_pace WHERE id = 1 FOR UPDATE)
-		SELECT last_at, owed, recent_at, recent_n, clock_timestamp() FROM p`).
-		Scan(&lastAt, &p.Owed, &p.RecentAt, &p.RecentN, &now); err != nil {
-		return err
-	}
-	if lastAt != nil {
-		p.LastAt = *lastAt
-	}
-	if !fn(now, &p) {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `UPDATE send_pace SET last_at = $1, owed = $2, recent_at = $3, recent_n = $4 WHERE id = 1`,
-		nullTime(p.LastAt), p.Owed, p.RecentAt, p.RecentN); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	var micros int64
+	err = s.db.QueryRow(ctx, `WITH p AS MATERIALIZED (SELECT booked_at, booked_n FROM send_pace WHERE id = 1 FOR UPDATE),
+		c AS MATERIALIZED (SELECT booked_at, booked_n, coalesce($5::timestamptz, clock_timestamp()) AS now FROM p), -- after the lock
+		r AS MATERIALIZED (SELECT u.at, u.n, u.i, sum(u.n) OVER (ORDER BY u.i DESC) AS held, u.i = max(u.i) OVER () AS last
+			FROM c, unnest(c.booked_at, c.booked_n) WITH ORDINALITY u(at, n, i) WHERE u.at < c.now + interval '1 minute'),
+		s AS MATERIALIZED (SELECT now, greatest(now,
+			(SELECT at + make_interval(secs => n / $2::float8) FROM r WHERE last),
+			(SELECT max(at) + interval '1 second' FROM r WHERE held + $1::int > $3::float8)) AS start FROM c),
+		b AS MATERIALIZED (SELECT now, start,
+			ARRAY(SELECT at FROM r WHERE at > start - interval '1 second' ORDER BY i) || start AS at,
+			ARRAY(SELECT n FROM r WHERE at > start - interval '1 second' ORDER BY i) || $1::int AS n FROM s),
+		u AS (UPDATE send_pace SET booked_at = b.at, booked_n = b.n FROM b
+			WHERE id = 1 AND b.start <= b.now + $4::bigint * interval '1 microsecond' RETURNING 1)
+		SELECT (extract(epoch FROM start - now) * 1000000)::bigint, EXISTS (SELECT 1 FROM u) FROM b`,
+		b.N, b.Rate, b.PerSecond, b.MaxWait.Microseconds(), now).Scan(&micros, &ok)
+	return time.Duration(micros) * time.Microsecond, ok, err
 }
 
 // Usage is what was handed to SES in a rolling 24 hours, in recipients, and when the oldest message of each kind leaves
@@ -162,13 +171,15 @@ func (u Usage) Frees() time.Time {
 	return u.AppFrees
 }
 
-// SentUsage counts the recipients handed to SES in the 24 hours before now, by kind.
+// SentUsage counts the recipients handed to SES in the 24 hours before now, by kind. The relay's bounce reports are relay mail.
 func (s *Store) SentUsage(ctx context.Context, now time.Time) (Usage, error) {
 	var u Usage
 	var app, relay *time.Time
-	err := s.db.QueryRow(ctx, `SELECT coalesce(sum(recipient_count) FILTER (WHERE kind = 'app'), 0), min(sent_at) FILTER (WHERE kind = 'app'),
-			coalesce(sum(recipient_count) FILTER (WHERE kind = 'relay'), 0), min(sent_at) FILTER (WHERE kind = 'relay')
-		FROM messages WHERE sent_at > $1::timestamptz - interval '24 hours'`, now).Scan(&u.App, &app, &u.Relay, &relay)
+	err := s.db.QueryRow(ctx, `SELECT coalesce(sum(n) FILTER (WHERE kind = 'app'), 0), min(sent_at) FILTER (WHERE kind = 'app'),
+			coalesce(sum(n) FILTER (WHERE kind = 'relay'), 0), min(sent_at) FILTER (WHERE kind = 'relay')
+		FROM (SELECT kind, recipient_count AS n, sent_at FROM messages WHERE sent_at > $1::timestamptz - interval '24 hours'
+			UNION ALL SELECT 'relay', recipients, sent_at FROM relay_reports WHERE sent_at > $1::timestamptz - interval '24 hours') m`, now).
+		Scan(&u.App, &app, &u.Relay, &relay)
 	if app != nil {
 		u.AppFrees = app.Add(24 * time.Hour)
 	}
@@ -176,4 +187,11 @@ func (s *Store) SentUsage(ctx context.Context, now time.Time) (Usage, error) {
 		u.RelayFrees = relay.Add(24 * time.Hour)
 	}
 	return u, err
+}
+
+// ReportSent counts a bounce report of the relay to n recipients that SES took, and drops the ones past the window.
+func (s *Store) ReportSent(ctx context.Context, n int) error {
+	_, err := s.db.Exec(ctx, `WITH old AS (DELETE FROM relay_reports WHERE sent_at < now() - interval '25 hours')
+		INSERT INTO relay_reports (recipients) VALUES ($1)`, n)
+	return err
 }

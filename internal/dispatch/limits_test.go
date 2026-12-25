@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/smithy-go"
+
 	"github.com/kodbrew/openoutbox/internal/limiter"
 	"github.com/kodbrew/openoutbox/internal/sched"
 	"github.com/kodbrew/openoutbox/internal/sendctl"
@@ -89,18 +91,126 @@ func TestRelayUseCountsWithoutTheRelay(t *testing.T) {
 	}
 }
 
-// A message that would pass the daily share waits instead of going over it.
-func TestMessageLargerThanTheRoomWaits(t *testing.T) {
+// A message that does not fit in what is left of the day waits, and only that one: smaller and critical ones go on
+// until the limit is used. Then the large one follows as soon as the window frees enough.
+func TestOnlyWhatDoesNotFitWaits(t *testing.T) {
 	e := newEnv(t, limiter.Config{})
 	withControl(t, e, thousand(false))
-	e.used(t, "app", 2, 999, time.Hour)
-	e.enqueue(t, "acme", 2, "two")
-	if _, err := e.st.Pool().Exec(context.Background(), `UPDATE messages SET recipients = '{a@example.com,b@example.com}', recipient_count = 2 WHERE subject = 'two'`); err != nil {
+	e.used(t, "app", 2, 987, time.Hour)
+	e.used(t, "app", 2, 10, 24*time.Hour-3*time.Second) // three recipients are left, ten more in three seconds
+	e.enqueue(t, "acme", 2, "ten")
+	e.recipients(t, "ten", 10)
+	e.enqueue(t, "acme", 2, "small")
+	e.enqueue(t, "sso", 1, "critical")
+	e.steps(t, 4)
+	if got := e.fake.subjects(); !slices.Equal(got, []string{"critical", "small"}) {
+		t.Fatalf("sent %v next to a message that does not fit", got)
+	}
+	if s := e.lim.Snapshot(time.Now()); s.State != limiter.Normal {
+		t.Fatalf("state = %+v, with room left", s)
+	}
+	e.drain(t, func() bool { return slices.Contains(e.fake.subjects(), "ten") }, 8*time.Second)
+}
+
+// A message to more recipients than the queue may send to in a whole day fails with the reason, and holds nobody up.
+func TestMessageLargerThanTheDailyShareFails(t *testing.T) {
+	e := newEnv(t, limiter.Config{})
+	withControl(t, e, sendctl.Settings{MaxRate: 1000, AccountDaily: 30, Relay: true, RelayDaily: 10})
+	e.enqueue(t, "acme", 2, "large")
+	e.recipients(t, "large", 21)
+	e.enqueue(t, "acme", 2, "fits")
+	e.recipients(t, "fits", 20)
+	e.steps(t, 3)
+	if got := e.fake.subjects(); !slices.Equal(got, []string{"fits"}) {
+		t.Fatalf("sent %v", got)
+	}
+	var status, why string
+	if err := e.st.Pool().QueryRow(context.Background(), `SELECT status, last_error FROM messages WHERE subject = 'large'`).Scan(&status, &why); err != nil {
 		t.Fatal(err)
 	}
-	e.steps(t, 3)
-	if e.fake.calls != 0 || e.lim.Snapshot(time.Now()).State != limiter.PausedQuota {
-		t.Fatalf("calls = %d, state %+v", e.fake.calls, e.lim.Snapshot(time.Now()))
+	if status != store.StatusFailed || !strings.Contains(why, "21, and the queue may send 20 in 24 hours") {
+		t.Fatalf("%s: %q", status, why)
+	}
+}
+
+func (e *env) statusOf(t *testing.T, subject string) (status string) {
+	t.Helper()
+	if err := e.st.Pool().QueryRow(context.Background(), `SELECT status FROM messages WHERE subject = $1`, subject).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
+
+// away makes the database's tables fail for d.
+func (e *env) away(t *testing.T, d time.Duration) (back <-chan struct{}) {
+	const gone, here = `ALTER TABLE messages RENAME TO messages_gone; ALTER TABLE send_pace RENAME TO send_pace_gone`,
+		`ALTER TABLE messages_gone RENAME TO messages; ALTER TABLE send_pace_gone RENAME TO send_pace`
+	if _, err := e.st.Pool().Exec(context.Background(), gone); err != nil {
+		t.Error(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(d)
+		if _, err := e.st.Pool().Exec(context.Background(), here); err != nil {
+			t.Error(err)
+		}
+	}()
+	return done
+}
+
+// The database goes away for more than two seconds while a message waits for its turn: it is still sent, once.
+func TestDatabaseAwayWhileAMessageWaits(t *testing.T) {
+	e := newEnv(t, limiter.Config{})
+	withControl(t, e, sendctl.Settings{MaxRate: 0.7, AccountDaily: 50000})
+	e.enqueue(t, "acme", 2, "first")
+	e.steps(t, 1)
+	e.enqueue(t, "acme", 2, "second")
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Go(func() { _ = e.d.Run(ctx) })
+	time.Sleep(700 * time.Millisecond) // it waits for 1.43 s
+	back := e.away(t, 2500*time.Millisecond)
+	<-back
+	time.Sleep(3500 * time.Millisecond)
+	cancel()
+	wg.Wait()
+	if got := e.fake.subjects(); !slices.Equal(got, []string{"first", "second"}) || e.statusOf(t, "second") != store.StatusSent {
+		t.Fatalf("sent %v, the second message is %q", got, e.statusOf(t, "second"))
+	}
+}
+
+type awaySES struct {
+	*fakeSES
+	during func()
+}
+
+func (a *awaySES) Send(ctx context.Context, m ses.Raw) (string, error) {
+	if a.during != nil {
+		a.during()
+		a.during = nil
+	}
+	return a.fakeSES.Send(ctx, m)
+}
+
+// SES refuses a message for now, and the database is away when it should go back to the queue.
+func TestDatabaseAwayAfterARefusal(t *testing.T) {
+	for name, err := range map[string]error{
+		"throttled": &smithy.GenericAPIError{Code: "TooManyRequestsException", Fault: smithy.FaultClient},
+		"transient": &smithy.GenericAPIError{Code: "InternalFailure", Fault: smithy.FaultServer},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, limiter.Config{})
+			withControl(t, e, bigShares)
+			e.fake.errs = []error{err}
+			e.d.sender = &awaySES{e.fake, func() { e.away(t, time.Second) }}
+			e.enqueue(t, "acme", 2, "m")
+			e.steps(t, 1)
+			if got := e.statusOf(t, "m"); got != store.StatusQueued {
+				t.Fatalf("the message is %q after the database came back", got)
+			}
+			e.drain(t, func() bool { return len(e.fake.subjects()) == 1 }, 5*time.Second)
+		})
 	}
 }
 

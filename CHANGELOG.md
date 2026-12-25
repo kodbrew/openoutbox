@@ -17,15 +17,21 @@ Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operatio
   15 minutes) and every replica applies it without a restart. Without `OPENOUTBOX_MAX_RATE`, the rate was a fixed 12 and
   is now the account's own; **without the `ses:GetAccount` permission it stays at 1 per second**. With the setting, the
   value is now an upper cap for queue and relay together, and never goes above a known SES rate.
-- **Queue and relay share one rate.** On all replicas together they stay within the SES rate in any single second,
-  also while the leader changes. Before, each had its own bucket with bursts, and their sum could pass the rate.
+- **Queue and relay share one rate, and take turns.** On all replicas together they stay within the SES rate in any
+  single second, also while the leader changes. Before, each had its own bucket with bursts, and their sum could pass the
+  rate. A message books its turn when it asks, so neither a busy queue nor a large message can hold the other side up.
 - **The daily limit is the SES quota as it is**, without the 3% margin. An unlimited quota (`-1`) sets no limit.
 - The relay's shares (`OPENOUTBOX_RELAY_RATE`, `OPENOUTBOX_RELAY_DAILY`) are taken out only when the relay is on
   (`OPENOUTBOX_SMTP_LISTEN`), and are at most half of each limit. Without the relay, the queue's daily share grows by
   `OPENOUTBOX_RELAY_DAILY`.
 - Bulk mail also waits once the queue has used 80% of its daily share.
 - A warm-up lasts at least 30 seconds, also at a rate of 1 per second or less.
-- An `OPENOUTBOX_MAX_RATE` or `OPENOUTBOX_ACCOUNT_DAILY` that is not a number above 0 stops the start.
+- **`OPENOUTBOX_MAX_RATE` or `OPENOUTBOX_ACCOUNT_DAILY` of 0 or less stops the start**, before any migration. In earlier
+  releases a rate of 0 stopped the queue: to keep mail waiting, pause sending in the admin UI and remove the setting. A
+  value that is not a number is ignored, now with a warning. `openoutbox admin pause` and `resume` work either way.
+- When little is left of the daily limit, only messages that do not fit wait; smaller and critical ones go on. A message
+  to more recipients than the whole daily share fails with the reason, and the relay refuses it with `554`.
+- The relay's bounce reports wait for their turn and count in the daily limit.
 - `GET /admin/api/sending` describes both limits under `limits` and the use under `usage`; `max_rate`, `rate_factor` and
   `quota` are gone.
 
@@ -42,6 +48,11 @@ Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operatio
 
 - A message that has to wait longer than two seconds for the rate no longer goes back and forth between the queue and
   the sender in a tight loop.
+- A message is no longer lost when the database goes away while it waits for the rate, or right after SES refused it for
+  now. It stayed in `sending` and failed five minutes later, although it was never sent; a relayed one was answered `250`
+  on the mail server's next try.
+- A replica that vanishes while it changes the shared sending state no longer blocks the others until its connection
+  times out.
 
 ## [0.2.3] - 2026-12-25
 

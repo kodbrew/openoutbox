@@ -361,7 +361,7 @@ func TestRecordOnly(t *testing.T) {
 	if err != nil || e.Status != store.StatusTest {
 		t.Fatalf("record only: %+v %v", e, err)
 	}
-	heads, _ := f.s.Heads(ctx)
+	heads, _ := f.s.Heads(ctx, store.AnySize, store.AnySize)
 	if len(heads) != 0 {
 		t.Fatalf("test message is in the queue: %+v", heads)
 	}
@@ -376,14 +376,14 @@ func TestHeadsClaimAndFinish(t *testing.T) {
 	am.AppID, am.ForAppID, am.TokenID, am.FromAddr = f.authApp.ID, f.authApp.ID, f.authTok, "noreply@example.org"
 	_, _ = f.s.Enqueue(ctx, am)
 
-	heads, err := f.s.Heads(ctx)
+	heads, err := f.s.Heads(ctx, store.AnySize, store.AnySize)
 	if err != nil || len(heads) != 2 {
 		t.Fatalf("heads = %+v, %v", heads, err)
 	}
 	if heads[0].Priority != 1 || heads[0].AppSlug != "sso" || heads[1].AppSlug != "acme" {
 		t.Fatalf("heads order = %+v", heads)
 	}
-	o, err := f.s.Claim(ctx, 2, f.app.ID)
+	o, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
 	if err != nil || o.ID != first.ID || o.Attempts != 1 || o.Recipients[0] != "veli@example.com" {
 		t.Fatalf("claim = %+v, %v", o, err)
 	}
@@ -400,25 +400,24 @@ func TestHeadsClaimAndFinish(t *testing.T) {
 	if _, err := f.s.GetMessage(ctx, f.authApp.ID, o.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("another app read the message: %v", err)
 	}
-	n, _, err := f.s.SentInWindow(ctx, time.Now())
-	if err != nil || n != 1 {
-		t.Fatalf("sent in window = %d, %v", n, err)
+	if u, err := f.s.SentUsage(ctx, time.Now()); err != nil || u.App != 1 || u.Total() != 1 {
+		t.Fatalf("sent in window = %+v, %v", u, err)
 	}
 
 	// Retry later: not due, so not a head.
-	o2, _ := f.s.Claim(ctx, 2, f.app.ID)
+	o2, _ := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
 	if err := f.s.Retry(ctx, o2.ID, time.Now().Add(time.Hour), "timeout"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.Claim(ctx, 2, f.app.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("claimed a message that is not due: %v", err)
 	}
 	// Requeue keeps the attempt count.
-	o3, _ := f.s.Claim(ctx, 1, f.authApp.ID)
+	o3, _ := testdb.ClaimNext(ctx, f.s, 1, f.authApp.ID)
 	if err := f.s.Requeue(ctx, o3.ID); err != nil {
 		t.Fatal(err)
 	}
-	o3b, _ := f.s.Claim(ctx, 1, f.authApp.ID)
+	o3b, _ := testdb.ClaimNext(ctx, f.s, 1, f.authApp.ID)
 	if o3b.Attempts != 1 {
 		t.Fatalf("attempts after requeue = %d, want 1", o3b.Attempts)
 	}
@@ -440,7 +439,7 @@ func TestSweepStuck(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	_, _ = f.s.Enqueue(ctx, msg(f, "x", 2))
-	o, _ := f.s.Claim(ctx, 2, f.app.ID)
+	o, _ := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
 	if n, err := f.s.SweepStuck(ctx, time.Hour); err != nil || n != 0 {
 		t.Fatalf("fresh sending swept: %d %v", n, err)
 	}
@@ -514,7 +513,7 @@ func TestTraceCarrierRoundTrip(t *testing.T) {
 	if _, err := f.s.Enqueue(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	o, err := f.s.Claim(ctx, 2, f.app.ID)
+	o, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
 	if err != nil || o.TraceCarrier["traceparent"] != m.TraceCarrier["traceparent"] {
 		t.Fatalf("carrier = %v, %v", o.TraceCarrier, err)
 	}

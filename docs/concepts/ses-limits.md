@@ -28,10 +28,18 @@ with neither a manual value nor `OPENOUTBOX_MAX_RATE`, sending stays at 1 per se
 **Sending and limits** in the admin UI shows, for the rate and for the daily limit, what SES allows, the manual value,
 the value that applies and why, and the time of the last read.
 
-SES counts every recipient, and so does OpenOutbox. Queue and relay, on all replicas, together send at most the SES rate
-in any single second, evenly spaced and without bursts. A message to more recipients than one second allows cannot be
-split: it waits for an empty second, goes out alone, and the next message waits until its recipients are paid for. At 14
-per second, a message to 50 recipients is followed by a pause of about 3.6 seconds.
+SES counts every recipient, and so does OpenOutbox. Queue and relay, on all replicas, take turns: every message books the
+next free moment before it goes out, in the order in which they ask, whatever their size. So a large message is not
+overtaken again and again by small ones, and mail from the queue and the relay cannot hold each other up. Together they
+send at most the SES rate in any single second. A rate with a fraction holds on average: 1.5 per second is two in one
+second and one in the next.
+
+A message to more recipients than one second allows cannot be split. It waits until the second before it is empty, goes
+out alone, and the next message waits until its recipients are paid for. At 14 per second, a message to 50 recipients is
+followed by a pause of about 3.6 seconds.
+
+A message waits in the queue for its turn. If the database goes away meanwhile, or the leader stops, it is still queued
+and goes out later.
 
 The rate is an upper bound, not a promise. The queue sends one message after the other, so the time SES takes to answer
 bounds it too.
@@ -86,8 +94,14 @@ The daily limit is the account's 24-hour quota, as SES gives it. Until the leade
 (default 50000) is used. A manual value goes before both, but never above a known quota. An account without a daily limit (SES reports `-1`) has none here either. Use is counted over a
 **rolling** 24 hours.
 
-The queue may use everything the relay's share leaves. A message that would pass the limit waits until the window frees
-room. Nothing is kept free as a margin, so if something else sends through the same account, SES may refuse mail before
+The queue may use everything the relay's share leaves. When little is left, a message to more recipients than that waits
+until the window frees enough, and smaller ones go on, in the usual order, until the limit is used up.
+
+A message to more recipients than the whole daily share can never be sent under this limit. In the queue it ends as
+`failed`, and its last error says why. The relay refuses it with `554 5.5.3`. A message has at most 50 recipients, so this
+only happens with very small limits.
+
+Nothing is kept free as a margin, so if something else sends through the same account, SES may refuse mail before
 OpenOutbox expects it. Sending then pauses, as described above.
 
 Bulk mail may use 30% of the queue's share, and waits once 80% of it is used. See
@@ -102,7 +116,14 @@ The [relay](/sending/smtp-relay/) sends during the SMTP transaction, outside the
 - `OPENOUTBOX_RELAY_DAILY` of the daily limit (default 5000 recipients).
 
 It is never more than half of the limit, so with a small limit queue and relay both still move: at 1 per second each
-gets 0.5. During a warm-up both slow down by the same factor. When the relay's share is used up, it answers `451`.
+gets 0.5. During a warm-up both slow down by the same factor. When the relay's share is used up, it answers `451` at
+once. Within its share, a message waits for its turn, usually well under a second. When its turn is more than 5 seconds
+away, for example at 1 per second behind a queued message to 20 recipients, the relay answers `451` and books nothing.
+
+[Bounce reports](/sending/smtp-relay/#bounces-after-ses-accepted-the-mail) that OpenOutbox writes for relayed mail wait
+for their turn like every message, and count as relay mail in the daily limit. They may use the whole account's room, so
+a day with much relay mail does not stop them.
+
 Without the relay, the queue gets the whole of both limits.
 
 ## Pausing by hand

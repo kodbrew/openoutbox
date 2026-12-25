@@ -60,7 +60,7 @@ func sentFull(t *testing.T, f fixture, key string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := f.s.Claim(ctx, 2, f.app.ID)
+	o, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
 	if err != nil || o.ID != e.ID {
 		t.Fatalf("claim %v %v", o.ID, err)
 	}
@@ -85,7 +85,7 @@ func TestRetentionWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o, err := f.s.Claim(ctx, 2, f.app.ID); err != nil || o.ID != rj.ID {
+	if o, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID); err != nil || o.ID != rj.ID {
 		t.Fatalf("claim %v %v", o.ID, err)
 	}
 	if err := f.s.Fail(ctx, rj.ID, store.StatusRejected, "MessageRejected: address ret@example.com is blocked"); err != nil {

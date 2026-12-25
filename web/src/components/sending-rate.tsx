@@ -53,10 +53,18 @@ export function limitReason(kind: Kind, l: SendingLimit, sesSender: boolean): st
   return l.capped ? `${env} is above the SES limit, so the SES limit applies.` : `Set by ${env}.`
 }
 
-/** The number a person typed, or null: digit groups are accepted ("50,000"), everything else is for the server to refuse. */
+/** The number a person typed, or null when it is not one that can only be read one way. */
 export function parseLimit(text: string): number | null {
-  const t = text.trim().replace(/,(?=\d{3}(\D|$))/g, '')
-  return /^-?\d+(\.\d+)?$/.test(t) ? Number(t) : null
+  const t = text.trim()
+  return /^-?\d+(\.\d+)?$/.test(t) && !limitProblem(t) ? Number(t) : null
+}
+
+/** What is wrong with the way a number is written: "1,500" is 1500 to some people and 1.5 to others. Null: nothing. */
+export function limitProblem(text: string): string | null {
+  const t = text.trim()
+  if (/^-?[\d.,]*,[\d.,]*$/.test(t) || /^[1-9]\d{0,2}(\.\d{3})+$/.test(t))
+    return 'This can be read in two ways. Write 1500 for one thousand five hundred, and 1.5 for one and a half.'
+  return null
 }
 
 /** What the form says about a value that can be saved but does not apply as typed; null: nothing. */
@@ -64,6 +72,9 @@ export function limitWarning(kind: Kind, l: SendingLimit, value: number | null):
   if (value === null || l.ses === null || value <= l.ses) return null
   return `SES allows this account ${amount(l.ses)} ${texts[kind].unit}. ${amount(l.ses)} applies until SES raises it; then up to ${amount(value)}.`
 }
+
+/** The relay's part of both limits, in one sentence. */
+export const relayNote = (l: Limits) => `Up to ${amount(l.rate.relay)}/s and ${amount(l.daily.relay)}/day of this is kept for the SMTP relay.`
 
 const save = (kind: Kind, value: number | string | null, revision: number) => put<{ limits: Limits }>(`/sending/limits/${kind}`, { value, revision })
 
@@ -157,8 +168,12 @@ function LimitDialog({ kind, s, onClose }: { kind: Kind; s: Sending; onClose: ()
   const [revision, setRevision] = useState(s.limits.revision)
   const [err, setErr] = useState<unknown>(null)
   const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
   const submit = async (e: FormEvent) => {
     e.preventDefault()
+    const unclear = mode === 'manual' ? limitProblem(text) : null
+    setProblem(unclear)
+    if (unclear) return
     setBusy(true)
     setErr(null)
     try {
@@ -208,13 +223,15 @@ function LimitDialog({ kind, s, onClose }: { kind: Kind; s: Sending; onClose: ()
           onMode={(m) => {
             setMode(m)
             setErr(null)
+            setProblem(null)
           }}
           text={text}
           onText={(t) => {
             setText(t)
             setErr(null)
+            setProblem(null)
           }}
-          error={code === 'invalid_limit' ? (err as ApiError).message.replace(/^./, (c) => c.toUpperCase()) + '.' : undefined}
+          error={problem ?? (code === 'invalid_limit' ? (err as ApiError).message.replace(/^./, (c) => c.toUpperCase()) + '.' : undefined)}
         />
       </form>
     </Dialog>
@@ -233,8 +250,10 @@ function Row({ label, children }: { label: ReactNode; children: ReactNode }) {
 function LimitCard({ kind, s }: { kind: Kind; s: Sending }) {
   const l = s.limits[kind]
   const t = texts[kind]
-  const { apply } = useSaved()
-  const [open, setOpen] = useState<'edit' | 'reset' | null>(null)
+  const { apply, reload } = useSaved()
+  const [open, setOpen] = useState(false)
+  // The revision the person saw when they asked for the reset; null: not asked.
+  const [reset, setReset] = useState<number | null>(null)
   const unread = s.ses_sender && l.read_at === null
   return (
     <div className="space-y-3 px-4 py-4 text-[13.5px]" data-limit={kind} data-source={l.source}>
@@ -278,20 +297,20 @@ function LimitCard({ kind, s }: { kind: Kind; s: Sending }) {
       </dl>
       <AdminOnly>
         <div className="flex flex-wrap gap-2">
-          <Button className="h-10 sm:h-9" onClick={() => setOpen('edit')} aria-label={`Change the limit ${t.title.toLowerCase()}`}>
+          <Button className="h-10 sm:h-9" onClick={() => setOpen(true)} aria-label={`Change the limit ${t.title.toLowerCase()}`}>
             <Pencil /> Change
           </Button>
           {l.manual !== null && (
-            <Button className="h-10 sm:h-9" variant="ghost" onClick={() => setOpen('reset')}>
+            <Button className="h-10 sm:h-9" variant="ghost" onClick={() => setReset(s.limits.revision)}>
               <RotateCcw /> Back to automatic
             </Button>
           )}
         </div>
       </AdminOnly>
-      {open === 'edit' && <LimitDialog kind={kind} s={s} onClose={() => setOpen(null)} />}
+      {open && <LimitDialog kind={kind} s={s} onClose={() => setOpen(false)} />}
       <Confirm
-        open={open === 'reset'}
-        onOpenChange={(o) => !o && setOpen(null)}
+        open={reset !== null}
+        onOpenChange={(o) => !o && setReset(null)}
         title={`${t.dialog}: back to automatic?`}
         description={
           kind === 'rate' && l.setting !== null
@@ -300,7 +319,14 @@ function LimitCard({ kind, s }: { kind: Kind; s: Sending }) {
         }
         confirmLabel="Back to automatic"
         success="The limit is automatic again"
-        onConfirm={async () => apply((await save(kind, null, s.limits.revision)).limits)}
+        onConfirm={async () => {
+          try {
+            await apply((await save(kind, null, reset ?? 0)).limits)
+          } catch (e) {
+            if (e instanceof ApiError && e.code === 'concurrent_change') await reload()
+            throw e
+          }
+        }}
       />
     </div>
   )
@@ -318,7 +344,7 @@ export function SendingLimits({ s }: { s: Sending }) {
       {s.relay_enabled && (
         <p className="flex items-start gap-1.5 border-t border-rule px-4 py-3 text-[12.5px] text-muted">
           <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          The relay gets OPENOUTBOX_RELAY_RATE and OPENOUTBOX_RELAY_DAILY, at most half of each limit.
+          {relayNote(s.limits)}
         </p>
       )}
     </Panel>

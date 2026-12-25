@@ -113,3 +113,84 @@ func TestRelayFailsClosedWithoutTheSharedState(t *testing.T) {
 		t.Error("no relay.control_unreadable line")
 	}
 }
+
+// A message to more recipients than the relay may send to in a whole day is refused for good, like one in the queue.
+// A share of 0 is a stop: that mail waits at the mail server.
+func TestRelayMessageLargerThanTheDailyShare(t *testing.T) {
+	for daily, want := range map[int]string{2: "554", 0: "451"} {
+		e := newEnv(t)
+		withControl(e, daily)
+		id, secret := relayToken(t, e)
+		rcpts := []string{"a@example.com", "b@example.com", "c@example.com"}
+		if err := relayDeliver(t, e, id, secret, "ada@example.org", rcpts, humanMsg("ada@example.org", "l1@x")); code(err) != want {
+			t.Errorf("three recipients, %d a day: %v, want %s", daily, err, want)
+		}
+		if n := len(e.ses.calls()); n != 0 {
+			t.Errorf("ses calls = %d", n)
+		}
+	}
+}
+
+// away makes the database fail for d, and then closes back.
+func away(t *testing.T, e *env, d time.Duration, back chan<- struct{}) {
+	if _, err := e.db.Exec(context.Background(), `ALTER TABLE messages RENAME TO messages_gone; ALTER TABLE send_pace RENAME TO send_pace_gone`); err != nil {
+		t.Error(err)
+	}
+	go func() {
+		defer close(back)
+		time.Sleep(d)
+		if _, err := e.db.Exec(context.Background(), `ALTER TABLE messages_gone RENAME TO messages; ALTER TABLE send_pace_gone RENAME TO send_pace`); err != nil {
+			t.Error(err)
+		}
+	}()
+}
+
+// sweep is what the leader does with messages left in "sending", five minutes later.
+func sweep(t *testing.T, e *env) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := e.db.Exec(ctx, `UPDATE messages SET updated_at = now() - interval '1 hour' WHERE status = 'sending'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.SweepStuck(ctx, 5*time.Minute); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The database goes away while a relay message waits for its turn, or right after SES refused it. The mail server gets
+// 451, and its retry is really sent: it is not answered as if the first attempt had been.
+func TestRelayRetryAfterTheDatabaseWasAway(t *testing.T) {
+	for name, during := range map[string]bool{"while waiting": false, "after a refusal": true} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			queue := withControl(e, 5000)
+			id, secret := relayToken(t, e)
+			deliver := func() error {
+				return relayDeliver(t, e, id, secret, "ada@example.org", []string{"ali@example.com"}, humanMsg("ada@example.org", "away@x"))
+			}
+			back := make(chan struct{})
+			if during {
+				e.ses.during = func() { away(t, e, time.Second, back) }
+				e.ses.next = &ses.Error{Kind: ses.KindTransient, Code: "InternalFailure", Err: errors.New("down")}
+			} else {
+				e.api.Control.Settings.MaxRate, queue.Settings.MaxRate = 10, 10
+				if _, err := queue.Take(context.Background(), 20, 0); err != nil { // the next turn is two seconds away
+					t.Fatal(err)
+				}
+				time.AfterFunc(time.Second, func() { away(t, e, 2*time.Second, back) })
+			}
+			if err := deliver(); code(err) != "451" {
+				t.Fatalf("without a database = %v, want 451", err)
+			}
+			<-back
+			time.Sleep(2 * time.Second) // longer than the pause between two tries
+			sweep(t, e)
+			if err := deliver(); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if n := len(e.ses.calls()); n != 1 {
+				t.Fatalf("the retry was answered 250 and %d messages were sent", n)
+			}
+		})
+	}
+}

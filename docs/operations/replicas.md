@@ -33,8 +33,9 @@ The pause, warm-up and quota state and the SES account's limits are stored in Po
 replica obeys the same state as the leader, and a changed limit applies on every replica within about a second. If the
 state cannot be read, nothing is sent: the relay answers `451` and the queue does not pick.
 
-What was just sent is stored too. Every message, from the queue or the relay, first takes its place in one shared row,
-so all replicas together stay within the SES rate, also while the leader changes.
+So is the order in which mail goes out. Every message, from the queue or the relay, first books its turn in one shared
+row, so all replicas together stay within the SES rate, also while the leader changes. No replica holds that row while it
+waits, so one that stops or loses its network does not stop the others.
 
 Give every replica the same `OPENOUTBOX_SMTP_LISTEN`, `OPENOUTBOX_MAX_RATE` and `OPENOUTBOX_RELAY_*`. If they differ for
 a while, for example during a rolling update that turns the relay on, the totals still hold: the shared row covers the

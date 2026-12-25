@@ -5,10 +5,13 @@ package dispatch
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"sync/atomic"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/kodbrew/openoutbox/internal/limiter"
 	"github.com/kodbrew/openoutbox/internal/mimemsg"
@@ -34,7 +37,7 @@ type Config struct {
 	SendTimeout  time.Duration // one SES call (30s)
 	StuckAfter   time.Duration // "sending" older than this is swept (5m)
 	ConfigSetFor func(app string) string
-	HoldMax      time.Duration // a claimed message is put back if the limiter asks for a longer wait (2s)
+	HoldMax      time.Duration // the longest wait for a message's turn; then the queue picks again (2s)
 	Metrics      obs.Metrics   // zero value: no-op
 	// Control, when set, is the sending state shared with the SMTP relay (send_control): it is read before every pick
 	// (cached 1s), SES throttles are written to it, and it gives the rate and the queue's daily share. Unreadable: no pick.
@@ -90,6 +93,7 @@ type Dispatcher struct {
 
 	leader     atomic.Bool
 	nextLease  time.Time
+	leaseUntil time.Time // the lease is surely this replica's until then
 	nextSweep  time.Time
 	nextWeight time.Time
 	nextDepth  time.Time
@@ -149,7 +153,7 @@ func (d *Dispatcher) Step(ctx context.Context) (time.Duration, error) {
 			d.log.Info("sender leadership changed", slog.Bool("leader", ok), slog.String("event", "sender.leader"))
 		}
 		d.leader.Store(ok)
-		d.nextLease = now.Add(d.cfg.LeaseTTL / 3)
+		d.nextLease, d.leaseUntil = now.Add(d.cfg.LeaseTTL/3), now.Add(d.cfg.LeaseTTL)
 	}
 	if !d.leader.Load() {
 		d.cfg.Metrics.NoDailyUse() // only the leader reports it
@@ -213,7 +217,8 @@ func (d *Dispatcher) Step(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return time.Second, err
 	}
-	if float64(used.App) >= share || float64(used.Total()) >= total {
+	room := math.Floor(min(share-float64(used.App), total-float64(used.Total())))
+	if room < 1 {
 		d.holdForQuota(now, used, share)
 		return time.Second, nil
 	}
@@ -225,7 +230,8 @@ func (d *Dispatcher) Step(ctx context.Context) (time.Duration, error) {
 	// transactional mail. Both ends come back by themselves as the window frees room.
 	bulkAllowed := float64(bulk) < share*d.cfg.BulkShare && float64(used.App) < share*d.cfg.BulkStop
 
-	heads, err := d.store.Heads(ctx)
+	// A message that does not fit in the room left waits until the window frees more; smaller ones go on.
+	heads, err := d.store.Heads(ctx, int(min(room, store.AnySize)), int(min(share, store.AnySize)))
 	if err != nil {
 		return time.Second, err
 	}
@@ -240,28 +246,27 @@ func (d *Dispatcher) Step(ctx context.Context) (time.Duration, error) {
 		return d.cfg.Poll, nil
 	}
 	head := byKey[key(int(pick.Priority), pick.App)]
-	msg, err := d.store.Claim(ctx, head.Priority, head.AppID)
+	tooLarge := float64(head.Recipients) > share // it can never be sent under this limit
+	if !tooLarge {
+		// The turn comes before the claim: a message that waits stays queued, whatever happens to this replica meanwhile.
+		if rest, err := d.takeRoom(ctx, head.Recipients); rest > 0 || err != nil {
+			return rest, err
+		}
+	}
+	msg, err := d.claim(ctx, head.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		return 0, nil
 	}
 	if err != nil {
 		return time.Second, err
 	}
-	// A message that would pass the limit waits for room. One larger than the whole share is sent all the same, as long
-	// as the share is not used up: it could never fit.
-	if n := float64(len(msg.Recipients)); n <= share && (float64(used.App)+n > share || float64(used.Total())+n > total) {
-		d.holdForQuota(now, used, share)
-		return time.Second, d.store.Requeue(context.WithoutCancel(ctx), msg.ID)
+	if tooLarge {
+		return 0, d.failTooLarge(ctx, msg, share)
 	}
 	// One send is one obs job: a span linked to the request that queued the message, the SES call as a child
 	// span (obs.Transport), job.finished at debug when it went well. The job's error is only a database error.
-	var wait time.Duration
-	err = obs.Run(ctx, obs.JobSend, msg.TraceCarrier, func(jctx context.Context) error {
-		var derr error
-		wait, derr = d.deliver(jctx, msg)
-		return derr
-	}, obs.WithJobID(msg.ID.String()))
-	return wait, err
+	return 0, obs.Run(ctx, obs.JobSend, msg.TraceCarrier, func(jctx context.Context) error { return d.deliver(jctx, msg) },
+		obs.WithJobID(msg.ID.String()))
 }
 
 // holdForQuota pauses the queue until the rolling window frees room, or the share changes.
@@ -298,46 +303,80 @@ func (d *Dispatcher) dailyUse(ctx context.Context, now time.Time) {
 
 func key(p int, app string) string { return string(rune('0'+p)) + app }
 
-// takeRoom waits for the queue's share of the rate and then for the account's room, which the relay also uses. It
-// returns 0 when n recipients may be sent now. After HoldMax it gives up, so that a more urgent message can go first,
-// and returns how long the queue should rest before the next pick.
+// takeRoom waits for the queue's share of the rate and then for the message's turn in the account's, which the relay
+// also uses. It returns 0 when n recipients must be sent now. When that takes longer than HoldMax it gives up, so that a
+// more urgent message can go first, and returns how long the queue should rest before the next pick.
 func (d *Dispatcher) takeRoom(ctx context.Context, n int) (time.Duration, error) {
 	until := d.now().Add(d.cfg.HoldMax)
-	taken := false
-	for {
-		var w time.Duration
-		var err error
-		if !taken {
-			w = d.limiter.AcquireN(d.now(), n)
-			taken = w == 0
-		}
-		if taken && d.cfg.Control != nil {
-			w, err = d.cfg.Control.TakeQueue(context.WithoutCancel(ctx), d.now(), n)
-		}
-		if w == 0 && err == nil {
-			return 0, nil
-		}
-		if err != nil || d.now().Add(w).After(until) || ctx.Err() != nil {
-			if taken {
-				d.limiter.Release(n)
-			}
-			return max(time.Millisecond, min(w, d.cfg.HoldMax)), err
+	rest := func(w time.Duration) time.Duration { return max(time.Millisecond, min(w, d.cfg.HoldMax)) }
+	for w := d.limiter.AcquireN(d.now(), n); w > 0; w = d.limiter.AcquireN(d.now(), n) {
+		if d.now().Add(w).After(until) {
+			return rest(w), nil
 		}
 		select {
 		case <-ctx.Done():
+			return 0, ctx.Err()
 		case <-time.After(w):
 		}
 	}
+	if d.cfg.Control == nil {
+		return 0, nil
+	}
+	w, err := d.cfg.Control.Take(ctx, n, until.Sub(d.now()))
+	if w == 0 && err == nil {
+		return 0, nil
+	}
+	d.limiter.Release(n)
+	return rest(w), err
 }
 
-// deliver sends one claimed message. Database updates after the SES call ignore ctx cancellation so a shutdown never
-// leaves a sent message in "sending".
-func (d *Dispatcher) deliver(ctx context.Context, m store.Outgoing) (time.Duration, error) {
-	dbctx := context.WithoutCancel(ctx)
-	if wait, err := d.takeRoom(ctx, len(m.Recipients)); wait > 0 || err != nil {
-		return wait, errors.Join(err, d.store.Requeue(dbctx, m.ID))
+// claim marks the message as being sent, right before the call to SES. When the answer is lost (the database went away)
+// the message may be claimed all the same: it goes back to the queue, since SES was not called.
+func (d *Dispatcher) claim(ctx context.Context, id uuid.UUID) (store.Outgoing, error) {
+	cctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), d.leaseUntil)
+	defer cancel()
+	msg, err := d.store.Claim(cctx, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		_ = d.giveBack(ctx, id, d.leaseUntil) // after that another leader may have claimed it
 	}
+	return msg, err
+}
 
+// giveBack returns a claimed message that SES did not take to the queue.
+func (d *Dispatcher) giveBack(ctx context.Context, id uuid.UUID, until time.Time) error {
+	return d.record(ctx, until, func(ctx context.Context) error { return d.store.Requeue(ctx, id) })
+}
+
+// record writes what became of a claimed message, and tries again while the database is away: a message left in
+// "sending" ends as failed with an unknown outcome.
+func (d *Dispatcher) record(ctx context.Context, until time.Time, write func(context.Context) error) error {
+	return store.Persist(ctx, until, func(ctx context.Context) error {
+		if err := write(ctx); !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		return nil // recorded already: an earlier try went through, but its answer was lost
+	})
+}
+
+// failTooLarge ends a message to more recipients than the queue's whole daily share.
+func (d *Dispatcher) failTooLarge(ctx context.Context, m store.Outgoing, share float64) error {
+	reason := fmt.Sprintf("too many recipients for the daily limit: %d, and the queue may send %.0f in 24 hours", len(m.Recipients), share)
+	d.log.ErrorContext(ctx, "message failed: larger than the daily limit", slog.String("message_id", m.ID.String()), slog.String("app", m.ForAppSlug),
+		slog.Int("rcpt_count", len(m.Recipients)), slog.Float64("share", share), slog.String("event", "message.failed"))
+	d.cfg.Metrics.Message(ctx, m.ForAppSlug, m.Priority, store.StatusFailed)
+	return d.record(ctx, d.now().Add(d.cfg.StuckAfter), func(ctx context.Context) error {
+		return d.store.Fail(ctx, m.ID, store.StatusFailed, reason)
+	})
+}
+
+// deliver sends one claimed message, whose turn it is. Database updates after the SES call ignore ctx cancellation so a
+// shutdown never leaves a sent message in "sending".
+func (d *Dispatcher) deliver(ctx context.Context, m store.Outgoing) error {
+	dbctx := context.WithoutCancel(ctx)
+	until := d.now().Add(d.cfg.StuckAfter) // past that, another leader's sweep has the last word
+	fail := func(status, reason string) error {
+		return d.record(ctx, until, func(ctx context.Context) error { return d.store.Fail(ctx, m.ID, status, reason) })
+	}
 	attachments := make([]mimemsg.Attachment, len(m.Attachments))
 	for i, a := range m.Attachments {
 		attachments[i] = mimemsg.Attachment(a)
@@ -347,7 +386,7 @@ func (d *Dispatcher) deliver(ctx context.Context, m store.Outgoing) (time.Durati
 		Subject: m.Subject, Text: m.Text, HTML: m.HTML, Attachments: attachments, Headers: m.Headers, Date: d.now(),
 	})
 	if err != nil { // validated at Send time; a failure here is a bug, not worth retrying
-		return 0, d.store.Fail(dbctx, m.ID, store.StatusFailed, "build: "+err.Error())
+		return fail(store.StatusFailed, "build: "+err.Error())
 	}
 	cs := ""
 	if d.cfg.ConfigSetFor != nil {
@@ -365,7 +404,7 @@ func (d *Dispatcher) deliver(ctx context.Context, m store.Outgoing) (time.Durati
 	if err == nil {
 		d.log.InfoContext(ctx, "message sent", append(attrs, slog.String("event", "message.sent"), slog.String("ses_message_id", sesID))...)
 		d.cfg.Metrics.Message(ctx, m.ForAppSlug, m.Priority, store.StatusSent)
-		return 0, d.store.MarkSent(dbctx, m.ID, sesID)
+		return d.record(ctx, until, func(ctx context.Context) error { return d.store.MarkSent(ctx, m.ID, sesID) })
 	}
 	kind := ses.KindOf(err)
 	attrs = append(attrs, obs.Err(err))
@@ -376,35 +415,36 @@ func (d *Dispatcher) deliver(ctx context.Context, m store.Outgoing) (time.Durati
 		d.throttle(ctx, now)
 		d.cfg.Metrics.Throttle(ctx, "throttled")
 		d.log.WarnContext(ctx, "ses rate exceeded, sending paused", append(attrs, slog.String("event", "sender.throttled"))...)
-		return 0, d.store.Requeue(dbctx, m.ID)
+		return d.giveBack(ctx, m.ID, until)
 	case ses.KindQuota:
-		_, resumeAt, qerr := d.store.SentInWindow(dbctx, now)
+		used, qerr := d.store.SentUsage(dbctx, now)
+		resumeAt := used.Frees()
 		if qerr != nil || resumeAt.IsZero() || resumeAt.Before(now) {
 			resumeAt = now.Add(time.Hour)
 		}
 		d.accountQuota(ctx, now, resumeAt)
 		d.cfg.Metrics.Throttle(ctx, "quota")
 		d.log.WarnContext(ctx, "ses daily quota exceeded, sending paused", append(attrs, slog.String("event", "sender.quota"))...)
-		return 0, d.store.Requeue(dbctx, m.ID)
+		return d.giveBack(ctx, m.ID, until)
 	case ses.KindAccount:
 		d.throttle(ctx, now)
 		d.cfg.Metrics.Throttle(ctx, "account")
 		d.log.ErrorContext(ctx, "ses account cannot send, sending paused", append(attrs, slog.String("event", "sender.account"))...)
-		return 0, d.store.Requeue(dbctx, m.ID)
+		return d.giveBack(ctx, m.ID, until)
 	case ses.KindRejected:
 		d.log.WarnContext(ctx, "message rejected by ses", append(attrs, slog.String("event", "message.rejected"))...)
 		d.cfg.Metrics.Message(ctx, m.ForAppSlug, m.Priority, store.StatusRejected)
-		return 0, d.store.Fail(dbctx, m.ID, store.StatusRejected, err.Error())
+		return fail(store.StatusRejected, err.Error())
 	}
 	// Transient: back off (the last step repeats) until the message is MaxAge old.
 	delay := d.cfg.Backoff[int(math.Min(float64(m.Attempts-1), float64(len(d.cfg.Backoff)-1)))]
 	if now.Add(delay).Sub(m.CreatedAt) > d.cfg.MaxAge {
 		d.log.ErrorContext(ctx, "message failed after retries", append(attrs, slog.String("event", "message.failed"))...)
 		d.cfg.Metrics.Message(ctx, m.ForAppSlug, m.Priority, store.StatusFailed)
-		return 0, d.store.Fail(dbctx, m.ID, store.StatusFailed, err.Error())
+		return fail(store.StatusFailed, err.Error())
 	}
 	d.log.WarnContext(ctx, "ses call failed, will retry", append(attrs, slog.String("event", "message.retry"), slog.Duration("retry_in", delay))...)
-	return 0, d.store.Retry(dbctx, m.ID, now.Add(delay), err.Error())
+	return d.record(ctx, until, func(ctx context.Context) error { return d.store.Retry(ctx, m.ID, now.Add(delay), err.Error()) })
 }
 
 // throttle pauses this replica at once and every replica through the shared state. A failed write keeps the local

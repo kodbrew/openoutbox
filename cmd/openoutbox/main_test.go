@@ -22,6 +22,9 @@ import (
 	"github.com/kodbrew/openoutbox/internal/api"
 	"github.com/kodbrew/openoutbox/internal/db"
 	"github.com/kodbrew/openoutbox/internal/pepper"
+	"github.com/kodbrew/openoutbox/internal/sendctl"
+	"github.com/kodbrew/openoutbox/internal/ses"
+	"github.com/kodbrew/openoutbox/internal/store"
 	"github.com/kodbrew/openoutbox/internal/testdb"
 )
 
@@ -331,28 +334,121 @@ func TestLimitSetCommand(t *testing.T) {
 	}
 }
 
-// The limits of the environment: unset is not the same as a number, and a wrong value stops the start.
+// The limits of the environment: what is not a number is left out with a warning, zero or less stops the start.
 func TestSendSettings(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "gone")
 	for _, tc := range []struct {
-		rate, daily, listen string
-		ok                  bool
-		wantRate, wantDaily float64
+		rate, daily, listen, rateFile string
+		wantRate, wantDaily           float64
+		warning, err                  string
 	}{
-		{"", "", "", true, 0, 50000},
-		{"0.5", "1000", ":2525", true, 0.5, 1000},
-		{"0", "", "", false, 0, 0},
-		{"-1", "", "", false, 0, 0},
-		{"NaN", "", "", false, 0, 0},
-		{"Inf", "", "", false, 0, 0},
-		{"12/s", "", "", false, 0, 0},
-		{"", "0", "", false, 0, 0},
+		{wantDaily: 50000},
+		{rate: "0.5", daily: "1000", listen: ":2525", wantRate: 0.5, wantDaily: 1000},
+		{rate: " 12 ", daily: "\t900\n", wantRate: 12, wantDaily: 900},
+		{rate: "  ", wantDaily: 50000},
+		{rate: "12/s", wantDaily: 50000, warning: "OPENOUTBOX_MAX_RATE is not a number"},
+		{rate: "NaN", wantDaily: 50000, warning: "OPENOUTBOX_MAX_RATE"},
+		{rate: "Inf", wantDaily: 50000, warning: "OPENOUTBOX_MAX_RATE"},
+		{rate: "7", daily: "many", wantRate: 7, wantDaily: 50000, warning: "OPENOUTBOX_ACCOUNT_DAILY is not a number"},
+		{rate: "0", err: "OPENOUTBOX_MAX_RATE must be above 0, not 0: remove the setting"},
+		{rate: "-1", err: "pause sending in the panel"},
+		{daily: "0", err: "OPENOUTBOX_ACCOUNT_DAILY must be above 0"},
+		{rateFile: missing, err: "OPENOUTBOX_MAX_RATE_FILE"},
 	} {
 		t.Setenv("OPENOUTBOX_MAX_RATE", tc.rate)
+		t.Setenv("OPENOUTBOX_MAX_RATE_FILE", tc.rateFile)
 		t.Setenv("OPENOUTBOX_ACCOUNT_DAILY", tc.daily)
 		t.Setenv("OPENOUTBOX_SMTP_LISTEN", tc.listen)
-		s, err := sendSettings()
-		if (err == nil) != tc.ok || (tc.ok && (s.MaxRate != tc.wantRate || s.AccountDaily != tc.wantDaily || s.Relay != (tc.listen != ""))) {
+		s, warnings, err := sendSettings()
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%+v: error %v", tc, err)
+			}
+			continue
+		}
+		if err != nil || s.MaxRate != tc.wantRate || s.AccountDaily != tc.wantDaily || s.Relay != (tc.listen != "") {
 			t.Errorf("%+v: %+v, %v", tc, s, err)
 		}
+		if got := strings.Join(warnings, "; "); !strings.Contains(got, tc.warning) || (tc.warning == "") != (got == "") {
+			t.Errorf("%+v: warnings %q", tc, got)
+		}
+	}
+}
+
+// A wrong setting stops the start before the database is changed.
+func TestWrongLimitStopsBeforeTheMigration(t *testing.T) {
+	pool, _ := freshDatabase(t)
+	t.Setenv("OPENOUTBOX_AUTO_MIGRATE", "true")
+	t.Setenv("OPENOUTBOX_MAX_RATE", "0")
+	if err := serve(t.Context()); err == nil || !strings.Contains(err.Error(), "OPENOUTBOX_MAX_RATE") {
+		t.Fatalf("serve: %v", err)
+	}
+	var migrated bool
+	if err := pool.QueryRow(t.Context(), `SELECT to_regclass('goose_db_version') IS NOT NULL`).Scan(&migrated); err != nil || migrated {
+		t.Fatalf("migrated %v, %v", migrated, err)
+	}
+}
+
+// Stopping all mail works whatever is wrong with the limits' settings.
+func TestPauseWithAWrongLimit(t *testing.T) {
+	pool := testdb.New(t)
+	t.Setenv("OPENOUTBOX_DATABASE_URL", pool.Config().ConnString())
+	t.Setenv("OPENOUTBOX_TOKEN_PEPPER", strings.Repeat("test-pepper-", 4))
+	for _, bad := range []string{"0", "twelve"} {
+		t.Setenv("OPENOUTBOX_MAX_RATE", bad)
+		for _, cmd := range []string{"pause", "resume"} {
+			if err := adminCmd(t.Context(), []string{cmd, "-by", "ops", "-reason", "test"}, io.Discard); err != nil {
+				t.Errorf("%s with OPENOUTBOX_MAX_RATE=%s: %v", cmd, bad, err)
+			}
+		}
+	}
+}
+
+type countingSender struct{ at []time.Time }
+
+func (c *countingSender) Send(context.Context, ses.Raw) (string, error) {
+	c.at = append(c.at, time.Now())
+	return "id", nil
+}
+
+// The relay's bounce reports wait for their turn, for the end of a pause and for room in the day, and count as relay mail.
+func TestBounceReportsKeepTheLimits(t *testing.T) {
+	ctx := t.Context()
+	st := store.New(testdb.New(t), []byte(strings.Repeat("test-pepper-", 4)))
+	ctl := sharedControl(st, sendctl.Settings{MaxRate: 2, AccountDaily: 3, Relay: true, RelayRate: 1, RelayDaily: 1}, cmdLogger())
+	ctl.CacheFor = time.Nanosecond
+	sent := &countingSender{}
+	r := reportSender{Sender: sent, ctl: ctl, log: cmdLogger(), one: make(chan struct{}, 1)}
+	report := ses.Raw{From: "mailer-daemon@acme.com", To: []string{"a@acme.com"}}
+	if rest, err := ctl.Take(ctx, 2, 0); rest != 0 || err != nil { // a queued message to two recipients: one second at 2/s
+		t.Fatal(rest, err)
+	}
+	start := time.Now()
+	if _, err := r.Send(ctx, report); err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(start); waited < 900*time.Millisecond {
+		t.Errorf("the report went out after %s, next to another message", waited)
+	}
+	if used, err := st.SentUsage(ctx, time.Now()); err != nil || used.Relay != 1 || used.Total() != 1 || used.RelayFrees.IsZero() {
+		t.Errorf("used = %+v, %v", used, err)
+	}
+
+	if _, err := ctl.Pause(ctx, time.Now(), "ops", "test"); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(time.Second, func() { _, _ = ctl.Resume(ctx, time.Now(), "ops", "done") })
+	start = time.Now()
+	if _, err := r.Send(ctx, report); err != nil { // past the relay's own share, within the account's limit
+		t.Fatal(err)
+	}
+	if time.Since(start) < time.Second {
+		t.Error("a report went out during a pause")
+	}
+	_, _ = r.Send(ctx, report)
+	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if _, err := r.Send(short, report); err == nil || len(sent.at) != 3 {
+		t.Errorf("a report past the daily limit: %v, %d sent", err, len(sent.at))
 	}
 }

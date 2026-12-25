@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { LimitFields, SendingLimits, limitReason, limitWarning, parseLimit } from '@/components/sending-rate'
+import { LimitFields, SendingLimits, limitProblem, limitReason, limitWarning, parseLimit } from '@/components/sending-rate'
 import { WithSession } from '@/lib/session'
 import type { Sending, SendingLimit, Session } from '@/lib/types'
 
@@ -84,10 +84,25 @@ describe('sending limits', () => {
     expect(viewer).toContain('5 / s')
   })
 
+  it('says in one sentence what the relay keeps, and nothing without the relay', () => {
+    const on = html(sending({ queue: 12, relay: 2 }, { queue: 45000, relay: 5000 }, { relay_enabled: true }))
+    expect(on).toContain('Up to 2/s and 5,000/day of this is kept for the SMTP relay.')
+    expect(on).not.toContain('OPENOUTBOX_RELAY')
+    expect(html(sending())).not.toContain('SMTP relay')
+  })
+
+  it('refuses a number that can be read in two ways', () => {
+    for (const bad of ['0,500', '1,500', '50,000', '1,5', '1.500', '50.000', '1,234.5', '1.234.567']) {
+      expect(parseLimit(bad), bad).toBeNull()
+      expect(limitProblem(bad), bad).toContain('Write 1500')
+    }
+    for (const good of ['1500', '1.5', '0.125', '0.5', '14.25', '']) expect(limitProblem(good), good).toBeNull()
+  })
+
   it('reads numbers and leaves the rest to the server', () => {
     expect(parseLimit('12')).toBe(12)
     expect(parseLimit(' 1.5 ')).toBe(1.5)
-    expect(parseLimit('50,000')).toBe(50000)
+    expect(parseLimit('50000')).toBe(50000)
     expect(parseLimit('-3')).toBe(-3)
     for (const bad of ['', '1,5', '12/s', 'NaN', '1e3', 'Infinity']) expect(parseLimit(bad)).toBeNull()
   })
