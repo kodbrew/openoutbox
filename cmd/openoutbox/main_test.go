@@ -350,8 +350,8 @@ func TestSendSettings(t *testing.T) {
 		{rate: "NaN", wantDaily: 50000, warning: "OPENOUTBOX_MAX_RATE"},
 		{rate: "Inf", wantDaily: 50000, warning: "OPENOUTBOX_MAX_RATE"},
 		{rate: "7", daily: "many", wantRate: 7, wantDaily: 50000, warning: "OPENOUTBOX_ACCOUNT_DAILY is not a number"},
-		{rate: "0", err: "OPENOUTBOX_MAX_RATE must be above 0, not 0: remove the setting"},
-		{rate: "-1", err: "pause sending in the panel"},
+		{rate: "0", err: "OPENOUTBOX_MAX_RATE must be above 0, not 0: to keep waiting mail where it is, run `openoutbox migrate`, then `openoutbox admin pause"},
+		{rate: "-1", err: "and only then remove the setting and start"},
 		{daily: "0", err: "OPENOUTBOX_ACCOUNT_DAILY must be above 0"},
 		{rateFile: missing, err: "OPENOUTBOX_MAX_RATE_FILE"},
 	} {
@@ -386,6 +386,33 @@ func TestWrongLimitStopsBeforeTheMigration(t *testing.T) {
 	var migrated bool
 	if err := pool.QueryRow(t.Context(), `SELECT to_regclass('goose_db_version') IS NOT NULL`).Scan(&migrated); err != nil || migrated {
 		t.Fatalf("migrated %v, %v", migrated, err)
+	}
+}
+
+// The order that the error names keeps the waiting mail: on a database of the release before, migrate, pause, then start
+// without the setting.
+func TestOrderAfterARateOfZero(t *testing.T) {
+	pool, _ := freshDatabase(t)
+	t.Setenv("OPENOUTBOX_TOKEN_PEPPER", strings.Repeat("test-pepper-", 4))
+	t.Setenv("OPENOUTBOX_MAX_RATE", "0")
+	pause := []string{"pause", "-by", "ops", "-reason", "upgrade"}
+	if err := adminCmd(t.Context(), pause, io.Discard); err == nil {
+		t.Fatal("pause worked before the migration: the order can be shorter")
+	}
+	if err := migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminCmd(t.Context(), pause, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENOUTBOX_MAX_RATE", "")
+	settings, _, err := sendSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl := sharedControl(store.New(pool, []byte(strings.Repeat("test-pepper-", 4))), settings, cmdLogger())
+	if rest, err := ctl.Take(t.Context(), 1, 0); rest == 0 || err != nil {
+		t.Fatalf("a message may go out after the start: %s, %v", rest, err)
 	}
 }
 

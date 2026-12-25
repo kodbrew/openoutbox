@@ -27,10 +27,13 @@ Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operatio
 - Bulk mail also waits once the queue has used 80% of its daily share.
 - A warm-up lasts at least 30 seconds, also at a rate of 1 per second or less.
 - **`OPENOUTBOX_MAX_RATE` or `OPENOUTBOX_ACCOUNT_DAILY` of 0 or less stops the start**, before any migration. In earlier
-  releases a rate of 0 stopped the queue: to keep mail waiting, pause sending in the admin UI and remove the setting. A
-  value that is not a number is ignored, now with a warning. `openoutbox admin pause` and `resume` work either way.
-- When little is left of the daily limit, only messages that do not fit wait; smaller and critical ones go on. A message
-  to more recipients than the whole daily share fails with the reason, and the relay refuses it with `554`.
+  releases a rate of 0 stopped the queue. To keep that mail waiting, run `openoutbox migrate`, then
+  `openoutbox admin pause`, and only then remove the setting and start. A value that is not a number is ignored, now with
+  a warning.
+- When little is left of the daily limit, only messages that do not fit wait; smaller ones go on, also before a more
+  urgent one that does not fit. A message to more recipients than the whole daily share waits until the limit is raised,
+  and its page in the admin UI says so.
+- A message that waited more than 24 hours for a limit or a pause still gets its retries when SES fails for now.
 - The relay's bounce reports wait for their turn and count in the daily limit.
 - `GET /admin/api/sending` describes both limits under `limits` and the use under `usage`; `max_rate`, `rate_factor` and
   `quota` are gone.
@@ -50,7 +53,10 @@ Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operatio
   the sender in a tight loop.
 - A message is no longer lost when the database goes away while it waits for the rate, or right after SES refused it for
   now. It stayed in `sending` and failed five minutes later, although it was never sent; a relayed one was answered `250`
-  on the mail server's next try.
+  on the mail server's next try. For relayed mail one case remains: the server stops, or the database stays away for more
+  than five minutes, right after SES refused it.
+- A leader that was frozen for longer than its lease no longer puts a message back that the new leader is sending, which
+  sent it twice.
 - A replica that vanishes while it changes the shared sending state no longer blocks the others until its connection
   times out.
 

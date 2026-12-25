@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { LimitFields, SendingLimits, limitProblem, limitReason, limitWarning, parseLimit } from '@/components/sending-rate'
+import { LimitFields, SendingLimits, limitProblem, limitReason, limitWarning, parseLimit, smallDailyWarning } from '@/components/sending-rate'
 import { WithSession } from '@/lib/session'
 import type { Sending, SendingLimit, Session } from '@/lib/types'
 
@@ -29,6 +29,7 @@ const sending = (rate: Partial<SendingLimit> = {}, daily: Partial<SendingLimit> 
   manual_reason: '',
   ses_sender: true,
   relay_enabled: false,
+  relay_daily: 5000,
   rate_now: 14,
   limits: { revision: 1, rate: limit(rate), daily: limit({ ses: 50000, applied: 50000, queue: 50000, ...daily }) },
   usage: { app_sent_24h: 0, relay_sent_24h: 0, app_window_frees_at: null, relay_window_frees_at: null },
@@ -89,6 +90,24 @@ describe('sending limits', () => {
     expect(on).toContain('Up to 2/s and 5,000/day of this is kept for the SMTP relay.')
     expect(on).not.toContain('OPENOUTBOX_RELAY')
     expect(html(sending())).not.toContain('SMTP relay')
+  })
+
+  it('warns when a daily value leaves the queue or the relay less than the largest message needs', () => {
+    const w = (value: number | null, over: Partial<Sending> = {}, daily: Partial<SendingLimit> = {}) => smallDailyWarning(sending({}, daily, over), value)
+    expect(w(49)).toBe(
+      'With this value the queue may send to 49 recipients in 24 hours, so a message to more recipients than that (up to 50 are allowed) waits until the limit is raised.',
+    )
+    expect(w(50)).toBeNull()
+    expect(w(null)).toBeNull()
+    expect(w(40, { relay_enabled: true })).toContain('the queue may send to 20 recipients and the relay to 20 in 24 hours')
+    expect(w(99, { relay_enabled: true })).toContain('50 recipients and the relay to 49')
+    expect(w(100, { relay_enabled: true })).toBeNull()
+    expect(w(60, { relay_enabled: true, relay_daily: 0 })).toBeNull() // the relay is stopped by its setting, not by this value
+    expect(w(500, {}, { ses: 30 })).toContain('30 recipients')
+    const fields = renderToStaticMarkup(
+      <LimitFields kind="daily" l={limit()} mode="manual" onMode={() => {}} text="49" onText={() => {}} small={w(49)} />,
+    )
+    expect(fields).toContain('up to 50 are allowed')
   })
 
   it('refuses a number that can be read in two ways', () => {

@@ -73,6 +73,22 @@ export function limitWarning(kind: Kind, l: SendingLimit, value: number | null):
   return `SES allows this account ${amount(l.ses)} ${texts[kind].unit}. ${amount(l.ses)} applies until SES raises it; then up to ${amount(value)}.`
 }
 
+/** The most recipients one message may have. */
+const MAX_RECIPIENTS = 50
+
+/** What a daily value means for large messages, when it leaves the queue or the relay less than one of them needs; null: nothing. */
+export function smallDailyWarning(s: Sending, value: number | null): string | null {
+  if (value === null || value <= 0) return null
+  const applied = Math.min(value, s.limits.daily.ses ?? value)
+  const half = Math.floor(applied / 2)
+  const relay = s.relay_enabled ? Math.min(s.relay_daily, half) : 0
+  const queue = applied - relay
+  const relayFits = !s.relay_enabled || relay >= MAX_RECIPIENTS || relay === s.relay_daily // a small setting is not this value's doing
+  if (queue >= MAX_RECIPIENTS && relayFits) return null
+  const shares = `the queue may send to ${amount(queue)} recipients${s.relay_enabled ? ` and the relay to ${amount(relay)}` : ''} in 24 hours`
+  return `With this value ${shares}, so a message to more recipients than that (up to ${MAX_RECIPIENTS} are allowed) waits until the limit is raised.`
+}
+
 /** The relay's part of both limits, in one sentence. */
 export const relayNote = (l: Limits) => `Up to ${amount(l.rate.relay)}/s and ${amount(l.daily.relay)}/day of this is kept for the SMTP relay.`
 
@@ -103,6 +119,7 @@ export function LimitFields({
   text,
   onText,
   error,
+  small,
 }: {
   kind: Kind
   l: SendingLimit
@@ -111,6 +128,8 @@ export function LimitFields({
   text: string
   onText: (t: string) => void
   error?: string
+  /** smallDailyWarning's sentence. */
+  small?: string | null
 }) {
   const t = texts[kind]
   const warning = mode === 'manual' ? limitWarning(kind, l, parseLimit(text)) : null
@@ -151,6 +170,11 @@ export function LimitFields({
           {!error && warning && (
             <Note tone="amber" icon={<TriangleAlert />} title="Above the SES limit">
               {warning}
+            </Note>
+          )}
+          {!error && small && (
+            <Note tone="amber" icon={<TriangleAlert />} title="Small for large messages">
+              {small}
             </Note>
           )}
         </>
@@ -226,6 +250,7 @@ function LimitDialog({ kind, s, onClose }: { kind: Kind; s: Sending; onClose: ()
             setProblem(null)
           }}
           text={text}
+          small={kind === 'daily' ? smallDailyWarning(s, parseLimit(text)) : null}
           onText={(t) => {
             setText(t)
             setErr(null)

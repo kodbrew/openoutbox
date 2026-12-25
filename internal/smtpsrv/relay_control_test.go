@@ -114,19 +114,23 @@ func TestRelayFailsClosedWithoutTheSharedState(t *testing.T) {
 	}
 }
 
-// A message to more recipients than the relay may send to in a whole day is refused for good, like one in the queue.
-// A share of 0 is a stop: that mail waits at the mail server.
+// A message to more recipients than the relay may send to in a whole day waits at the mail server: the limit may be
+// raised. The same with a share of 0.
 func TestRelayMessageLargerThanTheDailyShare(t *testing.T) {
-	for daily, want := range map[int]string{2: "554", 0: "451"} {
+	for _, daily := range []int{2, 0} {
 		e := newEnv(t)
 		withControl(e, daily)
 		id, secret := relayToken(t, e)
 		rcpts := []string{"a@example.com", "b@example.com", "c@example.com"}
-		if err := relayDeliver(t, e, id, secret, "ada@example.org", rcpts, humanMsg("ada@example.org", "l1@x")); code(err) != want {
-			t.Errorf("three recipients, %d a day: %v, want %s", daily, err, want)
+		if err := relayDeliver(t, e, id, secret, "ada@example.org", rcpts, humanMsg("ada@example.org", "l1@x")); code(err) != "451" {
+			t.Errorf("three recipients, %d a day: %v, want 451", daily, err)
 		}
 		if n := len(e.ses.calls()); n != 0 {
 			t.Errorf("ses calls = %d", n)
+		}
+		e.api.Control.Settings.RelayDaily = 5000
+		if err := relayDeliver(t, e, id, secret, "ada@example.org", rcpts, humanMsg("ada@example.org", "l1@x")); err != nil {
+			t.Errorf("the retry with a higher limit: %v", err)
 		}
 	}
 }

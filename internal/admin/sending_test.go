@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -185,5 +186,49 @@ func TestSetLimit(t *testing.T) {
 	}
 	if after := e.sending(s).Limits; e.auditCount() != audits || after.Revision != rev || after.Rate.Manual != nil {
 		t.Errorf("a refused change left a trace: %+v", after)
+	}
+}
+
+// A queued message to more recipients than the queue may send to in 24 hours says so, as long as that is true.
+func TestMessageWaitsForTheDailyLimit(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	e.srv.Control.CacheFor = time.Nanosecond
+	app, _ := e.st.AppBySlug(ctx, "acme")
+	to := make([]string, 25)
+	for i := range to {
+		to[i] = "r" + strconv.Itoa(i) + "@example.net"
+	}
+	m, err := e.st.Enqueue(ctx, store.NewMessage{AppID: app.ID, ForAppID: app.ID, TokenID: "oobk_live_0000000000000000",
+		Mode: "live", IdempotencyKey: "k1", RequestHash: store.HashRequest([]byte("k1")), Priority: 2,
+		FromAddr: "no-reply@acme.example", Recipients: to, Subject: "s", Text: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := e.login("view@example.org")
+	share := func() *float64 {
+		t.Helper()
+		var out struct {
+			Message struct {
+				DailyShare *float64 `json:"daily_share"`
+			} `json:"message"`
+		}
+		w := e.do(s, "GET", "/admin/api/messages/"+m.ID.String(), nil)
+		if w.Code != 200 {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		decodeBody(t, w, &out)
+		return out.Message.DailyShare
+	}
+	if v := share(); v != nil {
+		t.Errorf("without a small limit: %v", *v)
+	}
+	e.row(func(r *store.SendControl) { r.ManualDaily = 40 })
+	if v := share(); !is(v, 20) {
+		t.Errorf("with a daily limit of 40, half for the relay: %v", v)
+	}
+	e.row(func(r *store.SendControl) { r.ManualDaily = 0 })
+	if v := share(); v != nil {
+		t.Errorf("after the limit was raised: %v", *v)
 	}
 }

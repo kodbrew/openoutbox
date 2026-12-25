@@ -38,8 +38,12 @@ A message to more recipients than one second allows cannot be split. It waits un
 out alone, and the next message waits until its recipients are paid for. At 14 per second, a message to 50 recipients is
 followed by a pause of about 3.6 seconds.
 
+The relay gets at most half of the rate and its bounce reports at most a quarter, so the queue always gets turns too, also
+below 1 per second, where the turns are far apart.
+
 A message waits in the queue for its turn. If the database goes away meanwhile, or the leader stops, it is still queued
-and goes out later.
+and goes out later. The turns follow the clock of the database server. If that clock is set back, sending stops for up to
+about 5 seconds.
 
 The rate is an upper bound, not a promise. The queue sends one message after the other, so the time SES takes to answer
 bounds it too.
@@ -95,11 +99,13 @@ The daily limit is the account's 24-hour quota, as SES gives it. Until the leade
 **rolling** 24 hours.
 
 The queue may use everything the relay's share leaves. When little is left, a message to more recipients than that waits
-until the window frees enough, and smaller ones go on, in the usual order, until the limit is used up.
+until the window frees enough, and smaller ones go on, in the usual order, until the limit is used up. So at the end of
+the daily limit, a smaller transactional or bulk message can go out before a critical one that does not fit.
 
-A message to more recipients than the whole daily share can never be sent under this limit. In the queue it ends as
-`failed`, and its last error says why. The relay refuses it with `554 5.5.3`. A message has at most 50 recipients, so this
-only happens with very small limits.
+A message to more recipients than the whole daily share stays queued too, and does not hold up the others. No message
+fails because of a limit: it goes out when the limit is raised. Until then its page in the admin UI says why it waits. The
+relay answers `451`, so such a message waits at the mail server. A message has at most 50 recipients, so this only happens
+with very small limits. The form for a manual daily limit warns about them.
 
 Nothing is kept free as a margin, so if something else sends through the same account, SES may refuse mail before
 OpenOutbox expects it. Sending then pauses, as described above.
@@ -121,8 +127,8 @@ once. Within its share, a message waits for its turn, usually well under a secon
 away, for example at 1 per second behind a queued message to 20 recipients, the relay answers `451` and books nothing.
 
 [Bounce reports](/sending/smtp-relay/#bounces-after-ses-accepted-the-mail) that OpenOutbox writes for relayed mail wait
-for their turn like every message, and count as relay mail in the daily limit. They may use the whole account's room, so
-a day with much relay mail does not stop them.
+for their turn like every message, and count as relay mail in the daily limit. They may use the whole account's daily
+room, so a day with much relay mail does not stop them.
 
 Without the relay, the queue gets the whole of both limits.
 

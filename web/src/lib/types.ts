@@ -269,6 +269,8 @@ export interface Message {
   bypass_suppression: boolean
   /** The subject's first 40 characters: admins only, in the message list (each list is audited). */
   subject_preview?: string
+  /** Set when the message waits because it goes to more recipients than this, what the queue may send to in 24 hours. */
+  daily_share?: number
   events?: MessageEvent[]
 }
 
@@ -344,6 +346,8 @@ export interface Sending {
   /** false: the log sender, which has no SES account. */
   ses_sender: boolean
   relay_enabled: boolean
+  /** OPENOUTBOX_RELAY_DAILY: the relay gets this much of the daily limit, but at most half. */
+  relay_daily: number
   /** Recipients per second at this moment: lower than the applied rate while warming up, 0 while paused. */
   rate_now: number
   limits: SendingLimits

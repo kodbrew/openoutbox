@@ -48,6 +48,7 @@ type messageView struct {
 	AddressesReduced  bool              `json:"addresses_reduced"`
 	BypassSuppression bool              `json:"bypass_suppression"`
 	SubjectPreview    string            `json:"subject_preview,omitempty"` // admin list only
+	DailyShare        *float64          `json:"daily_share,omitempty"`     // see getMessage
 	Events            []eventView       `json:"events,omitempty"`
 }
 
@@ -174,7 +175,8 @@ func hidesDetail(e store.Event) bool {
 }
 
 // getMessage returns a message's metadata and events. The detail of a failed / rejected event is hidden for every
-// role: an admin reads it in the content view, which is audited.
+// role: an admin reads it in the content view, which is audited. daily_share is set when the message waits because it
+// goes to more recipients than the queue may send to in 24 hours: it is that number.
 func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) error {
 	id, err := messageID(r)
 	if err != nil {
@@ -188,6 +190,12 @@ func (s *Server) getMessage(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	v := viewMessage(m)
+	if m.Status == store.StatusQueued {
+		row, _, err := s.Control.Current(r.Context(), s.now())
+		if share := s.Control.Settings.Daily(row).Queue; err == nil && float64(m.RecipientCount) > share {
+			v.DailyShare = &share
+		}
+	}
 	v.Events = []eventView{}
 	for _, e := range m.Events {
 		ev := eventView{ID: e.ID, Type: e.Type, Detail: e.Detail, OccurredAt: e.OccurredAt}
@@ -415,7 +423,7 @@ func (s *Server) sending(w http.ResponseWriter, r *http.Request) error {
 	return ok(w, map[string]any{
 		"state": ctl.State, "resume_at": optTime(ctl.ResumeAt), "warm_start": optTime(ctl.WarmStart), "changed_at": row.ChangedAt,
 		"manual_by": row.ManualBy, "manual_reason": row.ManualReason,
-		"ses_sender": set.SES, "relay_enabled": set.Relay, "rate_now": s.Control.RateNow(row, ctl, now),
+		"ses_sender": set.SES, "relay_enabled": set.Relay, "relay_daily": max(set.RelayDaily, 0), "rate_now": s.Control.RateNow(row, ctl, now),
 		"limits": s.viewLimits(row),
 		"usage": map[string]any{
 			"app_sent_24h": used.App, "relay_sent_24h": used.Relay,

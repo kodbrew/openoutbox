@@ -17,6 +17,7 @@ import (
 	"github.com/kodbrew/openoutbox/internal/sendctl"
 	"github.com/kodbrew/openoutbox/internal/ses"
 	"github.com/kodbrew/openoutbox/internal/store"
+	"github.com/kodbrew/openoutbox/internal/testdb"
 )
 
 // used plants sent messages to n recipients in all, handed to SES age ago.
@@ -112,24 +113,83 @@ func TestOnlyWhatDoesNotFitWaits(t *testing.T) {
 	e.drain(t, func() bool { return slices.Contains(e.fake.subjects(), "ten") }, 8*time.Second)
 }
 
-// A message to more recipients than the queue may send to in a whole day fails with the reason, and holds nobody up.
-func TestMessageLargerThanTheDailyShareFails(t *testing.T) {
+// The daily limit is set to 40 by hand for a while, so the queue may send to 20: messages to 25 recipients stay queued
+// and hold nobody up, and go out when the limit is automatic again.
+func TestMessageLargerThanTheDailyShareWaits(t *testing.T) {
 	e := newEnv(t, limiter.Config{})
-	withControl(t, e, sendctl.Settings{MaxRate: 1000, AccountDaily: 30, Relay: true, RelayDaily: 10})
-	e.enqueue(t, "acme", 2, "large")
-	e.recipients(t, "large", 21)
-	e.enqueue(t, "acme", 2, "fits")
-	e.recipients(t, "fits", 20)
-	e.steps(t, 3)
-	if got := e.fake.subjects(); !slices.Equal(got, []string{"fits"}) {
-		t.Fatalf("sent %v", got)
+	admin, _ := withControl(t, e, bigShares)
+	daily := func(v *float64) {
+		t.Helper()
+		if _, _, err := admin.SetManual(context.Background(), time.Now(), sendctl.LimitDaily, v, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
-	var status, why string
-	if err := e.st.Pool().QueryRow(context.Background(), `SELECT status, last_error FROM messages WHERE subject = 'large'`).Scan(&status, &why); err != nil {
+	forty := 40.0
+	daily(&forty)
+	large := []string{"large1", "large2", "large3", "large4"}
+	for _, subject := range large {
+		e.enqueue(t, "acme", 1, subject)
+		e.recipients(t, subject, 25)
+	}
+	e.enqueue(t, "acme", 1, "critical") // the same application and class, behind them
+	e.enqueue(t, "acme", 2, "receipt")
+	e.enqueue(t, "acme", 3, "bulk")
+	e.steps(t, 6)
+	if got := e.fake.subjects(); !slices.Equal(got, []string{"critical", "receipt", "bulk"}) {
+		t.Fatalf("sent %v next to messages larger than the daily share", got)
+	}
+	for _, subject := range large {
+		if got := e.statusOf(t, subject); got != store.StatusQueued {
+			t.Fatalf("%s is %q", subject, got)
+		}
+	}
+	daily(nil)
+	e.drain(t, func() bool { return len(e.fake.subjects()) == 7 }, 5*time.Second)
+	if got := e.fake.subjects()[3:]; !slices.Equal(got, large) {
+		t.Fatalf("sent %v after the limit was raised", got)
+	}
+}
+
+// A message that waited for a limit longer than the time retries may take still gets its retries.
+func TestRetriesAfterALongWait(t *testing.T) {
+	e := newEnv(t, limiter.Config{})
+	withControl(t, e, bigShares)
+	e.fake.errs = []error{&smithy.GenericAPIError{Code: "InternalFailure", Fault: smithy.FaultServer}}
+	e.enqueue(t, "acme", 2, "m")
+	if _, err := e.st.Pool().Exec(context.Background(), `UPDATE messages SET created_at = now() - interval '30 hours'`); err != nil {
 		t.Fatal(err)
 	}
-	if status != store.StatusFailed || !strings.Contains(why, "21, and the queue may send 20 in 24 hours") {
-		t.Fatalf("%s: %q", status, why)
+	e.steps(t, 1)
+	if got := e.statusOf(t, "m"); got != store.StatusQueued {
+		t.Fatalf("%q after the first transient error", got)
+	}
+	e.drain(t, func() bool { return len(e.fake.subjects()) == 1 }, 5*time.Second)
+}
+
+// A leader is frozen past its lease while a message waits for its turn, and another one takes the message over. When the
+// first wakes up, it must leave the message alone.
+func TestFrozenLeaderLeavesTheMessageAlone(t *testing.T) {
+	e := newEnv(t, limiter.Config{})
+	withControl(t, e, sendctl.Settings{MaxRate: 1, AccountDaily: 50000})
+	e.d.cfg.LeaseTTL = 300 * time.Millisecond
+	e.enqueue(t, "acme", 2, "first")
+	e.steps(t, 1)
+	e.enqueue(t, "acme", 2, "second")
+	took := make(chan error, 1)
+	time.AfterFunc(600*time.Millisecond, func() { // the lease is over: the new leader has claimed it and is calling SES
+		_, err := testdb.ClaimNext(context.Background(), e.st, 2, e.apps["acme"].ID)
+		took <- err
+	})
+	_, _ = e.d.Step(context.Background()) // waits a second for its turn
+	if err := <-took; err != nil {
+		t.Fatal(err)
+	}
+	if got := e.statusOf(t, "second"); got != store.StatusSending {
+		t.Fatalf("the message another leader is sending is %q again", got)
+	}
+	e.steps(t, 2)
+	if got := e.fake.subjects(); !slices.Equal(got, []string{"first"}) {
+		t.Fatalf("SES got %v from the leader that lost the message", got)
 	}
 }
 

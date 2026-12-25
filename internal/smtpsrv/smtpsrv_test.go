@@ -212,7 +212,7 @@ func TestSubmitQueues(t *testing.T) {
 	if err := deliver(c, "noreply@example.org", "kisi@example.com", rawMsg("noreply@example.org", "a1@sso")); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
-	heads, err := e.st.Heads(context.Background(), store.AnySize, store.AnySize)
+	heads, err := e.st.Heads(context.Background(), store.AnySize)
 	if err != nil || len(heads) != 1 || heads[0].Priority != 1 || heads[0].AppSlug != "sso" {
 		t.Fatalf("heads = %+v, %v", heads, err)
 	}
@@ -230,7 +230,7 @@ func TestSubmitQueues(t *testing.T) {
 	if err := deliver(c, "noreply@example.org", "kisi@example.com", rawMsg("noreply@example.org", "a1@sso")); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	if heads, _ := e.st.Heads(context.Background(), store.AnySize, store.AnySize); len(heads) != 0 {
+	if heads, _ := e.st.Heads(context.Background(), store.AnySize); len(heads) != 0 {
 		t.Fatalf("retry queued a second message: %+v", heads)
 	}
 }

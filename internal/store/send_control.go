@@ -111,12 +111,15 @@ func (s *Store) UpdateSendControl(ctx context.Context, lockTimeout time.Duration
 	return c, tx.Commit(ctx)
 }
 
+// MaxBookAhead is the longest anyone waits for a booked place.
+const MaxBookAhead = 5 * time.Second
+
 // Booking asks for a place in the account's rate for a message to N recipients.
 type Booking struct {
 	N         int
 	Rate      float64       // recipients per second in force
 	PerSecond float64       // the most recipients any one second may hold
-	MaxWait   time.Duration // a place later than this is not booked
+	MaxWait   time.Duration // a place later than this is not booked; at most MaxBookAhead
 	Now       time.Time     // tests: the time to use instead of the database's
 }
 
@@ -129,7 +132,7 @@ type Booking struct {
 //     before it stays empty, and it goes out alone.
 //
 // It is one statement, so the row is never locked while a replica is waited for: one that vanishes stops nobody.
-// Bookings more than a minute ahead mean that the database's clock was set back; they are dropped.
+// A booking further ahead than MaxBookAhead means that the database's clock was set back; it is dropped.
 func (s *Store) BookSend(ctx context.Context, b Booking) (wait time.Duration, ok bool, err error) {
 	var now *time.Time
 	if !b.Now.IsZero() {
@@ -139,7 +142,7 @@ func (s *Store) BookSend(ctx context.Context, b Booking) (wait time.Duration, ok
 	err = s.db.QueryRow(ctx, `WITH p AS MATERIALIZED (SELECT booked_at, booked_n FROM send_pace WHERE id = 1 FOR UPDATE),
 		c AS MATERIALIZED (SELECT booked_at, booked_n, coalesce($5::timestamptz, clock_timestamp()) AS now FROM p), -- after the lock
 		r AS MATERIALIZED (SELECT u.at, u.n, u.i, sum(u.n) OVER (ORDER BY u.i DESC) AS held, u.i = max(u.i) OVER () AS last
-			FROM c, unnest(c.booked_at, c.booked_n) WITH ORDINALITY u(at, n, i) WHERE u.at < c.now + interval '1 minute'),
+			FROM c, unnest(c.booked_at, c.booked_n) WITH ORDINALITY u(at, n, i) WHERE u.at <= c.now + $6::bigint * interval '1 microsecond'),
 		s AS MATERIALIZED (SELECT now, greatest(now,
 			(SELECT at + make_interval(secs => n / $2::float8) FROM r WHERE last),
 			(SELECT max(at) + interval '1 second' FROM r WHERE held + $1::int > $3::float8)) AS start FROM c),
@@ -149,7 +152,7 @@ func (s *Store) BookSend(ctx context.Context, b Booking) (wait time.Duration, ok
 		u AS (UPDATE send_pace SET booked_at = b.at, booked_n = b.n FROM b
 			WHERE id = 1 AND b.start <= b.now + $4::bigint * interval '1 microsecond' RETURNING 1)
 		SELECT (extract(epoch FROM start - now) * 1000000)::bigint, EXISTS (SELECT 1 FROM u) FROM b`,
-		b.N, b.Rate, b.PerSecond, b.MaxWait.Microseconds(), now).Scan(&micros, &ok)
+		b.N, b.Rate, b.PerSecond, min(b.MaxWait, MaxBookAhead).Microseconds(), now, MaxBookAhead.Microseconds()).Scan(&micros, &ok)
 	return time.Duration(micros) * time.Microsecond, ok, err
 }
 

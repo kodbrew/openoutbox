@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -68,12 +69,12 @@ func (f *sizedSES) worst(rate int) (w int) {
 }
 
 // turns runs the queue on two replicas (one leads) and gives back a third view of the shared state, for the relay.
-func (e *env) turns(t *testing.T, ctx context.Context, wg *sync.WaitGroup, fake ses.Sender) *sendctl.Shared {
+func (e *env) turns(t *testing.T, ctx context.Context, wg *sync.WaitGroup, fake ses.Sender, rate float64) *sendctl.Shared {
 	t.Helper()
 	log := slog.New(slog.NewJSONHandler(io.Discard, nil))
 	mk := func() *sendctl.Shared {
 		return &sendctl.Shared{Store: e.st, Limits: testLimits, Log: log,
-			Settings: sendctl.Settings{MaxRate: 14, AccountDaily: 50000, Relay: true, RelayRate: 2, RelayDaily: 5000}}
+			Settings: sendctl.Settings{MaxRate: rate, AccountDaily: 50000, Relay: true, RelayRate: 2, RelayDaily: 5000}}
 	}
 	for _, holder := range []string{"one", "two"} {
 		d := New(Config{Holder: holder, Control: mk(), Poll: 5 * time.Millisecond}, e.st, limiter.New(limiter.Config{MaxRate: 14}, time.Now()),
@@ -92,7 +93,7 @@ func TestRelayGetsItsTurnNextToABusyQueue(t *testing.T) {
 	fake := &sizedSES{}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
-	relay := e.turns(t, ctx, &wg, fake)
+	relay := e.turns(t, ctx, &wg, fake, 14)
 	time.Sleep(1500 * time.Millisecond) // the queue is at full speed, the relay's bucket is full
 	for i := range 3 {
 		start := time.Now()
@@ -127,7 +128,7 @@ func TestLargeMessageGetsItsTurnNextToTheRelay(t *testing.T) {
 	fake := &sizedSES{}
 	ctx, cancel := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
-	relay := e.turns(t, ctx, &wg, fake)
+	relay := e.turns(t, ctx, &wg, fake, 14)
 	wg.Go(func() {
 		for ctx.Err() == nil {
 			if ok, _ := relay.TakeRelay(ctx, 1, 5*time.Second); ok {
@@ -155,5 +156,51 @@ func TestLargeMessageGetsItsTurnNextToTheRelay(t *testing.T) {
 	}
 	if w := fake.worst(14); w > 0 {
 		t.Errorf("%d recipients in one second, 14 allowed", w)
+	}
+}
+
+// At a low rate the turns are seconds apart. A busy queue, relay mail and a line of bounce reports on two replicas all
+// wait: each gets turns, and nobody holds the others up.
+func TestNobodyIsHeldUpAtALowRate(t *testing.T) {
+	for _, tc := range []struct {
+		rate              float64
+		span              time.Duration
+		queue, relay, dsn int // at least
+	}{{0.1, 60 * time.Second, 1, 1, 1}, {0.4, 40 * time.Second, 3, 2, 2}} {
+		t.Run(strconv.FormatFloat(tc.rate, 'f', -1, 64), func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, limiter.Config{})
+			for range 20 {
+				e.enqueue(t, "acme", 2, "m")
+			}
+			fake := &timedSES{from: map[string]int{}}
+			ctx, cancel := context.WithTimeout(context.Background(), tc.span)
+			defer cancel()
+			var wg sync.WaitGroup
+			ctl := e.turns(t, ctx, &wg, fake, tc.rate)
+			for range 2 {
+				wg.Go(func() {
+					for ctl.TakeReport(ctx, 1) == nil {
+						fake.take("dsn")
+					}
+				})
+			}
+			wg.Go(func() {
+				for ctx.Err() == nil {
+					if ok, _ := ctl.TakeRelay(ctx, 1, 5*time.Second); ok {
+						fake.take("relay")
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+			})
+			wg.Wait()
+			if n := fake.from; n["queue"] < tc.queue || n["relay"] < tc.relay || n["dsn"] < tc.dsn {
+				t.Errorf("sent %v in %s", n, tc.span)
+			}
+			if n, most := len(fake.at), int(tc.rate*tc.span.Seconds())+1; n > most {
+				t.Errorf("%d sent, the rate allows %d", n, most)
+			}
+			t.Logf("sent %v in %s", fake.from, tc.span)
+		})
 	}
 }

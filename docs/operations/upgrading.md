@@ -163,14 +163,26 @@ replicas of the release before keep working next to the new schema.
   grows by `OPENOUTBOX_RELAY_DAILY` (5000 by default). With the relay on, its share is now at most half of each limit.
 - **Bulk waits at 80%.** Once the queue has used 80% of its daily share, bulk mail waits, and critical and
   transactional mail go on.
-- **`OPENOUTBOX_MAX_RATE=0` stops the start.** Before, a rate of 0 stopped the queue. If you used it for that, pause
-  sending in the admin UI or with `openoutbox admin pause`, then remove the setting; otherwise waiting mail would go out.
-  The same goes for any value of 0 or less, also of `OPENOUTBOX_ACCOUNT_DAILY`. The check runs before
-  `OPENOUTBOX_AUTO_MIGRATE` changes the database. A value that is not a number is ignored as before, now with a warning.
-- **Messages larger than the daily limit fail.** A message to more recipients than its whole daily share could never be
-  sent within the limit. In the queue it now fails with the reason, and the relay refuses it with `554`.
+- **`OPENOUTBOX_MAX_RATE=0` stops the start.** Before, a rate of 0 stopped the queue. The same goes for any value of 0 or
+  less, also of `OPENOUTBOX_ACCOUNT_DAILY`. Remove such a setting [in this order](#a-rate-or-daily-limit-of-0), or
+  waiting mail goes out. The check runs before `OPENOUTBOX_AUTO_MIGRATE` changes the database. A value that is not a
+  number is ignored as before, now with a warning.
+- **Messages larger than the daily limit wait.** A message to more recipients than the queue's whole daily share stays
+  queued until the limit is raised, and the others go on. Its page in the admin UI says why.
 - While replicas of both releases run, the old ones keep their own fixed rates. Keep the rolling update short, or set
   `OPENOUTBOX_MAX_RATE` below the account's rate until it is done.
+
+#### A rate or daily limit of 0
+
+If `OPENOUTBOX_MAX_RATE` or `OPENOUTBOX_ACCOUNT_DAILY` is 0 or less, the server does not start. To remove the setting
+without releasing the mail that waits, use the new version's image in this order:
+
+1. `openoutbox migrate`
+2. `openoutbox admin pause -by <name> -reason <text>`. It works with the setting still in place.
+3. Remove the setting and start the server. Sending stays paused.
+4. When the mail may go out, resume in the admin UI or with `openoutbox admin resume -by <name> -reason <text>`.
+
+If nothing has to wait, remove the setting and start.
 
 ## Compatibility
 

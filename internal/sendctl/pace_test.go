@@ -2,6 +2,7 @@ package sendctl
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -60,7 +61,7 @@ func (p pacer) book(now time.Time, n int, rate, second float64, maxWait time.Dur
 	return w, ok
 }
 
-// sender is one path to SES in the simulation: it has a share of the rate (the queue's limiter, the relay's bucket),
+// sender is one path to SES in the simulation: it has a share of the rate (the queue's limiter, the relay's buckets),
 // asks for its turn as soon as that allows, and waits at most maxWait for it.
 type sender struct {
 	sizes   []int
@@ -97,10 +98,9 @@ func (s *sender) step(p pacer, rate, second float64) {
 	s.next = s.next.Add(time.Millisecond)
 }
 
-// The queue's leader and the relay, each always with the next message at hand: together within the rate in every
-// second, each with its share, and nobody waits long for a turn, whatever the sizes.
+// The queue's leader, the relay and its bounce reports, each always with the next message at hand: together within the
+// rate in every second, each with its share, and nobody waits long for a turn, whatever the sizes and the rate.
 func TestTurns(t *testing.T) {
-	const span = 60 * time.Second
 	relayOn := func(set Settings) Settings { set.SES, set.Relay = true, true; return set }
 	for name, tc := range map[string]struct {
 		ses     float64
@@ -110,6 +110,7 @@ func TestTurns(t *testing.T) {
 		least   float64 // of its share that each path must reach
 		waits   time.Duration
 		leaders bool // the leader changes every few seconds, each with a full limiter of its own
+		reports bool // a line of bounce reports too; the relay's mail may then be refused, and tried again
 	}{
 		"sandbox":                      {ses: 1, set: relayOn(Settings{RelayRate: 2}), queue: []int{1}, relay: []int{1}, least: 0.95, waits: 1100 * time.Millisecond},
 		"default account":              {ses: 14, set: relayOn(Settings{RelayRate: 2}), queue: []int{1}, relay: []int{1}, least: 0.95, waits: 200 * time.Millisecond},
@@ -121,10 +122,20 @@ func TestTurns(t *testing.T) {
 		"fractional setting":           {ses: 14, set: relayOn(Settings{MaxRate: 1.5, RelayRate: 2}), queue: []int{1}, relay: []int{1}, least: 0.95, waits: 1500 * time.Millisecond},
 		"fractional account":           {ses: 1.5, set: Settings{SES: true}, queue: []int{1}, least: 0.6, waits: 1100 * time.Millisecond},
 		"200 per second":               {ses: 200, set: relayOn(Settings{RelayRate: 20}), queue: []int{1}, relay: []int{1, 4}, least: 0.95, waits: 200 * time.Millisecond},
+		"0.1 per second, reports":      {ses: 14, set: relayOn(Settings{MaxRate: 0.1, RelayRate: 2}), queue: []int{1}, relay: []int{1}, least: 0.45, waits: 60 * time.Second, reports: true},
+		"0.4 per second, reports":      {ses: 14, set: relayOn(Settings{MaxRate: 0.4, RelayRate: 2}), queue: []int{1}, relay: []int{1}, least: 0.45, waits: 15 * time.Second, reports: true},
+		"default account, reports":     {ses: 14, set: relayOn(Settings{RelayRate: 2}), queue: []int{1}, relay: []int{1}, least: 0.7, waits: time.Second, reports: true},
 		"leader changes":               {ses: 14, set: relayOn(Settings{RelayRate: 2}), queue: []int{1, 3}, relay: []int{1}, least: 0.8, waits: 1100 * time.Millisecond, leaders: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			span := time.Minute
+			if tc.reports {
+				span = 20 * time.Minute
+				if tc.set.MaxRate == 0 {
+					span = time.Minute
+				}
+			}
 			p := newPacer(t)
 			l := tc.set.Rate(store.SendControl{State: "normal", AccountMaxRate: tc.ses})
 			second := perSecond(l.Applied, tc.ses)
@@ -138,12 +149,14 @@ func TestTurns(t *testing.T) {
 			if len(tc.relay) > 0 {
 				relay.share, relay.next = share(l.Relay/l.Applied, t0), t0
 			}
+			reports := &sender{sizes: []int{1}, share: share(reportShare, t0), maxWait: reportTurn, next: t0.Add(span)}
+			if tc.reports {
+				reports.next = t0
+			}
+			senders := []*sender{queue, relay, reports}
 			leaderUntil := t0.Add(7 * time.Second)
 			for {
-				s := queue
-				if relay.next.Before(queue.next) {
-					s = relay
-				}
+				s := slices.MinFunc(senders, func(a, b *sender) int { return a.next.Compare(b.next) })
 				if !s.next.Before(t0.Add(span)) {
 					break
 				}
@@ -152,19 +165,14 @@ func TestTurns(t *testing.T) {
 				}
 				s.step(p, l.Applied, second)
 			}
-			for _, s := range []*sender{queue, relay} { // a turn booked in the span may start after it
-				for len(s.log) > 0 && !s.log[len(s.log)-1].at.Before(t0.Add(span)) {
+			var all []sentAt // in order
+			for _, s := range senders {
+				for len(s.log) > 0 && !s.log[len(s.log)-1].at.Before(t0.Add(span)) { // booked in the span, starts after it
 					s.log = s.log[:len(s.log)-1]
 				}
+				all = append(all, s.log...)
 			}
-			var all []sentAt // both, in order
-			for i, j := 0, 0; i < len(queue.log) || j < len(relay.log); {
-				if j == len(relay.log) || (i < len(queue.log) && !queue.log[i].at.After(relay.log[j].at)) {
-					all, i = append(all, queue.log[i]), i+1
-				} else {
-					all, j = append(all, relay.log[j]), j+1
-				}
-			}
+			slices.SortFunc(all, func(a, b sentAt) int { return a.at.Compare(b.at) })
 			if w := worstSecond(all); float64(w) > second || second > tc.ses {
 				t.Errorf("%d recipients in one second, %v allowed", w, second)
 			}
@@ -174,7 +182,10 @@ func TestTurns(t *testing.T) {
 			for who, x := range map[string]struct {
 				s     *sender
 				share float64
-			}{"queue": {queue, l.Queue}, "relay": {relay, l.Relay}} {
+			}{"queue": {queue, l.Queue}, "relay": {relay, l.Relay}, "reports": {reports, l.Applied * reportShare}} {
+				if x.s == reports && !tc.reports {
+					continue
+				}
 				if got, want := float64(recipients(x.s.log)), tc.least*x.share*span.Seconds(); len(x.s.sizes) > 0 && got < want {
 					t.Errorf("the %s sent %v, want at least %.0f", who, got, want)
 				}
@@ -182,11 +193,11 @@ func TestTurns(t *testing.T) {
 					t.Errorf("the %s waited %s for a turn", who, x.s.longest)
 				}
 			}
-			if relay.refused > 0 {
+			if relay.refused > 0 && !tc.reports {
 				t.Errorf("%d relay messages were refused", relay.refused)
 			}
-			t.Logf("queue %d (waited %s), relay %d (waited %s) of %v; worst second %d", recipients(queue.log), queue.longest,
-				recipients(relay.log), relay.longest, l.Applied*span.Seconds(), worstSecond(all))
+			t.Logf("queue %d (waited %s), relay %d (waited %s), reports %d (waited %s) of %v; worst second %d", recipients(queue.log), queue.longest,
+				recipients(relay.log), relay.longest, recipients(reports.log), reports.longest, l.Applied*span.Seconds(), worstSecond(all))
 		})
 	}
 }
@@ -278,5 +289,19 @@ func TestClockSetBack(t *testing.T) {
 	p.book(t0.Add(time.Hour), 1, 14, 14, 0)
 	if w, ok := p.book(t0, 1, 14, 14, 0); w != 0 || !ok {
 		t.Fatalf("the clock went back an hour: wait %s", w)
+	}
+	if w, ok := p.book(t0.Add(-20*time.Second), 1, 14, 14, 0); w != 0 || !ok {
+		t.Fatalf("the clock went back 20 seconds: wait %s", w)
+	}
+	if _, err := p.st.Pool().Exec(t.Context(), `UPDATE rate_buckets SET tokens = 0, updated_at = now() + interval '1 hour'`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := p.st.TakeTokens(t.Context(), relayBucket, 1, 2); !ok || err != nil {
+		t.Fatalf("the relay's bucket after the clock went back an hour: %v, %v", ok, err)
+	}
+	// Nobody books further ahead than MaxBookAhead, whatever they ask for: a place beyond it can only be a changed clock.
+	p.book(t0, 50, 1, 1, 0)
+	if w, ok := p.book(t0, 1, 1, 1, time.Hour); ok || w < 50*time.Second {
+		t.Fatalf("booked %s ahead: %v", w, ok)
 	}
 }

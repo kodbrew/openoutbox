@@ -64,7 +64,7 @@ func sentFull(t *testing.T, f fixture, key string) string {
 	if err != nil || o.ID != e.ID {
 		t.Fatalf("claim %v %v", o.ID, err)
 	}
-	if err := f.s.MarkSent(ctx, o.ID, "ses-"+key); err != nil {
+	if err := f.s.MarkSent(ctx, o.ID, o.ClaimID, "ses-"+key); err != nil {
 		t.Fatal(err)
 	}
 	return e.ID.String()
@@ -85,10 +85,11 @@ func TestRetentionWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID); err != nil || o.ID != rj.ID {
+	o, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
+	if err != nil || o.ID != rj.ID {
 		t.Fatalf("claim %v %v", o.ID, err)
 	}
-	if err := f.s.Fail(ctx, rj.ID, store.StatusRejected, "MessageRejected: address ret@example.com is blocked"); err != nil {
+	if err := f.s.Fail(ctx, rj.ID, o.ClaimID, store.StatusRejected, "MessageRejected: address ret@example.com is blocked"); err != nil {
 		t.Fatal(err)
 	}
 	age(t, f, rj.ID.String(), 31*24*time.Hour)

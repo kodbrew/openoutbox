@@ -125,7 +125,7 @@ func TestRelaySendsTheMessageUnchanged(t *testing.T) {
 	}
 	// Nothing is queued: the relay sent it during the transaction. Both recipients count against the daily quota.
 	ctx := context.Background()
-	if heads, err := e.st.Heads(ctx, store.AnySize, store.AnySize); err != nil || len(heads) != 0 {
+	if heads, err := e.st.Heads(ctx, store.AnySize); err != nil || len(heads) != 0 {
 		t.Errorf("heads = %v, %v", heads, err)
 	}
 	if u, err := e.st.SentUsage(ctx, time.Now()); err != nil || u.Relay != 2 {

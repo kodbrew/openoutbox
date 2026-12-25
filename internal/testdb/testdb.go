@@ -212,13 +212,13 @@ func NewApp(t testing.TB) (owner, app *pgxpool.Pool) {
 
 // ClaimNext claims the oldest due message of an application in one class, as the sender does.
 func ClaimNext(ctx context.Context, st *store.Store, priority int, app uuid.UUID) (store.Outgoing, error) {
-	heads, err := st.Heads(ctx, store.AnySize, store.AnySize)
+	heads, err := st.Heads(ctx, store.AnySize)
 	if err != nil {
 		return store.Outgoing{}, err
 	}
 	for _, h := range heads {
 		if h.Priority == priority && h.AppID == app {
-			return st.Claim(ctx, h.ID)
+			return st.Claim(ctx, h.ID, uuid.New())
 		}
 	}
 	return store.Outgoing{}, store.ErrNotFound

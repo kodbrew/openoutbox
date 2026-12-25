@@ -171,9 +171,9 @@ func (s *Store) Enqueue(ctx context.Context, m NewMessage) (Enqueued, error) {
 	if err != nil {
 		return Enqueued{}, err
 	}
-	kind, attempts := KindApp, 0
+	kind, attempts, claim := KindApp, 0, (*uuid.UUID)(nil)
 	if m.Relay {
-		kind, attempts = KindRelay, 1
+		kind, attempts, claim = KindRelay, 1, &id // a relay row is one attempt, never claimed again: its id is its claim
 	}
 	// The key is remembered for IdempotencyWindow: an older message holding it lets go of it (its key is cleared), so
 	// this request is a new message rather than a unique-constraint conflict.
@@ -183,12 +183,12 @@ func (s *Store) Enqueue(ctx context.Context, m NewMessage) (Enqueued, error) {
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO messages (id, app_id, for_app_id, token_id, mode, idempotency_key, request_hash, priority,
 			status, from_addr, from_name, reply_to, recipients, recipient_domain, recipient_count, subject, html, body_text, tags,
-			trace_carrier, headers, bypass_suppression, kind, content_purged, attempts)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+			trace_carrier, headers, bypass_suppression, kind, content_purged, attempts, claim_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
 		ON CONFLICT (app_id, idempotency_key) DO NOTHING`,
 		id, m.AppID, m.ForAppID, m.TokenID, m.Mode, m.IdempotencyKey, m.RequestHash, m.Priority, status,
 		m.FromAddr, m.FromName, m.ReplyTo, recipients, policy.DomainOf(recipients[0]), len(recipients),
-		m.Subject, m.HTML, m.Text, tagJSON, carrierJSON, headersJSON, m.BypassSuppression, kind, m.Relay, attempts)
+		m.Subject, m.HTML, m.Text, tagJSON, carrierJSON, headersJSON, m.BypassSuppression, kind, m.Relay, attempts, claim)
 	if err != nil {
 		return Enqueued{}, err
 	}
@@ -305,14 +305,13 @@ type Head struct {
 // AnySize is no limit for Heads.
 const AnySize = math.MaxInt32
 
-// Heads lists, per class and owner application, the oldest message that is due and goes to at most room recipients, or
-// to more than most: one that can never be sent.
-func (s *Store) Heads(ctx context.Context, room, most int) ([]Head, error) {
+// Heads lists, per class and owner application, the oldest message that is due and goes to at most room recipients.
+func (s *Store) Heads(ctx context.Context, room int) ([]Head, error) {
 	rows, err := s.db.Query(ctx, `SELECT DISTINCT ON (m.priority, m.for_app_id) m.id, m.recipient_count, m.priority, m.for_app_id, a.slug, m.created_at
 		FROM messages m JOIN apps a ON a.id = m.for_app_id
-		WHERE m.status = 'queued' AND m.next_attempt_at <= now() AND (m.recipient_count <= $1::int OR m.recipient_count > $2::int)
+		WHERE m.status = 'queued' AND m.next_attempt_at <= now() AND m.recipient_count <= $1::int
 			AND (m.priority = 1 OR NOT a.reputation_paused) -- a reputation stop holds everything but CRITICAL
-		ORDER BY m.priority, m.for_app_id, m.created_at, m.id`, room, most)
+		ORDER BY m.priority, m.for_app_id, m.created_at, m.id`, room)
 	if err != nil {
 		return nil, err
 	}
@@ -331,6 +330,7 @@ func (s *Store) Heads(ctx context.Context, room, most int) ([]Head, error) {
 // Outgoing is a claimed message ready to hand to SES.
 type Outgoing struct {
 	ID           uuid.UUID
+	ClaimID      uuid.UUID
 	AppID        uuid.UUID
 	ForAppSlug   string
 	Mode         string
@@ -350,16 +350,18 @@ type Outgoing struct {
 	Attachments  []Attachment
 }
 
-// Claim moves a queued message (a Head) to "sending". It returns ErrNotFound when it is no longer queued. After any other
-// error the message may have been claimed or not (a lost connection); the caller gives it back with Requeue.
-func (s *Store) Claim(ctx context.Context, id uuid.UUID) (Outgoing, error) {
-	var o Outgoing
+// Claim moves a queued message (a Head) to "sending" under claimID, a new id of the caller's. Every write that ends the
+// claim names it, and does nothing (ErrNotFound) when the message is no longer held by it. Claim returns ErrNotFound when
+// the message is not queued. After any other error it may have been claimed or not (a lost connection); the caller gives
+// it back with Requeue.
+func (s *Store) Claim(ctx context.Context, id, claimID uuid.UUID) (Outgoing, error) {
+	o := Outgoing{ClaimID: claimID}
 	var tags, carrier, headers []byte
-	err := s.db.QueryRow(ctx, `UPDATE messages m SET status = 'sending', attempts = attempts + 1, updated_at = now()
+	err := s.db.QueryRow(ctx, `UPDATE messages m SET status = 'sending', attempts = attempts + 1, claim_id = $2, updated_at = now()
 		FROM apps a
 		WHERE a.id = m.for_app_id AND m.id = $1 AND m.status = 'queued'
 		RETURNING m.id, m.app_id, a.slug, m.mode, m.priority, m.from_addr, m.from_name, m.reply_to, m.recipients,
-			m.subject, m.html, m.body_text, m.tags, m.attempts, m.created_at, m.trace_carrier, m.headers`, id).
+			m.subject, m.html, m.body_text, m.tags, m.attempts, m.created_at, m.trace_carrier, m.headers`, id, claimID).
 		Scan(&o.ID, &o.AppID, &o.ForAppSlug, &o.Mode, &o.Priority, &o.FromAddr, &o.FromName, &o.ReplyTo, &o.Recipients,
 			&o.Subject, &o.HTML, &o.Text, &tags, &o.Attempts, &o.CreatedAt, &carrier, &headers)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -392,15 +394,19 @@ func (s *Store) Claim(ctx context.Context, id uuid.UUID) (Outgoing, error) {
 	return o, rows.Err()
 }
 
-func (s *Store) finish(ctx context.Context, id uuid.UUID, set string, event, detail string, args ...any) error {
+// finish ends a claim: only the one that is in the row, so a write that comes late (its replica was frozen, or it is
+// tried again because its answer was lost) cannot touch a message that someone else claimed since. In set, the arguments
+// start at $3.
+func (s *Store) finish(ctx context.Context, id, claimID uuid.UUID, set string, event, detail string, args ...any) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	var appID uuid.UUID
-	all := append([]any{id}, args...)
-	if err := tx.QueryRow(ctx, `UPDATE messages SET `+set+`, updated_at = now() WHERE id = $1 AND status = 'sending' RETURNING app_id`, all...).Scan(&appID); err != nil {
+	all := append([]any{id, claimID}, args...)
+	if err := tx.QueryRow(ctx, `UPDATE messages SET `+set+`, claim_id = NULL, updated_at = now()
+		WHERE id = $1 AND status = 'sending' AND claim_id = $2 RETURNING app_id`, all...).Scan(&appID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -439,33 +445,33 @@ func Persist(ctx context.Context, until time.Time, fn func(ctx context.Context) 
 }
 
 // MarkSent records SES's acceptance.
-func (s *Store) MarkSent(ctx context.Context, id uuid.UUID, sesID string) error {
-	return s.finish(ctx, id, `status = 'sent', sent_at = now(), ses_message_id = $2, last_error = ''`, StatusSent, "", sesID)
+func (s *Store) MarkSent(ctx context.Context, id, claimID uuid.UUID, sesID string) error {
+	return s.finish(ctx, id, claimID, `status = 'sent', sent_at = now(), ses_message_id = $3, last_error = ''`, StatusSent, "", sesID)
 }
 
 // AbortRelay removes a relay message that SES did not take (throttled, transient error): nothing was sent, and the
-// SMTP client retries the transaction later under the same idempotency key.
+// SMTP client retries the transaction later under the same idempotency key, as a new row: id is this attempt alone.
 func (s *Store) AbortRelay(ctx context.Context, id uuid.UUID) error {
 	_, err := s.db.Exec(ctx, `DELETE FROM messages WHERE id = $1 AND kind = 'relay' AND status = 'sending'`, id)
 	return err
 }
 
 // Requeue returns a message to the queue without counting the attempt (throttled or paused before SES saw it).
-func (s *Store) Requeue(ctx context.Context, id uuid.UUID) error {
-	return s.finish(ctx, id, `status = 'queued', attempts = greatest(attempts - 1, 0)`, "", "")
+func (s *Store) Requeue(ctx context.Context, id, claimID uuid.UUID) error {
+	return s.finish(ctx, id, claimID, `status = 'queued', attempts = greatest(attempts - 1, 0)`, "", "")
 }
 
 // Retry schedules another attempt after a transient error.
-func (s *Store) Retry(ctx context.Context, id uuid.UUID, at time.Time, errText string) error {
-	return s.finish(ctx, id, `status = 'queued', next_attempt_at = $2, last_error = $3`, "", "", at, errText)
+func (s *Store) Retry(ctx context.Context, id, claimID uuid.UUID, at time.Time, errText string) error {
+	return s.finish(ctx, id, claimID, `status = 'queued', next_attempt_at = $3, last_error = $4`, "", "", at, errText)
 }
 
 // Fail ends a message as rejected or failed.
-func (s *Store) Fail(ctx context.Context, id uuid.UUID, status, errText string) error {
+func (s *Store) Fail(ctx context.Context, id, claimID uuid.UUID, status, errText string) error {
 	if status != StatusRejected && status != StatusFailed {
 		return errors.New("store: Fail takes rejected or failed")
 	}
-	return s.finish(ctx, id, `status = $2, last_error = $3`, status, errText, status, errText)
+	return s.finish(ctx, id, claimID, `status = $3, last_error = $4`, status, errText, status, errText)
 }
 
 // BulkInWindow counts the queue's BULK recipients sent in the last 24 hours (relay mail has its own share).
@@ -485,7 +491,7 @@ func (s *Store) SweepStuck(ctx context.Context, olderThan time.Duration) (int, e
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	rows, err := tx.Query(ctx, `UPDATE messages SET status = 'failed', last_error = 'outcome unknown: sender stopped while sending',
-		updated_at = now() WHERE status = 'sending' AND updated_at < now() - $1::interval RETURNING id, app_id`, olderThan.String())
+		claim_id = NULL, updated_at = now() WHERE status = 'sending' AND updated_at < now() - $1::interval RETURNING id, app_id`, olderThan.String())
 	if err != nil {
 		return 0, err
 	}

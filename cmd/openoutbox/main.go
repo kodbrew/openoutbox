@@ -123,6 +123,10 @@ func limiterConfig() limiter.Config {
 	return limiter.Config{WarmupStart: 1, WarmupStep: 30 * time.Second, CooldownBase: 60 * time.Second, CooldownMax: 15 * time.Minute}
 }
 
+// keepWaiting is the order in which a setting that stopped the queue can be removed without releasing the waiting mail.
+const keepWaiting = "to keep waiting mail where it is, run `openoutbox migrate`, then `openoutbox admin pause -by <name> -reason <text>`, " +
+	"and only then remove the setting and start; without the pause, waiting mail goes out at once"
+
 // sendSettings is the environment's part of the sending limits (sendctl.Settings.Rate and Daily decide what applies).
 // A limit that is not a number is left out, with a warning for the log. One of 0 or less is an error: earlier releases
 // stopped the queue with it, so taking it as "automatic" could release mail that was meant to wait. The settings
@@ -138,10 +142,9 @@ func sendSettings() (s sendctl.Settings, warnings []string, err error) {
 		name string
 		def  float64
 		dst  *float64
-		stop string
 	}{
-		{"MAX_RATE", 0, &s.MaxRate, "remove the setting for the account's own rate, or pause sending in the panel"},
-		{"ACCOUNT_DAILY", 50000, &s.AccountDaily, "remove the setting for the account's own quota, or pause sending in the panel"},
+		{"MAX_RATE", 0, &s.MaxRate},
+		{"ACCOUNT_DAILY", 50000, &s.AccountDaily},
 	} {
 		*v.dst = v.def
 		raw, _, _, ferr := env.Lookup(v.name)
@@ -154,7 +157,7 @@ func sendSettings() (s sendctl.Settings, warnings []string, err error) {
 		case errors.Is(perr, strconv.ErrSyntax) || math.IsNaN(f) || math.IsInf(f, 1):
 			warnings = append(warnings, fmt.Sprintf("%s is not a number (%q): the automatic value is used", env.Name(v.name), raw))
 		case f <= 0:
-			err = errors.Join(err, fmt.Errorf("%s must be above 0, not %s: %s", env.Name(v.name), raw, v.stop))
+			err = errors.Join(err, fmt.Errorf("%s must be above 0, not %s: %s", env.Name(v.name), raw, keepWaiting))
 		default:
 			*v.dst = f
 		}

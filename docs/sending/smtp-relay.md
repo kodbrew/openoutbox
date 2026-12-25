@@ -44,7 +44,7 @@ secret. See [SMTP submission](/sending/smtp-submission/) for how to turn the end
 | Reply | Meaning |
 |---|---|
 | `250` | SES took the message (or an earlier attempt did). |
-| `451` | Nothing was sent. Try later. SES throttling, an exhausted relay share, a pause, an unready domain or a store error all end here. |
+| `451` | Nothing was sent. Try later. SES throttling, an exhausted relay share, a message to more recipients than the relay's daily share, a pause, an unready domain or a store error all end here. |
 | `554` | SES refused this message. The client should return it to the sender. |
 | `550` | A rule refused it: sender not allowed, a sender rule that does not allow the relay priority, `Relay is not enabled`, or a suppressed recipient. |
 
@@ -53,6 +53,10 @@ secret. See [SMTP submission](/sending/smtp-submission/) for how to turn the end
 The key is derived from the token, the `Message-ID` and the recipients, so an SMTP retry after a lost reply is sent once.
 Like every idempotency key it is remembered for 24 hours. A message without a `Message-ID` cannot be recognised and gets
 a random key.
+
+There is one gap. If the database is away when SES refuses a message for now, and the server stops or the database stays
+away for more than 5 minutes, OpenOutbox cannot record that the message was not sent. Its outcome then counts as
+unknown, and the client's next try is answered `250` without sending it again.
 
 ## Bounces after SES accepted the mail
 
@@ -68,5 +72,4 @@ log has `relay.dsn_failed`.
 per second), `OPENOUTBOX_DSN_DOMAINS`. See [Configuration](/configuration/). The relay gets at most half of each
 [sending limit](/concepts/ses-limits/#the-relay-s-share). Past its share it answers `451` at once. Within it, a
 message waits for its turn between the queue's messages, at most 5 seconds. A message to more recipients than the relay's
-whole daily share is refused with `554`, since it could never be sent; with `OPENOUTBOX_RELAY_DAILY=0` everything gets
-`451` instead.
+whole daily share gets `451` until the limit is raised.

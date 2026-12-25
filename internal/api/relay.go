@@ -37,7 +37,6 @@ const (
 	RelaySent     RelayResult = iota // 250: SES took it (or an earlier attempt did)
 	RelayDeferred                    // 451: nothing sent, try again later
 	RelayRejected                    // 554: SES refused this message; the client returns it to the sender
-	RelayTooLarge                    // 554: more recipients than the relay may send to in a whole day; it can never go
 )
 
 func relayReason(err error) *connect.Error {
@@ -204,14 +203,14 @@ func (s *Server) Relay(ctx context.Context, p store.Principal, m RelayMessage) (
 	if err == nil {
 		s.Metrics.Message(ctx, owner.Slug, prio, store.StatusSent)
 		s.Log.InfoContext(ctx, "relay message sent", append(attrs, slog.String("event", "message.sent"), slog.String("ses_message_id", sesID))...)
-		return RelaySent, s.Store.MarkSent(dbctx, res.ID, sesID)
+		return RelaySent, s.Store.MarkSent(dbctx, res.ID, res.ID, sesID)
 	}
 	kind := ses.KindOf(err)
 	attrs = append(attrs, obs.Err(err), slog.String("ses_error", kind.String()))
 	if kind == ses.KindRejected {
 		s.Metrics.Message(ctx, owner.Slug, prio, store.StatusRejected)
 		s.Log.WarnContext(ctx, "relay message rejected by ses", append(attrs, slog.String("event", "message.rejected"))...)
-		return RelayRejected, s.Store.Fail(dbctx, res.ID, store.StatusRejected, err.Error())
+		return RelayRejected, s.Store.Fail(dbctx, res.ID, res.ID, store.StatusRejected, err.Error())
 	}
 	if s.Control != nil {
 		now := time.Now()
@@ -256,11 +255,11 @@ const relayHighShare = 0.8
 
 // relayPaceWait is how long a relay message waits for its turn in the account's rate, which the queue also uses. The relay's
 // own share is not waited for: a message past it gets 451 at once.
-const relayPaceWait = 5 * time.Second
+const relayPaceWait = store.MaxBookAhead
 
 // relayShare checks the shared sending state and takes the relay's share of the daily limit and of the rate for n
 // recipients, and waits for the message's turn. It answers RelaySent when the message must go to SES now, RelayDeferred
-// when it must wait (paused, a share used up, state unreadable), RelayTooLarge when it can never go under this limit.
+// when it must wait (paused, a share used up or too small for it, state unreadable).
 func (s *Server) relayShare(ctx context.Context, n int, attrs []any) (RelayResult, error) {
 	now := time.Now()
 	row, c, err := s.Control.Current(ctx, now)
@@ -281,11 +280,6 @@ func (s *Server) relayShare(ctx context.Context, n int, attrs []any) (RelayResul
 	// The total counts too: the queue may have used more than its share, when the limit was lowered or while the queue's
 	// leader runs without the relay.
 	daily := s.Control.Settings.Daily(row)
-	if daily.Relay >= 1 && float64(n) > daily.Relay { // a share of 0 is a stop, not a size: that mail waits
-		s.Log.ErrorContext(ctx, "relay message refused: larger than the relay's daily share", append(attrs, slog.Float64("share", daily.Relay),
-			slog.String("event", "relay.too_large"))...)
-		return RelayTooLarge, nil
-	}
 	if relay := float64(used.Relay + n); relay > daily.Relay || float64(used.Total()+n) > daily.Applied {
 		s.Log.ErrorContext(ctx, "relay daily share used up, deferred", append(attrs, slog.Int("used", used.Relay),
 			slog.Float64("share", daily.Relay), slog.Int("used_total", used.Total()), slog.String("event", "relay.quota_exceeded"))...)

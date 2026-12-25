@@ -514,9 +514,6 @@ func (s *session) relayData(r io.Reader) error {
 	case api.RelayRejected:
 		s.log("smtp message refused", "ses_rejected", "")
 		return smtpErr(554, smtp.EnhancedCode{5, 7, 1}, "Message refused by the sending service")
-	case api.RelayTooLarge:
-		s.log("smtp message refused", "too_many_for_daily_limit", "")
-		return smtpErr(554, smtp.EnhancedCode{5, 5, 3}, "Too many recipients: more than the relay may send to in 24 hours")
 	}
 	s.log("smtp message deferred", "deferred", "")
 	return smtpErr(451, smtp.EnhancedCode{4, 3, 0}, "Temporary failure, try again later")

@@ -68,7 +68,7 @@ func TestPollAppliesAndDeletes(t *testing.T) {
 		t.Fatal(err)
 	}
 	o, _ := testdb.ClaimNext(ctx, st, 2, app.ID)
-	_ = st.MarkSent(ctx, o.ID, "ses-1")
+	_ = st.MarkSent(ctx, o.ID, o.ClaimID, "ses-1")
 
 	bounce := `{"eventType":"Bounce","bounce":{"bounceType":"Permanent","bounceSubType":"General","bouncedRecipients":[{"emailAddress":"kotu@example.com"}]},
 "mail":{"messageId":"ses-1","tags":{"kbmail_message":["` + e.ID.String() + `"]}}}`
@@ -129,7 +129,7 @@ func TestDeliveryLoggedAtInfo(t *testing.T) {
 		t.Fatal(err)
 	}
 	o, _ := testdb.ClaimNext(ctx, st, 2, app.ID)
-	_ = st.MarkSent(ctx, o.ID, "ses-2")
+	_ = st.MarkSent(ctx, o.ID, o.ClaimID, "ses-2")
 	tags := `"mail":{"messageId":"ses-2","tags":{"kbmail_message":["` + e.ID.String() + `"]}}`
 	q := &fakeSQS{queue: []types.Message{
 		{Body: snsBody(t, "d1", `{"eventType":"Delivery","delivery":{"recipients":["iyi@example.com"]},`+tags+`}`), ReceiptHandle: aws.String("r1")},
@@ -189,12 +189,15 @@ func TestRelayBounceSendsOneDSN(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		claim := e.ID // a relay row's claim is its own id
 		if !relay {
-			if o, err := testdb.ClaimNext(ctx, st, 1, app.ID); err != nil || o.ID != e.ID {
+			o, err := testdb.ClaimNext(ctx, st, 1, app.ID)
+			if err != nil || o.ID != e.ID {
 				t.Fatalf("claim %v %v", o.ID, err)
 			}
+			claim = o.ClaimID
 		}
-		if err := st.MarkSent(ctx, e.ID, "ses-"+key); err != nil {
+		if err := st.MarkSent(ctx, e.ID, claim, "ses-"+key); err != nil {
 			t.Fatal(err)
 		}
 		return e.ID.String()

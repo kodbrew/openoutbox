@@ -17,6 +17,13 @@ CREATE TABLE send_pace (
 );
 INSERT INTO send_pace (id) VALUES (1);
 
+-- The bounce reports' own part of the rate, next to the relay's.
+INSERT INTO rate_buckets (name, tokens) VALUES ('relay_reports', 0);
+
+-- Who is sending a message now: every claim has its own id, and only the claim that is in the row can end it. A replica
+-- that was away for long cannot give back, or mark, a message that another one is sending meanwhile.
+ALTER TABLE messages ADD COLUMN claim_id uuid;
+
 -- The relay's bounce reports of the last 24 hours: mail that has no row in messages but counts for the daily limit.
 CREATE TABLE relay_reports (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -26,6 +33,8 @@ CREATE TABLE relay_reports (
 CREATE INDEX relay_reports_sent_at ON relay_reports (sent_at);
 
 -- +goose Down
+ALTER TABLE messages DROP COLUMN claim_id;
+DELETE FROM rate_buckets WHERE name = 'relay_reports';
 DROP TABLE relay_reports;
 DROP TABLE send_pace;
 ALTER TABLE send_control DROP COLUMN account_max_rate, DROP COLUMN account_rate_read_at, DROP COLUMN account_failed_at;

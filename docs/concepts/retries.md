@@ -10,8 +10,9 @@ When a call to SES fails with a transient error, the message goes back to the qu
 
 10 seconds, 1 minute, 5 minutes, 30 minutes, then 2 hours for every later attempt.
 
-When the next retry would fall more than 24 hours after the message was created, the message fails (`failed`). A
-message that SES rejects (`rejected`) is not retried.
+When the next retry would fall more than 24 hours after the message was created, the message fails (`failed`), but not
+before it had each of these retries: it may have waited that long for a limit or a pause. A message that SES rejects
+(`rejected`) is not retried.
 
 SES throttling and quota errors do not count as failures of the message. They pause sending for all messages and the
 message is put back. See [SES limits and quota](/concepts/ses-limits/).
