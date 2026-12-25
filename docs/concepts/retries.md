@@ -34,7 +34,9 @@ It is the other way round when a replica **stops** (crash, kill, power loss) in 
 not. Look for such messages by the `failed` status; the error says `outcome unknown`.
 
 When a replica gets SES's answer so late that its message was marked `failed` meanwhile, it logs
-`message.sent_not_recorded` with the message id and the SES message id: that message did go out.
+`message.sent_not_recorded` with the message id and the SES message id: that message did go out. With
+[feedback](/concepts/feedback/) set up, SES's own event then changes the status to `delivered`, `bounced` or `complained`.
+When that event comes first, the message is recorded as sent by it, and nothing is logged.
 
 ## Idempotency
 

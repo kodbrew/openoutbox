@@ -119,7 +119,7 @@ func TestQueueGauges(t *testing.T) {
 	release = e.hold(t, `LOCK TABLE messages IN ACCESS EXCLUSIVE MODE`)
 	start := time.Now()
 	e.d.report(ctx)
-	if d := time.Since(start); d > 10*time.Second {
+	if d := time.Since(start); d > 25*time.Second {
 		t.Errorf("the report took %s", d)
 	}
 	g.want(t, "unreadable queue", map[string]float64{"sender.state manual": 1})

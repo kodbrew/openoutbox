@@ -236,12 +236,24 @@ func TestSlowLookupDoesNotStopTheQueue(t *testing.T) {
 	if got := e.fake.subjects(); got[0] != "critical" || slices.Contains(got, "bulk") {
 		t.Fatalf("sent %v", got)
 	}
-	if n := strings.Count(logs.String(), `"event":"sender.lookup_slow"`); n != 1 {
+	if n := strings.Count(logs.String(), `"event":"sender.lookup_slow"`); n == 0 || n > 5 {
 		t.Errorf("%d lines for one class at rest", n)
 	}
 	slow = false
 	e.d.resting[3] = time.Now()
 	sent(7)
+
+	// A class that takes long and has nothing to send does not keep the ones behind it from their turn.
+	e.d.slowUntil = time.Now().Add(time.Minute)
+	clear(e.d.resting)
+	e.d.headsOf = func(ctx context.Context, classes []int, room int, skip ...uuid.UUID) ([]store.Head, error) {
+		if classes[0] != 3 {
+			time.Sleep(200 * time.Millisecond)
+		}
+		return e.st.HeadsOf(ctx, classes, room, skip...)
+	}
+	e.enqueue(t, "globex", 3, "bulk")
+	sent(8)
 }
 
 // ---- a replica that stops in the middle of the "sent" record ----

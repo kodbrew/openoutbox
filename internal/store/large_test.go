@@ -212,7 +212,7 @@ func TestSenderReadsLittle(t *testing.T) {
 			}, 10},
 			"claim":            {func(s *store.Store) error { _, err := s.Claim(ctx, id, uuid.New()); return err }, 10},
 			"sweep":            {func(s *store.Store) error { _, err := s.SweepStuck(ctx, 5*time.Minute); return err }, 10},
-			"oldest age":       {func(s *store.Store) error { _, err := s.OldestDue(ctx); return err }, 100},
+			"oldest age":       {func(s *store.Store) error { _, err := s.OldestDue(ctx, 3); return err }, 100},
 			"daily use, first": {func(s *store.Store) error { _, err := s.SentUsage(ctx, now); return err }, 2 * n},
 		} {
 			if name == "claim" && id == uuid.Nil {

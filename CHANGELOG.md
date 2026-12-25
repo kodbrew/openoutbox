@@ -50,8 +50,8 @@ Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operatio
   failed.
 - Metric `queue.oldest_age`: how long the oldest message of a priority has been due and not finished, in seconds. Every
   replica reports it, also when the sender hangs. The docs have an example alert.
-- A warning in the log, `message.sent_not_recorded`, when SES took a message whose claim was over before that could be
-  recorded.
+- A warning in the log, `message.sent_not_recorded`, when SES took a message that had been marked `failed` before that
+  could be recorded.
 - Metrics `sender.daily_usage`, `sender.daily_used` and `sender.daily_limit`, with an example alert at 80%.
 
 ### Fixed
@@ -68,6 +68,10 @@ Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operatio
   later, for as long as its connection lived: the leader waited for the locked row, and so did the next one. The record is
   now one statement, the sweep and the sender pass by a message that someone holds, and every database call of the sender
   has a time limit. This was also in earlier releases.
+- **A very long queue, or very much mail in the last 24 hours, no longer slows down every message.** The sender read the
+  whole queue and the whole day again for each one. Now it looks up only the message that is next, by application and
+  priority, and reads the day once. When a lookup is still too slow, the other priorities go on.
+- A message whose delivery event came before the sender had recorded it as sent now counts in the daily use.
 - The docs said that a message is never sent twice. OpenOutbox sends at least once: a call to SES that gets no answer
   within 30 seconds, or during which the process was frozen, is tried again, and SES may get the message twice. The
   behaviour did not change; see [Retries](docs/concepts/retries.md#at-least-once).

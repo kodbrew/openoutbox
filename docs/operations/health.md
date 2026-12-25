@@ -31,7 +31,10 @@ healthcheck:
 - `queue.oldest_age`: how long the oldest message of a priority has been due
   ([example alert](/operations/observability/#alert-on-waiting-mail)). It also rises when the sender hangs.
 - `queue.depth` per priority.
-- The `message.sent_not_recorded` log event: SES took a message that OpenOutbox had already marked `failed`.
+- The `message.sent_not_recorded` log event: SES took a message after OpenOutbox had marked it `failed` with an unknown
+  outcome, and no event of SES has corrected the status yet.
+- The `sender.lookup_slow` log event: looking up the waiting mail of a priority takes long (`timeout`: too long). It is
+  left out for up to 30 seconds while the others go on.
 - `sender.daily_usage`, the used part of the daily limit ([example alert at 80%](/operations/observability/#alert-on-the-daily-limit)).
 - The `sender.account_read_failed` log event: the SES account's limits could not be read. It is logged once, not at
   every retry, and says which rate is used meanwhile.

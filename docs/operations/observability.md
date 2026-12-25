@@ -52,9 +52,13 @@ counters end in `_total`.
 
 The default metric export interval is 60 seconds (`OTEL_METRIC_EXPORT_INTERVAL`).
 
-Every replica reports the two `queue` gauges and `sender.state`, whoever leads, every 15 seconds from the database. The
-values are the same on each, so take the maximum over the replicas, not the sum. A replica that cannot read them reports
+Every replica reports the two `queue` gauges and `sender.state`, whoever leads, every 15 seconds from the database. They
+all read the same data, so take the maximum over the replicas, not the sum. A replica that cannot read them reports
 nothing, not its last value.
+
+`sender.state` can differ in one case: when only the queue's own part of the daily limit is used up, the leader reports
+`paused_quota` and the others `normal` or `warmup`, because the relay still sends. The maximum then shows both states at 1. The other
+states, `manual` among them, are the same on every replica.
 
 ### Alert on waiting mail
 

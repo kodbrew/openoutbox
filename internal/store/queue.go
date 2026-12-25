@@ -630,35 +630,21 @@ func (s *Store) QueueDepth(ctx context.Context) (map[int]int, error) {
 	return out, rows.Err()
 }
 
-// OldestDue is, per priority class, how long the message that has waited longest has been due without being finished:
-// queued or in "sending". A planned retry counts from when it is due; a class where nothing waits has 0. Rows that
-// someone locked are read all the same.
+// OldestDue is how long the message of one priority class that has waited longest has been due without being finished:
+// queued or in "sending". A planned retry counts from when it is due; 0 when nothing waits. Rows that someone locked are
+// read all the same.
 //
-// The queue may be long, so it is not read as a whole. Per class and application a few messages are looked up in the
-// queue's order (messages_queue): the first one that was never tried, which is the oldest of its kind, and the first 20
-// that are due, because retries can be due in another order. With more due retries than that, the value is the longest
-// among those that are sent next.
-func (s *Store) OldestDue(ctx context.Context) (map[int]time.Duration, error) {
+// The queue may be long, so it is not read as a whole. Per application a few messages are looked up in the queue's order
+// (messages_queue): the first one that was never tried, which is the oldest of its kind, and the first 20 that are due,
+// because retries can be due in another order. With more due retries than that, the value is the longest among those that
+// are sent next.
+func (s *Store) OldestDue(ctx context.Context, class int) (time.Duration, error) {
 	const first = `(SELECT m.next_attempt_at AS due FROM messages m
-		WHERE m.status = 'queued' AND m.priority = p.priority AND m.for_app_id = a.id AND %s ORDER BY m.created_at, m.id LIMIT %d)`
-	rows, err := s.db.Query(ctx, `SELECT p.priority, greatest(extract(epoch FROM now() - min(d.due)), 0)::float8
-		FROM (VALUES (1), (2), (3)) p(priority) LEFT JOIN LATERAL (
+		WHERE m.status = 'queued' AND m.priority = $1::int AND m.for_app_id = a.id AND %s ORDER BY m.created_at, m.id LIMIT %d)`
+	var secs float64
+	err := s.db.QueryRow(ctx, `SELECT coalesce(greatest(extract(epoch FROM now() - min(d.due)), 0), 0)::float8 FROM (
 			SELECT q.due FROM apps a CROSS JOIN LATERAL (
 				`+fmt.Sprintf(first, "m.next_attempt_at <= now()", 20)+` UNION ALL `+fmt.Sprintf(first, "m.attempts = 0", 1)+`) q
-			UNION ALL SELECT m.next_attempt_at FROM messages m WHERE m.status = 'sending' AND m.priority = p.priority) d ON true
-		GROUP BY p.priority`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[int]time.Duration{}
-	for rows.Next() {
-		var p int
-		var secs float64
-		if err := rows.Scan(&p, &secs); err != nil {
-			return nil, err
-		}
-		out[p] = time.Duration(secs * float64(time.Second))
-	}
-	return out, rows.Err()
+			UNION ALL SELECT m.next_attempt_at FROM messages m WHERE m.status = 'sending' AND m.priority = $1::int) d`, class).Scan(&secs)
+	return time.Duration(secs * float64(time.Second)), err
 }

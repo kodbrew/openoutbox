@@ -286,20 +286,20 @@ func (d *Dispatcher) Step(ctx context.Context) (time.Duration, error) {
 		obs.WithJobID(msg.ID.String()))
 }
 
-const (
-	slowFor = time.Minute      // how long the classes are looked up one by one after a lookup that took too long
-	restFor = 30 * time.Second // how long a class is left out after its own lookup took too long
-)
+// slowFor is how long the classes are looked up one by one after a lookup that took too long.
+const slowFor = time.Minute
 
 var allClasses = []int{int(sched.Critical), int(sched.Transactional), int(sched.Bulk)}
 
 // heads is what may be sent now, without the messages that could not be claimed a moment ago.
 //
 // A lookup can take longer than its limit when the database is slow, or when very many messages that may not go yet are
-// in front. Trying the same again would send nothing, for as long as that lasts. So for a while each class is looked up on
-// its own, with twice the limit, and one that is still too slow rests while the others go on, critical mail first.
-// Twice the limit is 10 s of the lease's 15 s, and only one lookup of a step can take that long: the lease is renewed at
-// the start of each of these steps.
+// in front. Trying the same again would send nothing, for as long as that lasts. So for a while the classes are looked up
+// one by one, critical mail first, each with more time than all had together. A class that takes long ends the step's
+// lookups, what was found goes out, and the class rests for four times as long as it took, so that the others go on.
+//
+// All of it must end well within the lease (15 s), which is renewed at the start of each of these steps: a class gets
+// 1.5 times the limit (7.5 s), and "long" is a quarter of the limit (1.25 s), so the lookups take 10 s at most.
 func (d *Dispatcher) heads(ctx context.Context, now time.Time, room int) ([]store.Head, error) {
 	maps.DeleteFunc(d.held, func(_ uuid.UUID, until time.Time) bool { return !now.Before(until) })
 	lookup := func(limit time.Duration, classes ...int) ([]store.Head, error) {
@@ -322,17 +322,18 @@ func (d *Dispatcher) heads(ctx context.Context, now time.Time, room int) ([]stor
 		if now.Before(d.resting[class]) {
 			continue
 		}
-		hs, err := lookup(2*d.cfg.DBTimeout, class)
-		if tooSlow(err) {
-			d.resting[class] = d.now().Add(restFor)
-			d.log.Error("looking up waiting mail of a class takes too long, it is left out for a while", slog.Int("priority", class), obs.Err(err),
-				slog.String("event", "sender.lookup_slow"))
-			return out, nil // what was found goes first; the next step goes on with the other classes
-		}
-		if err != nil {
+		start := d.now()
+		hs, err := lookup(d.cfg.DBTimeout*3/2, class)
+		if err != nil && !tooSlow(err) {
 			return nil, err
 		}
 		out = append(out, hs...)
+		if took := d.now().Sub(start); took > d.cfg.DBTimeout/4 {
+			d.resting[class] = d.now().Add(4 * took)
+			d.log.Error("looking up the waiting mail of a class takes long, it is left out for a while", slog.Int("priority", class),
+				slog.Int64("duration_ms", took.Milliseconds()), slog.Bool("timeout", err != nil), slog.String("event", "sender.lookup_slow"))
+			break
+		}
 	}
 	return out, nil
 }
