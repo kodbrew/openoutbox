@@ -19,7 +19,7 @@ hero:
 
 features:
   - title: A durable queue with priorities
-    details: Critical, transactional and bulk. Inside a class, applications take turns by weight, and old mail is never starved. Mail is sent at least once: a send that fails is retried, and in rare cases a message can go out twice.
+    details: Critical, transactional and bulk. Inside a class, applications take turns by weight, and old mail is never starved. Mail is sent at least once, so in rare cases a message can go out twice.
   - title: One owner of the SES limits
     details: One rate limiter and one rolling 24-hour quota cover every application and every replica. When SES throttles, sending pauses, cools down and warms up again on its own.
   - title: Bounces and complaints handled
