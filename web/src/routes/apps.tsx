@@ -24,7 +24,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
+import { Badge, Clamp, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
 
 export function AppsPage() {
   const q = useApps()
@@ -54,10 +54,10 @@ export function AppsPage() {
           <TableSkeleton
             columns={[
               { label: 'Application', cell: 'title', bar: 'w-28', sub: 'w-16' },
+              { label: 'Reputation (24 h)', shape: 'badge' },
               { label: 'Senders', bar: 'w-32' },
-              { label: 'Limits', bar: 'w-24' },
+              { label: 'Limits (hour / day)', bar: 'w-24', className: 'text-right' },
               { label: 'Priority', bar: 'w-20' },
-              { label: 'Reputation', shape: 'badge' },
             ]}
           />
         ) : q.data.length === 0 ? (
@@ -79,10 +79,10 @@ export function AppsPage() {
             <thead>
               <tr role="row">
                 <Th>Application</Th>
+                <Th>Reputation (24 h)</Th>
                 <Th>Senders</Th>
                 <Th className="text-right">Limits (hour / day)</Th>
                 <Th>Priority</Th>
-                <Th>Reputation (24 h)</Th>
               </tr>
             </thead>
             <tbody>
@@ -108,18 +108,7 @@ export function AppsPage() {
                         )}
                       </div>
                     </Td>
-                    <Td label="Senders" className="max-w-72">
-                      <span className="line-clamp-2 @max-2xl/table:line-clamp-none font-mono text-[12.5px] text-ink-2">
-                        {(a.sender_rules ?? []).join(', ') || <span className="font-sans text-muted">none</span>}
-                      </span>
-                    </Td>
-                    <Td label="Limits (hour / day)" className="text-right tabular">
-                      {number(a.hourly_limit)} / {number(a.daily_limit)}
-                    </Td>
-                    <Td label="Priority" className="text-[13px] whitespace-nowrap text-ink-2">
-                      up to {priorityLabel[a.max_priority]?.toLowerCase()}
-                    </Td>
-                    <Td {...(a.reputation_paused ? { cell: 'status' } : { label: 'Reputation (24 h)' })}>
+                    <Td label="Reputation (24 h)">
                       {a.reputation_paused ? (
                         <Badge tone="rose">
                           <ShieldAlert /> stopped
@@ -131,6 +120,17 @@ export function AppsPage() {
                       ) : (
                         <span className="text-muted">—</span>
                       )}
+                    </Td>
+                    <Td label="Senders" className="min-w-36 wrap-anywhere">
+                      <Clamp className="font-mono text-[12.5px] text-ink-2">
+                        {(a.sender_rules ?? []).join(', ') || <span className="font-sans text-muted">none</span>}
+                      </Clamp>
+                    </Td>
+                    <Td label="Limits (hour / day)" className="text-right tabular">
+                      {number(a.hourly_limit)} / {number(a.daily_limit)}
+                    </Td>
+                    <Td label="Priority" className="text-[13px] whitespace-nowrap text-ink-2">
+                      up to {priorityLabel[a.max_priority]?.toLowerCase()}
                     </Td>
                   </Tr>
                 )

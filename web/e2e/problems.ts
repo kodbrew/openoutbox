@@ -1,8 +1,8 @@
 /**
  * Runs in the page (page.evaluate): everything that does not fit the screen, one line each. Empty means the layout holds.
  *
- * width is the screen's width. phone adds the rules for phones: nothing is cut with an ellipsis, tables are cards that do
- * not scroll sideways, everything to tap is at least 40 px high, and text fields have 16 px text (iOS zooms in below it).
+ * width is the screen's width. phone adds the rules for a finger: nothing is cut with an ellipsis, everything to tap is at
+ * least 40 px high, and text fields have 16 px text (iOS zooms in below it).
  */
 export function findProblems({ width, phone }: { width: number; phone: boolean }): string[] {
   const out = new Set<string>()
@@ -14,12 +14,13 @@ export function findProblems({ width, phone }: { width: number; phone: boolean }
   }
   if (root.scrollWidth > width) out.add(`the page scrolls sideways (${root.scrollWidth} px on a ${width} px screen)`)
 
-  // Made to scroll sideways: code blocks, and a table that is still a table (in card mode it must not).
-  const isCards = (table: Element) => getComputedStyle(table).display !== 'table'
+  // Made to scroll sideways: code blocks, and a table in a box of 42rem or wider. In a narrower box it must be cards.
+  const CARDS_BELOW = 672
+  const hasRoom = (table: Element) => table.parentElement!.clientWidth >= CARDS_BELOW
   const mayScroll = (el: Element) => {
     if (el.closest('pre')) return true
-    const table = el.closest('[role=table]') ?? el.querySelector(':scope > [role=table]')
-    return !!table && !isCards(table)
+    const table = el.closest('table, [role=table]') ?? el.querySelector(':scope > table, :scope > [role=table]')
+    return !!table && hasRoom(table)
   }
   // Text for screen readers only is one pixel, clipped.
   const readerOnly = (el: Element) => {
@@ -35,8 +36,17 @@ export function findProblems({ width, phone }: { width: number; phone: boolean }
     return r.width > 0 && r.height > 0 && el.checkVisibility({ visibilityProperty: true }) && !readerOnly(el)
   })
 
+  for (const el of visible.filter((e) => e.matches('table, [role=table]')))
+    if (!hasRoom(el) && getComputedStyle(el).display === 'table') out.add(`not drawn as cards in a box of ${el.parentElement!.clientWidth} px: ${label(el)}`)
+
   for (const el of visible) {
-    if (mayScroll(el)) continue
+    if (mayScroll(el)) {
+      // It may scroll, but a finger cannot hover to read a value that is cut.
+      const s = getComputedStyle(el)
+      const cut = s.overflowX === 'hidden' && (el.scrollWidth > el.clientWidth + 1 || (s.webkitLineClamp !== 'none' && el.scrollHeight > el.clientHeight + 1))
+      if (phone && cut && !el.closest('pre, [role=combobox]')) out.add(`text is cut: ${label(el)}`)
+      continue
+    }
     const r = el.getBoundingClientRect()
     // Only the outermost box is named: what is in it is outside too.
     if (outside(r) && !(el.parentElement && outside(el.parentElement.getBoundingClientRect())))

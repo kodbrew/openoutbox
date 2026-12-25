@@ -24,20 +24,18 @@ export function RateMeter({
   const pos = (v: number) => `${Math.min(100, (v / max) * 100)}%`
   const tone = !judged ? 'bg-rule-strong' : rate > stop ? 'bg-rose' : 'bg-ok'
   return (
-    <div className="min-w-36 @max-2xl/table:min-w-24">
-      <div
-        className="relative h-2 rounded-full bg-wash"
-        role="meter"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={max}
-        aria-valuenow={rate}
-        aria-valuetext={`${percent(rate)}; stops over ${percent(stop)}, resume line ${percent(resume)}`}
-      >
-        <div className={cn('absolute inset-y-0 left-0 rounded-full', tone)} style={{ width: pos(rate) }} />
-        <div className="absolute -top-0.5 -bottom-0.5 w-px bg-muted/60" style={{ left: pos(resume) }} title={`resume line ${percent(resume)}`} />
-        <div className="absolute -top-0.5 -bottom-0.5 w-px bg-rose" style={{ left: pos(stop) }} title={`stop line ${percent(stop)}`} />
-      </div>
+    <div
+      className="relative h-2 rounded-full bg-wash"
+      role="meter"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={max}
+      aria-valuenow={rate}
+      aria-valuetext={`${percent(rate)}; stops over ${percent(stop)}, resume line ${percent(resume)}`}
+    >
+      <div className={cn('absolute inset-y-0 left-0 rounded-full', tone)} style={{ width: pos(rate) }} />
+      <div className="absolute -top-0.5 -bottom-0.5 w-px bg-muted/60" style={{ left: pos(resume) }} title={`resume line ${percent(resume)}`} />
+      <div className="absolute -top-0.5 -bottom-0.5 w-px bg-rose" style={{ left: pos(stop) }} title={`stop line ${percent(stop)}`} />
     </div>
   )
 }

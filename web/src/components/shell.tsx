@@ -80,9 +80,9 @@ function UserMenu({ me }: { me: Session }) {
           {initials}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[13px] font-medium lg:truncate">{me.user.name || me.user.email}</span>
+          <span className="block text-[13px] font-medium lg:truncate touch:whitespace-normal">{me.user.name || me.user.email}</span>
           <span className="flex items-center gap-1.5 text-xs text-muted">
-            {me.user.name && <span className="min-w-0 lg:truncate">{me.user.email}</span>}
+            {me.user.name && <span className="min-w-0 lg:truncate touch:whitespace-normal">{me.user.email}</span>}
           </span>
         </span>
         <RoleBadge role={me.user.role} />

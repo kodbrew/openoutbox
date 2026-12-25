@@ -41,6 +41,22 @@ export const LONG_NAME = 'Monthly statements and payment reminders for business 
 export const LONG_ID = '0199c2f4-7b1e-7a55-9d3e-5f6a7b8c9d0e'
 export const LONG_ERROR = `the request was refused because ${LONG_ADDRESS} is not a sender this application may use (${LONG_WORD})`
 
+/** The same answer with values of the length they usually have. The longest is replaced first: some hold another. */
+export function ordinary<T>(answer: T): T {
+  const texts: [string, string][] = [
+    [LONG_ADDRESS, 'noreply@mail.example.com'],
+    [LONG_DOMAIN, 'mail.example.com'],
+    [LONG_NAME, 'Example Books'],
+    [LONG_SLUG, 'example-books'],
+    [LONG_WORD, 'reference-4821'],
+    [LONG_WORD.slice(0, 60), 'reports'],
+    [LONG_WORD.slice(0, 40), '4f9a21c7'],
+    ['Maximiliana Wolfeschlegelsteinhausenbergerdorff-Featherstonehaugh', 'Margaret Hamilton'],
+    ['Statement service, production cluster in the central region', 'Statement service'],
+  ]
+  return JSON.parse(texts.reduce((s, [from, to]) => s.replaceAll(from, to), JSON.stringify(answer)))
+}
+
 export const users: User[] = [
   {
     id: 'u-admin', email: 'alex.morgan@example.com', name: 'Alex Morgan', role: 'admin', sso: false, has_password: true,
@@ -163,7 +179,7 @@ export const messages: Message[] = MESSAGE_STATUSES.map((status, i) => ({
   recipient_count: i % 2 ? 1 : 48, tags: { template: 'statement', 'correlation-id': LONG_WORD, tenant: LONG_SLUG }, attempts: i,
   ses_message_id: `0107019a${LONG_WORD}-000000`, created_at: ago(i * 47), sent_at: ago(i * 47 - 1), updated_at: ago(i * 40),
   content_purged: i % 5 === 4, addresses_reduced: i % 5 === 3, bypass_suppression: true,
-  subject_preview: i % 5 === 3 ? '' : i % 2 ? LONG_WORD.slice(0, 40) : subject,
+  subject_preview: i % 5 === 3 || i === 4 ? '' : i % 2 ? LONG_WORD.slice(0, 40) : subject,
   events: [
     { id: 1, type: 'queued', detail: '', occurred_at: ago(50) },
     { id: 2, type: 'sent', detail: LONG_WORD + LONG_WORD, occurred_at: ago(49) },

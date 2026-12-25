@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import * as f from './fixtures'
 import { Refusal, type MockOptions } from './mock'
+import type { TableSpec } from './tables'
 
 /** One thing to open or change on a page. It leaves it open, so the layout is checked with it. */
 type Step = (page: Page) => Promise<unknown>
@@ -8,7 +9,15 @@ type Step = (page: Page) => Promise<unknown>
 export interface View {
   path: string
   /** The page's heading: the test waits for it, so a crash or a wrong page fails. */
-  heading: string | RegExp
+  heading: string
+  /** The heading while there is no data, when it is the name of something ('' for a placeholder). */
+  headingWithoutData?: string | RegExp
+  /** The tables of the page, in order. */
+  tables?: TableSpec[]
+  /** Texts from the answers. With data, each must be there, or the page shows less than the test believes. */
+  shows?: string[]
+  /** The page has an error note of its own, whatever the answers are. */
+  alert?: boolean
   signedIn?: boolean
   role?: MockOptions['role']
   over?: MockOptions['over']
@@ -22,6 +31,11 @@ const option = (page: Page, name: string | RegExp) => page.getByRole('option', {
 /** Wait for the refusal every change gets from the mock. */
 const refused = (page: Page) => page.getByText(f.LONG_WORD).last().waitFor()
 
+const domainsOfApp: TableSpec = { columns: ['Domain', 'Status', 'DNS', ''], state: 'Status' }
+const appsTable: TableSpec = { columns: ['Application', 'Reputation (24 h)', 'Senders', 'Limits (hour / day)', 'Priority'], state: 'Reputation (24 h)' }
+const volumeTable: TableSpec = { columns: ['Application', 'Messages', 'Recipients', 'Bounced, complained or failed'] }
+const sendingData = { tables: [volumeTable], shows: ['25,000,000'] }
+
 /**
  * Every route of the panel (src/router.tsx) and what to look at on it. routes.spec.ts fails when a route is missing here.
  * Each view is checked with long, empty, refused and unanswered data; its steps with long data.
@@ -30,6 +44,8 @@ export const pages: Record<string, Record<string, View>> = {
   '/login': {
     'sign in': {
       path: '/login?error=sso_link_refused',
+      alert: true,
+      shows: ['Continue with the Example Corporation identity provider'],
       heading: 'Sign in',
       signedIn: false,
       steps: {
@@ -46,7 +62,9 @@ export const pages: Record<string, Record<string, View>> = {
   '/setup': {
     'password link': {
       path: '/setup#token',
-      heading: /password|This link does not work/,
+      heading: 'Choose a new password',
+      headingWithoutData: /password|This link does not work/,
+      shows: [f.LONG_ADDRESS],
       signedIn: false,
       steps: {
         'refused password': async (p) => {
@@ -62,6 +80,7 @@ export const pages: Record<string, Record<string, View>> = {
     form: {
       path: '/first-run',
       heading: 'Create the first admin',
+      shows: ['This screen is open until'],
       signedIn: false,
       over: { 'GET /first-run': () => f.firstRun },
       steps: {
@@ -76,12 +95,14 @@ export const pages: Record<string, Record<string, View>> = {
       over: { 'GET /first-run': () => new Refusal(403, 'first_run_host_not_allowed', 'not by name') },
     },
   },
-  '/': { redirect: { path: '/', heading: 'Sending and limits' } },
-  '/$': { redirect: { path: '/no/such/page', heading: 'Sending and limits' } },
+  '/': { redirect: { path: '/', heading: 'Sending and limits', ...sendingData } },
+  '/$': { redirect: { path: '/no/such/page', heading: 'Sending and limits', ...sendingData } },
   '/apps': {
     list: {
       path: '/apps',
       heading: 'Applications',
+      tables: [appsTable],
+      shows: ['8,400 sent'],
       steps: {
         'new application, refused': async (p) => {
           await button(p, 'New application')
@@ -95,12 +116,15 @@ export const pages: Record<string, Record<string, View>> = {
         },
       },
     },
-    'list for a viewer': { path: '/apps', heading: 'Applications', role: 'viewer' },
+    'list for a viewer': { path: '/apps', heading: 'Applications', role: 'viewer', tables: [appsTable], shows: ['8,400 sent'] },
   },
   '/apps/$slug': {
     detail: {
       path: `/apps/${f.LONG_SLUG}`,
-      heading: new RegExp(`${f.LONG_NAME}|${f.LONG_SLUG}|^$`),
+      heading: f.LONG_NAME,
+      headingWithoutData: '',
+      tables: [domainsOfApp],
+      shows: ['1,234,567', 'API keys (2)', 'Default From'],
       steps: {
         edit: (p) => button(p, 'Edit'),
         'test email, refused': async (p) => {
@@ -138,13 +162,22 @@ export const pages: Record<string, Record<string, View>> = {
         'reset reputation': (p) => button(p, 'Reset reputation'),
       },
     },
-    'reply-to by domain': { path: '/apps/billing', heading: /Billing|billing|^$/ },
-    'detail for a viewer': { path: `/apps/${f.LONG_SLUG}`, heading: new RegExp(`${f.LONG_NAME}|${f.LONG_SLUG}|^$`), role: 'viewer' },
+    'reply-to by domain': { path: '/apps/billing', heading: 'Billing', headingWithoutData: '', tables: [domainsOfApp], shows: ['8,400', 'example.org'] },
+    'detail for a viewer': {
+      path: `/apps/${f.LONG_SLUG}`,
+      heading: f.LONG_NAME,
+      headingWithoutData: '',
+      role: 'viewer',
+      tables: [domainsOfApp],
+      shows: ['1,234,567', 'Default From'],
+    },
   },
   '/domains': {
     list: {
       path: '/domains',
       heading: 'Domains',
+      tables: [{ columns: ['Domain', 'Status', 'DNS', 'Detail', 'Used by', 'Checked'], state: 'Status' }],
+      shows: [f.LONG_SLUG],
       steps: {
         'add a domain, refused': async (p) => {
           await button(p, 'Add domain')
@@ -159,6 +192,7 @@ export const pages: Record<string, Record<string, View>> = {
     detail: {
       path: `/domains/${f.LONG_DOMAIN}?new=1`,
       heading: f.LONG_DOMAIN,
+      shows: ['feedback-smtp.eu-central-1.amazonses.com', '1,234,567', f.LONG_NAME],
       steps: {
         'check, refused': async (p) => {
           await button(p, 'Check now')
@@ -186,13 +220,14 @@ export const pages: Record<string, Record<string, View>> = {
         },
       },
     },
-    'ready domain': { path: '/domains/example.com', heading: 'example.com' },
-    'detail for a viewer': { path: `/domains/${f.LONG_DOMAIN}`, heading: f.LONG_DOMAIN, role: 'viewer' },
+    'ready domain': { path: '/domains/example.com', heading: 'example.com', shows: ['feedback-smtp.eu-central-1.amazonses.com', '1,234,567'] },
+    'detail for a viewer': { path: `/domains/${f.LONG_DOMAIN}`, heading: f.LONG_DOMAIN, role: 'viewer', shows: ['1,234,567'] },
   },
   '/tokens': {
     list: {
       path: '/tokens',
       heading: 'API keys',
+      tables: [{ columns: ['Key', 'Mode', 'Application', 'Scopes', 'Last used', ''], state: 'Mode' }],
       steps: {
         'application list': (p) => list(p, 'Application'),
         'with revoked keys': (p) => p.getByLabel(/revoked/).check(),
@@ -217,17 +252,25 @@ export const pages: Record<string, Record<string, View>> = {
     list: {
       path: `/messages?app=${f.LONG_SLUG}&status=bounced`,
       heading: 'Messages',
+      tables: [{ columns: ['Created', 'Status', 'Application', 'Subject', 'From', 'To', 'Priority'], state: 'Status' }],
+      shows: ['No subject', 'Subject cleared'],
       steps: {
         'application list': (p) => list(p, 'Application'),
         'status list': (p) => list(p, 'Status'),
       },
     },
-    'list for a viewer': { path: '/messages', heading: 'Messages', role: 'viewer' },
+    'list for a viewer': {
+      path: '/messages',
+      heading: 'Messages',
+      role: 'viewer',
+      tables: [{ columns: ['Created', 'Status', 'Application', 'From', 'To', 'Priority'], state: 'Status' }],
+    },
   },
   '/messages/$id': {
     detail: {
       path: `/messages/${f.messages[0].id}`,
       heading: 'Message',
+      shows: [f.LONG_ADDRESS, 'delivery_delay'],
       over: { 'POST /messages/:id/content': () => ({ content: f.messageContent }) },
       steps: {
         'before the content': (p) => button(p, 'Show content'),
@@ -243,18 +286,29 @@ export const pages: Record<string, Record<string, View>> = {
         ),
       },
     },
-    'detail for a viewer': { path: `/messages/${f.messages[0].id}`, heading: 'Message', role: 'viewer' },
+    'detail for a viewer': { path: `/messages/${f.messages[0].id}`, heading: 'Message', role: 'viewer', shows: [f.LONG_ADDRESS, 'delivery_delay'] },
   },
   '/reputation': {
-    rates: { path: '/reputation', heading: 'Reputation and feedback', steps: { 'period list': (p) => list(p, 'Period') } },
+    rates: {
+      path: '/reputation',
+      heading: 'Reputation and feedback',
+      tables: [
+        { columns: ['Application', 'State', 'Sent', 'Bounce rate', 'Complaint rate'], state: 'State' },
+        { columns: ['Sender domain', 'Bounces', 'Complaints', 'Suppressed addresses'] },
+      ],
+      steps: { 'period list': (p) => list(p, 'Period') },
+    },
     events: {
       path: '/reputation?tab=events',
       heading: 'Reputation and feedback',
+      tables: [{ columns: ['When', 'Type', 'Application', 'Sender domain', 'Detail', ''], state: 'Type' }],
       steps: { 'type list': (p) => list(p, 'Type') },
     },
     suppressions: {
       path: '/reputation?tab=suppressions',
       heading: 'Reputation and feedback',
+      tables: [{ columns: ['Address', 'Reason', 'Sender domain', 'Since', 'Last event', 'Ends', ''], state: 'Reason' }],
+      shows: ['1–4 of 123,456'],
       steps: {
         'remove a suppression, refused': async (p) => {
           await button(p, /^Remove suppression/)
@@ -269,6 +323,7 @@ export const pages: Record<string, Record<string, View>> = {
     paused: {
       path: '/sending',
       heading: 'Sending and limits',
+      ...sendingData,
       steps: {
         navigation: (p) => button(p, 'Open navigation'),
         'user menu': async (p) => {
@@ -291,12 +346,14 @@ export const pages: Record<string, Record<string, View>> = {
     running: {
       path: '/sending',
       heading: 'Sending and limits',
+      ...sendingData,
       over: { 'GET /sending': () => f.sending({ state: 'warmup', warm_start: '2026-01-15T09:50:00Z', resume_at: null }) },
       steps: { pause: (p) => button(p, 'Pause all sending') },
     },
     'for a viewer': {
       path: '/sending',
       heading: 'Sending and limits',
+      ...sendingData,
       role: 'viewer',
       steps: { navigation: (p) => button(p, 'Open navigation') },
     },
@@ -305,6 +362,7 @@ export const pages: Record<string, Record<string, View>> = {
     retention: {
       path: '/settings',
       heading: 'Settings',
+      shows: ['Retention job', 'Message bodies'],
       steps: {
         'wrong value': (p) => p.getByLabel('Message bodies, in days').fill('99999'),
         'refused value': async (p) => {
@@ -318,6 +376,7 @@ export const pages: Record<string, Record<string, View>> = {
     users: {
       path: '/settings?tab=users',
       heading: 'Settings',
+      tables: [{ columns: ['User', 'Role', 'Sign-in', 'Last sign-in', ''], state: 'Role' }],
       over: {
         'POST /users/:id/password-link': () => ({ path: `/admin/setup#${f.LONG_WORD}`, link: `https://${f.LONG_DOMAIN}/admin/setup#${f.LONG_WORD}`, expires_at: f.NOW }),
       },
@@ -347,8 +406,9 @@ export const pages: Record<string, Record<string, View>> = {
     audit: {
       path: '/settings?tab=audit',
       heading: 'Settings',
+      tables: [{ columns: ['When', 'Who', 'Action', 'Target', ''], state: 'Action' }],
       steps: { changes: (p) => button(p, 'Changes'), 'user list': (p) => list(p, 'User') },
     },
-    'users for a viewer': { path: '/settings?tab=users', heading: 'Settings', role: 'viewer' },
+    'users for a viewer': { path: '/settings?tab=users', heading: 'Settings', role: 'viewer', shows: ['Only admins can see users'] },
   },
 }

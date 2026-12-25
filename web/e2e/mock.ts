@@ -3,9 +3,9 @@ import * as f from './fixtures'
 
 /**
  * What the API answers. long: the longest values; empty: nothing yet; error: every list and detail is refused with a
- * long message; loading: no answer comes, so the placeholders stay.
+ * long message; loading: no answer comes, so the placeholders stay; ordinary: "long" with values of the usual length.
  */
-export type Scenario = 'long' | 'empty' | 'error' | 'loading'
+export type Scenario = 'long' | 'empty' | 'error' | 'loading' | 'ordinary'
 
 export interface MockOptions {
   scenario: Scenario
@@ -113,7 +113,7 @@ export async function mockApi(page: Page, o: MockOptions): Promise<Mock> {
     if (read) {
       if (o.scenario === 'loading') return undefined
       if (o.scenario === 'error') return new Refusal(400, 'invalid', f.LONG_ERROR)
-      return read.v[o.scenario]({ p: read.p, query })
+      return read.v[o.scenario === 'empty' ? 'empty' : 'long']({ p: read.p, query })
     }
     if (writes.some((w) => match(w, method, path))) return new Refusal(400, 'invalid', f.LONG_ERROR)
     missing.push(`${method} ${path}`)
@@ -126,7 +126,7 @@ export async function mockApi(page: Page, o: MockOptions): Promise<Mock> {
     pending++
     try {
       if (a instanceof Refusal) await route.fulfill({ status: a.status, json: { error: { code: a.code, message: a.message } } })
-      else await route.fulfill({ json: a })
+      else await route.fulfill({ json: o.scenario === 'ordinary' ? f.ordinary(a) : a })
     } finally {
       pending--
     }

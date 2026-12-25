@@ -7,7 +7,7 @@ import { get, patch, qs } from '@/lib/api'
 import { useIsAdmin, useMe } from '@/lib/session'
 import { inviteUser, passwordLink } from '@/lib/secrets'
 import type { AuditEntry, Role, Setting, User } from '@/lib/types'
-import { dateTime, dateTimeFull, days, relative } from '@/lib/format'
+import { dateTime, dateTimeFull, days, number, relative } from '@/lib/format'
 import { localToRFC3339 } from '@/lib/time'
 import { PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
@@ -120,7 +120,7 @@ function SettingRow({ s, hashDays }: { s: Setting; hashDays?: number }) {
           </p>
         )}
         <p className="mt-1 text-[12.5px] text-muted">
-          Environment value: <Mono>{isDays ? `${s.env_value} days` : modeLabel[s.env_value] ?? s.env_value}</Mono>
+          Environment value: <Mono>{isDays ? `${number(Number(s.env_value))} days` : modeLabel[s.env_value] ?? s.env_value}</Mono>
           {s.source === 'db' && s.updated_at && <> · changed here {relative(s.updated_at)}</>}
         </p>
       </div>
@@ -169,7 +169,7 @@ function SettingRow({ s, hashDays }: { s: Setting; hashDays?: number }) {
         </div>
         {isDays && (
           <p className={valid ? 'text-[12.5px] text-muted' : 'text-[12.5px] text-rose'}>
-            Allowed: {s.min} to {s.max} days ({days(s.min ?? 1)} to {days(s.max ?? 1)}).
+            Allowed: {number(s.min ?? 1)} to {number(s.max ?? 1)} days ({days(s.min ?? 1)} to {days(s.max ?? 1)}).
           </p>
         )}
         <ErrorNote error={err} />
@@ -183,7 +183,7 @@ function SettingRow({ s, hashDays }: { s: Setting; hashDays?: number }) {
       >
         <p className="text-ink-2">
           The value set here is removed and{' '}
-          <Mono className="text-ink">{isDays ? `${s.env_value} days` : modeLabel[s.env_value] ?? s.env_value}</Mono> applies again from the
+          <Mono className="text-ink">{isDays ? `${number(Number(s.env_value))} days` : modeLabel[s.env_value] ?? s.env_value}</Mono> applies again from the
           next run of the retention job.
         </p>
       </Confirm>
@@ -599,7 +599,7 @@ function Audit() {
             </tbody>
           </Table>
           <div className="flex items-center justify-between border-t border-rule px-4 py-2.5 text-[13px] text-muted">
-            <span>{rows.length} shown</span>
+            <span>{number(rows.length)} shown</span>
             {q.hasNextPage ? (
               <Button size="sm" onClick={() => q.fetchNextPage()} loading={q.isFetchingNextPage}>
                 Load older
@@ -622,11 +622,11 @@ function AuditRow({ e, open, onToggle }: { e: AuditEntry; open: boolean; onToggl
         <Td label="When" className="whitespace-nowrap">
           <span title={dateTimeFull(e.at)}>{dateTime(e.at)}</span>
         </Td>
-        <Td label="Who" className="max-w-56 truncate">{e.actor}</Td>
+        <Td label="Who" className="min-w-40 wrap-anywhere">{e.actor}</Td>
         <Td cell="title">
           <Mono className="text-ink">{e.action}</Mono>
         </Td>
-        <Td label="Target" className="max-w-72 truncate">
+        <Td label="Target" className="min-w-40 wrap-anywhere">
           <Mono>{e.target || '—'}</Mono>
         </Td>
         <Td cell="actions" className="text-right">
@@ -639,7 +639,7 @@ function AuditRow({ e, open, onToggle }: { e: AuditEntry; open: boolean; onToggl
       </Tr>
       {open && (
         <tr role="row" className="@max-2xl/table:block">
-          <td role="cell" colSpan={5} className="border-b border-rule bg-paper px-4 py-3 @max-2xl/table:block">
+          <td role="cell" colSpan={5} aria-colspan={5} className="border-b border-rule bg-paper px-4 py-3 @max-2xl/table:block">
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
                 <p className="mb-1 text-xs text-muted">Before</p>

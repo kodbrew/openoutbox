@@ -13,8 +13,8 @@
   }
 }
 
-/* A phone on its side: too low for a dialog's fixed title and buttons. */
-@custom-variant low (@media (height < 30rem));
+/* A screen too low for a dialog with a scrolling middle: a phone on its side, or with its keyboard open. */
+@custom-variant short (@media (height < 30rem));
 
 /* A 40 px high area to tap around a small link or button, without changing its size. */
 @utility tap {

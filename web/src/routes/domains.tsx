@@ -7,7 +7,7 @@ import { put, seg } from '@/lib/api'
 import { AdminOnly, useIsAdmin } from '@/lib/session'
 import { useApps, useDomains, domainOf } from '@/lib/queries'
 import type { Domain, DomainDns, DomainStatus } from '@/lib/types'
-import { dateTime, relative } from '@/lib/format'
+import { dateTime, plural, relative } from '@/lib/format'
 import { BackLink, PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { DnsCard, dnsKey, useDomainDns } from '@/components/dns-card'
@@ -21,7 +21,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Empty, ErrorNote, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
+import { Badge, Clamp, Empty, ErrorNote, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
 
 /** A domain's status detail in plain words. */
 export function explainDetail(detail: string): string {
@@ -93,7 +93,7 @@ export function DomainsPage() {
           tone="amber"
           icon={<TriangleAlert />}
           className="mb-5"
-          title={needing.length === 1 ? '1 domain needs DNS records' : `${needing.length} domains need DNS records`}
+          title={`${plural(needing.length, 'domain needs', 'domains need')} DNS records`}
           action={
             needing.length === 1 ? (
               <Button size="sm" variant="primary" asChild>
@@ -119,6 +119,7 @@ export function DomainsPage() {
               { label: 'Status', cell: 'status', shape: 'badge' },
               { label: 'DNS', bar: 'w-16' },
               { label: 'Detail', bar: 'w-40' },
+              { label: 'Used by', bar: 'w-20' },
               { label: 'Checked', bar: 'w-16' },
             ]}
           />
@@ -149,20 +150,18 @@ export function DomainsPage() {
                   <Td cell="status">
                     <DomainStatusBadge status={d.status} />
                   </Td>
-                  <Td label="DNS" className="whitespace-nowrap">
-                    {modeLabel(d.dns_mode)}
-                    {d.dns_mode !== 'auto' && d.status !== 'ready' && d.status !== 'external' && (
-                      <Badge tone="amber" className="ml-2">
-                        DNS needed
-                      </Badge>
-                    )}
+                  <Td label="DNS">
+                    <div className="flex flex-wrap gap-x-2 gap-y-1">
+                      <span className="whitespace-nowrap">{modeLabel(d.dns_mode)}</span>
+                      {d.dns_mode !== 'auto' && d.status !== 'ready' && d.status !== 'external' && <Badge tone="amber">DNS needed</Badge>}
+                    </div>
                   </Td>
-                  <Td label="Detail" className="max-w-80 text-[13px] text-muted">
-                    {(d.detail || d.status === 'ready') && (
-                      <span className="line-clamp-2 @max-2xl/table:line-clamp-none">{explainDetail(d.detail) || `Ready since ${relative(d.ready_since)}`}</span>
-                    )}
+                  <Td label="Detail" className="min-w-44 text-[13px] text-muted wrap-anywhere">
+                    {(d.detail || d.status === 'ready') && <Clamp>{explainDetail(d.detail) || `Ready since ${relative(d.ready_since)}`}</Clamp>}
                   </Td>
-                  <Td label="Used by" className="text-[13px] text-ink-2">{usedBy(d.domain).join(', ') || <span className="text-muted">—</span>}</Td>
+                  <Td label="Used by" className="min-w-32 text-[13px] text-ink-2 wrap-anywhere">
+                    <Clamp>{usedBy(d.domain).join(', ') || <span className="text-muted">—</span>}</Clamp>
+                  </Td>
                   <Td label="Checked" className="whitespace-nowrap text-muted">{relative(d.checked_at)}</Td>
                 </Tr>
               ))}

@@ -15,9 +15,13 @@ has its own tag and may be released on its own; see [Releasing](docs/development
   label; before, tables ran out of the screen, and on "Sending and limits" the whole page did.
 - Long addresses, domains and ids wrap instead of running out of their box, in panels, dialogs and lists.
 - On touch screens, buttons, menus, lists and pagers are at least 40 px high, and text fields have 16 px text, so iOS
-  does not zoom the page. With a mouse on a wide screen the panel looks as before.
+  does not zoom the page. On a low screen, such as a phone on its side with its keyboard open, the whole dialog scrolls.
+- On a wide screen a row's state (status, reputation, mode, reason) is near the front and in view without scrolling
+  sideways, also with long names. Tables with values of ordinary length fit from 1280 px.
+- A message without a subject says so in the list ("No subject", "Subject cleared"), and its subject is the link.
 - The volume chart no longer cuts numbers of six digits on its axis.
-- CI opens every page and dialog in a browser from 360 px to 1440 px and fails when something does not fit.
+- CI opens every page and dialog in a browser from 360 px to 1440 px and fails when something does not fit, a table
+  loses a value on a phone, or a row's state is out of view.
 
 ## [0.2.3] - 2026-12-25
 

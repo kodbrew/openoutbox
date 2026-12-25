@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Eye, EyeOff, Inbox, Paperclip, Search, ShieldCheck } from 'lucide-react'
@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Segmented, Skeleton } from '@/components/ui/misc'
+import { Badge, Clamp, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Segmented, Skeleton } from '@/components/ui/misc'
 
 export interface MessageSearch {
   app?: string
@@ -157,11 +157,11 @@ export function MessagesPage() {
             rows={8}
             columns={[
               { label: 'Created', bar: 'w-24', ...(!isAdmin && { cell: 'title' as const }) },
+              { label: 'Status', cell: 'status', shape: 'badge' },
               { label: 'Application', bar: 'w-16' },
               ...(isAdmin ? [{ label: 'Subject', cell: 'title' as const, bar: 'w-44' }] : []),
               { label: 'From', bar: 'w-40' },
               { label: 'To', bar: 'w-28' },
-              { label: 'Status', cell: 'status', shape: 'badge' },
               { label: 'Priority', bar: 'w-12' },
             ]}
           />
@@ -175,40 +175,52 @@ export function MessagesPage() {
               <thead>
                 <tr role="row">
                   <Th>Created</Th>
+                  <Th>Status</Th>
                   <Th>Application</Th>
                   <SubjectHeader />
                   <Th>From</Th>
                   <Th>To</Th>
-                  <Th>Status</Th>
                   <Th>Priority</Th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((m) => (
-                  <Tr key={m.id} onClick={() => navigate({ to: '/messages/$id', params: { id: m.id } })}>
-                    <Td {...(isAdmin ? { label: 'Created' } : { cell: 'title' })} className="whitespace-nowrap">
-                      <Link to="/messages/$id" params={{ id: m.id }} className="tap touch:inline-block hover:underline" onClick={(e) => e.stopPropagation()}>
-                        {dateTime(m.created_at)}
-                      </Link>
-                    </Td>
-                    <Td label="Application">
-                      {m.app}
-                      {m.caller_app !== m.app && <div className="text-[12px] text-muted">via {m.caller_app}</div>}
-                    </Td>
-                    <SubjectCell m={m} />
-                    <Td label="From" className="max-w-64 truncate font-mono text-[12.5px]">{m.from}</Td>
-                    <Td label="To" className="font-mono text-[12.5px] whitespace-nowrap">
-                      *@{m.recipient_domain}
-                      {m.recipient_count > 1 && <span className="font-sans text-muted"> +{m.recipient_count - 1}</span>}
-                    </Td>
-                    <Td cell="status" className="whitespace-nowrap">
-                      <MessageStatusBadge status={m.status} />
-                      {m.mode === 'test' && <Badge className="ml-1">test</Badge>}
-                      {m.kind === 'relay' && <Badge className="ml-1">relay</Badge>}
-                    </Td>
-                    <Td label="Priority" className="text-[13px] text-ink-2">{priorityLabel[m.priority] ?? m.priority}</Td>
-                  </Tr>
-                ))}
+                {rows.map((m) => {
+                  // The row's title is its link: the subject for admins, the time for viewers.
+                  const link = (text: ReactNode) => (
+                    <Link to="/messages/$id" params={{ id: m.id }} className="tap touch:inline-block hover:underline" onClick={(e) => e.stopPropagation()}>
+                      {text}
+                    </Link>
+                  )
+                  return (
+                    <Tr key={m.id} onClick={() => navigate({ to: '/messages/$id', params: { id: m.id } })}>
+                      {isAdmin ? (
+                        <Td label="Created" className="whitespace-nowrap">{dateTime(m.created_at)}</Td>
+                      ) : (
+                        <Td cell="title" className="whitespace-nowrap">{link(dateTime(m.created_at))}</Td>
+                      )}
+                      <Td cell="status">
+                        <div className="flex flex-wrap gap-1">
+                          <MessageStatusBadge status={m.status} />
+                          {m.mode === 'test' && <Badge>test</Badge>}
+                          {m.kind === 'relay' && <Badge>relay</Badge>}
+                        </div>
+                      </Td>
+                      <Td label="Application" className="min-w-32 wrap-anywhere">
+                        {m.app}
+                        {m.caller_app !== m.app && <div className="text-[12px] text-muted">via {m.caller_app}</div>}
+                      </Td>
+                      <SubjectCell m={m} link={link} />
+                      <Td label="From" className="min-w-36 font-mono text-[12.5px] wrap-anywhere">
+                        <Clamp>{m.from}</Clamp>
+                      </Td>
+                      <Td label="To" className="min-w-36 font-mono text-[12.5px] wrap-anywhere">
+                        *@{m.recipient_domain}
+                        {m.recipient_count > 1 && <span className="font-sans text-muted"> +{number(m.recipient_count - 1)}</span>}
+                      </Td>
+                      <Td label="Priority" className="text-[13px] text-ink-2">{priorityLabel[m.priority] ?? m.priority}</Td>
+                    </Tr>
+                  )
+                })}
               </tbody>
             </Table>
             <div className="flex items-center justify-between border-t border-rule px-4 py-2.5 text-[13px] text-muted">
@@ -274,14 +286,14 @@ export function MessagePage() {
                   <Mono className="text-ink">{m.from}</Mono>
                 </Meta>
                 <Meta label="Recipients">
-                  {m.recipient_count} at <Mono className="text-ink">{m.recipient_domain}</Mono>
+                  {number(m.recipient_count)} at <Mono className="text-ink">{m.recipient_domain}</Mono>
                 </Meta>
                 <Meta label="Priority">
                   {m.priority} · {priorityLabel[m.priority]}
                 </Meta>
                 <Meta label="Created">{dateTimeFull(m.created_at)}</Meta>
                 <Meta label="Sent">{m.sent_at ? dateTimeFull(m.sent_at) : '—'}</Meta>
-                <Meta label="Attempts">{m.attempts}</Meta>
+                <Meta label="Attempts">{number(m.attempts)}</Meta>
                 <Meta label="API key">
                   <Mono>{m.token_id || '—'}</Mono>
                 </Meta>

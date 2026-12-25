@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { useIsAdmin } from '@/lib/session'
 import type { Message } from '@/lib/types'
 import { Th, Td } from './table'
@@ -17,18 +18,19 @@ export function SubjectHeader() {
   return useIsAdmin() ? <Th>Subject</Th> : null
 }
 
-export function SubjectCell({ m }: { m: Pick<Message, 'subject_preview' | 'addresses_reduced'> }) {
+/** The row's title for admins. `link` makes the text the link to the message; a message without a subject has words too. */
+export function SubjectCell({ m, link }: { m: Pick<Message, 'subject_preview' | 'addresses_reduced'>; link: (text: ReactNode) => ReactNode }) {
   if (!useIsAdmin()) return null
   const s = m.subject_preview
   return (
-    <Td cell="title" className="max-w-72">
+    <Td cell="title" className="text-[13px]">
       {s ? (
-        <span className="block truncate text-[13px] text-ink @max-2xl/table:font-medium @max-2xl/table:whitespace-normal" title={s} data-subject>
-          {s.length >= PREVIEW_LENGTH ? s + '…' : s}
+        <span className="text-ink @max-2xl/table:font-medium" data-subject>
+          {link(s.length >= PREVIEW_LENGTH ? s + '…' : s)}
         </span>
       ) : (
-        <span className="text-[12.5px] text-muted" title={m.addresses_reduced ? 'Cleared with the addresses' : 'No subject'}>
-          {m.addresses_reduced ? 'cleared' : '—'}
+        <span className="text-muted" title={m.addresses_reduced ? 'Cleared with the addresses' : undefined}>
+          {link(m.addresses_reduced ? 'Subject cleared' : 'No subject')}
         </span>
       )}
     </Td>

@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import { Tooltip as T } from 'radix-ui'
 import { cn } from '@/lib/utils'
 import { errorMessage } from '@/lib/api'
@@ -31,6 +31,14 @@ export function Badge({ tone = 'neutral', wrap, children, className }: { tone?: 
 
 export function Mono({ children, className }: { children: ReactNode; className?: string }) {
   return <code className={cn('font-mono text-[12.5px] text-ink-2', className)}>{children}</code>
+}
+
+/**
+ * A long value in a table: with a mouse, two lines of it (the row's own page shows all). A finger cannot hover, so on a
+ * touch screen, and in a card, the whole value is there.
+ */
+export function Clamp({ children, className }: { children: ReactNode; className?: string }) {
+  return <span className={cn('line-clamp-2 touch:line-clamp-none @max-2xl/table:line-clamp-none', className)}>{children}</span>
 }
 
 export function Tip({ content, children }: { content: ReactNode; children: ReactNode }) {
@@ -112,9 +120,14 @@ export function Empty({
 }
 
 export function ErrorNote({ error, className }: { error: unknown; className?: string }) {
+  const ref = useRef<HTMLParagraphElement>(null)
+  // In a dialog the note follows a refused submit, whose button can be a screen below it.
+  useEffect(() => {
+    if (ref.current?.closest('[role=dialog]')) ref.current.scrollIntoView({ block: 'nearest' })
+  }, [error])
   if (!error) return null
   return (
-    <p role="alert" className={cn('rounded-md border border-rose/30 bg-rose-wash px-3 py-2 text-[13px] text-rose', className)}>
+    <p ref={ref} role="alert" className={cn('rounded-md border border-rose/30 bg-rose-wash px-3 py-2 text-[13px] text-rose', className)}>
       {errorMessage(error)}
     </p>
   )

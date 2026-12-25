@@ -77,8 +77,8 @@ export function TokensPage() {
           <TableSkeleton
             columns={[
               { label: 'Key', cell: 'title', bar: 'w-40', sub: 'w-24' },
-              { label: 'Application', bar: 'w-20' },
               { label: 'Mode', cell: 'status', shape: 'badge' },
+              { label: 'Application', bar: 'w-20' },
               { label: 'Scopes', bar: 'w-28' },
               { label: 'Last used', bar: 'w-16' },
               { cell: 'actions', className: 'text-right', shape: 'control', bar: 'w-16' },
@@ -104,8 +104,8 @@ export function TokensPage() {
             <thead>
               <tr role="row">
                 <Th>Key</Th>
-                <Th>Application</Th>
                 <Th>Mode</Th>
+                <Th>Application</Th>
                 <Th>Scopes</Th>
                 <Th>Last used</Th>
                 <Th className="text-right" />
@@ -120,13 +120,16 @@ export function TokensPage() {
                       <Mono className="text-[12px] text-muted">{t.id}</Mono>
                     </div>
                   </Td>
-                  <Td label="Application">
+                  <Td cell="status">
+                    <div className="flex flex-wrap gap-1">
+                      <ModeBadge mode={t.mode} />
+                      {t.revoked_at && <Badge>revoked {relative(t.revoked_at)}</Badge>}
+                    </div>
+                  </Td>
+                  <Td label="Application" className="min-w-32 wrap-anywhere">
                     <Link to="/apps/$slug" params={{ slug: t.app }} className="tap touch:inline-block hover:underline">
                       {t.app}
                     </Link>
-                  </Td>
-                  <Td cell="status">
-                    <ModeBadge mode={t.mode} />
                   </Td>
                   <Td label="Scopes">
                     <div className="flex flex-wrap gap-1">
@@ -142,9 +145,7 @@ export function TokensPage() {
                     <div className="text-[12px]">created {relative(t.created_at)}</div>
                   </Td>
                   <Td cell="actions" className="text-right">
-                    {t.revoked_at ? (
-                      <Badge>revoked {relative(t.revoked_at)}</Badge>
-                    ) : (
+                    {!t.revoked_at && (
                       <AdminOnly>
                         <Button size="sm" variant="ghost" className="text-rose" onClick={() => setRevoking(t)}>
                           Revoke
