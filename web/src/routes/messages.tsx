@@ -214,7 +214,7 @@ export function MessagesPage() {
                         <Clamp>{m.from}</Clamp>
                       </Td>
                       <Td label="To" className="min-w-36 font-mono text-[12.5px] wrap-anywhere">
-                        *@{m.recipient_domain}
+                        {`*@${m.recipient_domain}`}
                         {m.recipient_count > 1 && <span className="font-sans text-muted"> +{number(m.recipient_count - 1)}</span>}
                       </Td>
                       <Td label="Priority" className="text-[13px] text-ink-2">{priorityLabel[m.priority] ?? m.priority}</Td>

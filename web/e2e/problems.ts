@@ -58,14 +58,16 @@ export function findProblems({ width, phone }: { width: number; phone: boolean }
     if (!phone || el instanceof SVGElement) continue
     const s = getComputedStyle(el)
     if (s.display === 'inline') continue
+    // A field scrolls its own value under the finger, so a long value is not a fault. (WebKit gives a field no `overflow`
+    // of its own and counts the value in its scrollWidth.)
+    if (el.matches('input, textarea, iframe')) continue
     const wide = el.scrollWidth > el.clientWidth + 1
-    const isField = el.matches('input, textarea, iframe')
     if (s.overflowX === 'auto' || s.overflowX === 'scroll') {
-      if (wide && !isField) out.add(`scrolls sideways (${el.scrollWidth} in ${el.clientWidth}): ${label(el)}`)
+      if (wide) out.add(`scrolls sideways (${el.scrollWidth} in ${el.clientWidth}): ${label(el)}`)
     } else if (s.overflowX === 'hidden' || s.overflowX === 'clip') {
       // The chosen value of a list may be cut in its closed button: the open list shows it whole.
       const cut = wide || (s.webkitLineClamp !== 'none' && el.scrollHeight > el.clientHeight + 1)
-      if (cut && !isField && !el.closest('[role=combobox]')) out.add(`text is cut: ${label(el)}`)
+      if (cut && !el.closest('[role=combobox]')) out.add(`text is cut: ${label(el)}`)
     } else if (wide && ![...el.children].some((c) => c.scrollWidth > c.clientWidth + 1 && getComputedStyle(c).display !== 'inline')) {
       out.add(`content wider than its box (${el.scrollWidth} in ${el.clientWidth}): ${label(el)}`)
     }

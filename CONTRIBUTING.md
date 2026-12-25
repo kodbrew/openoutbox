@@ -41,8 +41,8 @@ The admin UI is in `web/` (Node 24): `make web` type-checks, tests and builds it
 mocked in the browser, and fails when something sticks out of the screen, is cut or is too small to tap (once before:
 `npx playwright install --only-shell chromium`). A new route or API call needs an entry in `web/e2e/pages.ts` or
 `web/e2e/mock.ts`; the test says which one is missing. An entry also names the columns of the page's tables, the one with
-the row's state, and texts the page must show. `OO_E2E_BROWSER=webkit` runs the same test in WebKit. Tables use `web/src/components/table.tsx`, which turns rows into
-cards when there is no room for columns.
+the row's state, and texts the page must show. `OO_E2E_BROWSER=webkit` runs the same test in
+WebKit. Tables use `web/src/components/table.tsx`, which turns rows into cards when there is no room for columns.
 
 The documentation site is in `docs/` (VitePress): `cd docs && npm ci && npm run dev`, and `npm run build` checks it for
 dead links. The diagrams are Vue components in `docs/.vitepress/theme/diagrams`; after changing one that the README

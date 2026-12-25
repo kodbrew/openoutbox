@@ -64,7 +64,9 @@ export function readTables({ tables, loading, wide, fits }: Options): { problems
       const need = cells.map((c) => {
         const range = document.createRange()
         range.selectNodeContents(c)
-        return range.getBoundingClientRect().height
+        // WebKit leaves the box of a button, or of a link drawn as one, out of the range's.
+        const boxes = [range, ...c.querySelectorAll('a, button')].map((x) => x.getBoundingClientRect()).filter((b) => b.height > 0)
+        return Math.max(0, ...boxes.map((b) => b.bottom)) - Math.min(...boxes.map((b) => b.top), Infinity)
       })
       const inView = cells.map((c) => c.getBoundingClientRect().right <= view.right + 1)
       const spare = row.getBoundingClientRect().height - 21 - Math.max(...need.filter((_, i) => inView[i]))

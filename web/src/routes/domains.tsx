@@ -142,7 +142,7 @@ export function DomainsPage() {
             <tbody>
               {q.data.map((d) => (
                 <Tr key={d.domain} onClick={() => navigate({ to: '/domains/$domain', params: { domain: d.domain } })}>
-                  <Td cell="title">
+                  <Td cell="title" className="xl:min-w-52">
                     <Link to="/domains/$domain" params={{ domain: d.domain }} className="tap touch:inline-block font-mono text-[13px] font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
                       {d.domain}
                     </Link>
