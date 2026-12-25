@@ -22,6 +22,7 @@ openoutbox serve | migrate | healthcheck | user password-link [flags] | admin <c
 |---|---|---|
 | `admin noop` | | Checks that the database is reachable. Changes nothing. Good as a deploy-time check. |
 | `admin app-create` | `-app` `-name` `-max-priority` (default 2) `-default-priority` `-weight` (1) `-hourly-limit` (1000) `-daily-limit` (10000) `-acts-for` | Creates an application. |
+| `admin app-from-name` | `-app` `-name` | Sets the display name used when a request, or an SMTP message, names no sender name. `-name ""` removes it. Audited. |
 | `admin rule-add` | `-app` `-value` | Allows the application to send from `local@domain` or `*@domain`. |
 | `admin reserve` | `-app` `-value` | Reserves an address for one application. |
 | `admin domain-set` | `-domain` `-status` | Sets a sender domain's status by hand: `pending`, `verifying`, `ready`, `broken` or `external`. |

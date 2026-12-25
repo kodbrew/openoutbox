@@ -109,7 +109,7 @@ func apiMux(apiSrv *api.Server) *http.ServeMux {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | user password-link [flags] | admin <noop|app-create|rule-add|reserve|domain-set|domain-dns|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: openoutbox serve | migrate | healthcheck | user password-link [flags] | admin <noop|app-create|app-from-name|rule-add|reserve|domain-set|domain-dns|token-create|token-revoke|reputation-reset|zone-allow|unsuppress|pause|resume> [flags]")
 }
 
 // devMode: OPENOUTBOX_ENV=development (KB_ENV=development is accepted for compatibility).
@@ -569,6 +569,32 @@ func healthcheck() error {
 	return nil
 }
 
+// setFromName sets the display name the application's mail gets when a request, or an SMTP message, names none.
+func setFromName(ctx context.Context, st *store.Store, slug, name string, out io.Writer) error {
+	if !admin.ValidFromName(name) {
+		return errors.New("-name must be one line of at most 100 characters")
+	}
+	return st.InTx(ctx, func(tx *store.Store) error {
+		a, err := tx.AppBySlug(ctx, slug)
+		if err != nil {
+			return fmt.Errorf("application %q: %w", slug, err)
+		}
+		before := a.DefaultFromName
+		if before != name {
+			a.DefaultFromName = name
+			if err := tx.UpdateApp(ctx, a); err != nil {
+				return err
+			}
+			if err := tx.Audit(ctx, store.AuditEntry{Actor: "cli", Action: "app.update", Target: a.Slug,
+				Before: map[string]any{"default_from_name": before}, After: map[string]any{"default_from_name": name}}); err != nil {
+				return err
+			}
+		}
+		fmt.Fprintf(out, "app %s: default display name %q (was %q)\n", a.Slug, name, before)
+		return nil
+	})
+}
+
 func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		usage()
@@ -612,6 +638,17 @@ func adminCmd(ctx context.Context, args []string, out io.Writer) error {
 		}
 		fmt.Fprintf(out, "app %s created (%s)\n", a.Slug, a.ID)
 		return nil
+	case "app-from-name":
+		name := fs.String("name", "", "default display name, up to 100 characters")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		set := false
+		fs.Visit(func(f *flag.Flag) { set = set || f.Name == "name" })
+		if !set {
+			return errors.New(`-name is required (-name "" removes the default)`)
+		}
+		return setFromName(ctx, st, *appSlug, strings.TrimSpace(*name), out)
 	case "rule-add", "reserve":
 		val := fs.String("value", "", "rule (local@domain, *@domain or prefix*@domain) or address to reserve")
 		if err := fs.Parse(args[1:]); err != nil {
