@@ -36,8 +36,8 @@ healthcheck:
   another SES message id than the log line, and went out twice; or, for relayed mail, the database was away for too long.
 - The `sender.lookup_slow` log event: looking up the waiting mail of a priority takes long (`timeout`: too long). With
   `left_out`, it is left out for up to 30 seconds while the others go on. Critical mail that was found is not left out,
-  however long that took. When the lookup found none, critical mail is left out as well: otherwise the other mail would
-  wait for that lookup before every message.
+  however long that took. When the lookup found none, or ran into its limit, critical mail is left out as well: otherwise the
+  other mail would wait for that lookup before every message.
 - `sender.daily_usage`, the used part of the daily limit ([example alert at 80%](/operations/observability/#alert-on-the-daily-limit)).
 - The `sender.account_read_failed` log event: the SES account's limits could not be read. It is logged once, not at
   every retry, and says which rate is used meanwhile.
