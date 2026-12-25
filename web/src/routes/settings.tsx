@@ -623,7 +623,7 @@ function AuditRow({ e, open, onToggle }: { e: AuditEntry; open: boolean; onToggl
           <span title={dateTimeFull(e.at)}>{dateTime(e.at)}</span>
         </Td>
         <Td label="Who" className="min-w-40 wrap-anywhere">{e.actor}</Td>
-        <Td cell="title">
+        <Td cell="title" className="xl:min-w-52">
           <Mono className="text-ink">{e.action}</Mono>
         </Td>
         <Td label="Target" className="min-w-40 wrap-anywhere">

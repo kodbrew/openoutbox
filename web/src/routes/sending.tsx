@@ -236,7 +236,7 @@ function VolumePanel() {
         description="Messages created, by outcome."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <div className="w-40 max-sm:grow">
+            <div className="w-40 max-sm:grow sm:touch:w-48">
               <Select
                 aria-label="Application"
                 size="sm"
@@ -245,7 +245,7 @@ function VolumePanel() {
                 options={[{ value: '', label: 'All applications' }, ...(apps.data ?? []).map((a) => ({ value: a.slug, label: a.name || a.slug }))]}
               />
             </div>
-            <div className="w-36 max-sm:grow">
+            <div className="w-36 max-sm:grow sm:touch:w-44">
               <Select
                 aria-label="Time range"
                 size="sm"

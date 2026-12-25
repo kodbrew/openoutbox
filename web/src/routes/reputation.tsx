@@ -437,9 +437,9 @@ function Suppressions() {
                   <Td label="Sender domain" className="min-w-36 wrap-anywhere">
                     <Mono>{s.sender_domain}</Mono>
                   </Td>
-                  <Td label="Since">{dateTime(s.created_at)}</Td>
-                  <Td label="Last event" className="text-muted">{relative(s.last_at)}</Td>
-                  <Td label="Ends" className="text-muted">{s.expires_at ? dateTime(s.expires_at) : 'permanent'}</Td>
+                  <Td label="Since" className="xl:whitespace-nowrap">{dateTime(s.created_at)}</Td>
+                  <Td label="Last event" className="text-muted xl:whitespace-nowrap">{relative(s.last_at)}</Td>
+                  <Td label="Ends" className="text-muted xl:whitespace-nowrap">{s.expires_at ? dateTime(s.expires_at) : 'permanent'}</Td>
                   <Td cell="actions" className="text-right">
                     <AdminOnly>
                       <Button
