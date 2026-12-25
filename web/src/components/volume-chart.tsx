@@ -63,14 +63,15 @@ export function VolumeChart({ data, height = 220 }: { data: Volume; height?: num
     return () => ro.disconnect()
   }, [])
   const max = niceMax(Math.max(0, ...buckets.map((b) => b.total)))
-  const padL = 44
+  const ticks = [0, max / 4, max / 2, (3 * max) / 4, max]
+  // Room for the widest number on the axis (11 px digits), so that 200,000 is not cut.
+  const padL = Math.max(44, ...ticks.map((t) => 12 + 6.5 * number(Math.round(t)).length))
   const padB = 22
   const plotW = W - padL - 4
   const plotH = height - padB - 8
   const slot = plotW / Math.max(1, buckets.length)
   const barW = Math.max(1, Math.min(28, slot - 2))
   const y = (v: number) => 8 + plotH - (v / max) * plotH
-  const ticks = [0, max / 4, max / 2, (3 * max) / 4, max]
   const labelEvery = Math.max(1, Math.ceil(buckets.length / Math.max(3, Math.floor(W / 90))))
   const fmt = data.bucket === 'hour' ? hourFmt : dayFmt
   const h = hover !== null ? buckets[hover] : null
@@ -89,7 +90,7 @@ export function VolumeChart({ data, height = 220 }: { data: Volume; height?: num
         viewBox={`0 0 ${W} ${height}`}
         width={W}
         height={height}
-        className="block"
+        className="block max-w-full"
         role="img"
         aria-label={`Messages per ${data.bucket}, stacked by outcome. The table below has the numbers.`}
         onMouseLeave={() => setHover(null)}
@@ -149,31 +150,34 @@ export function VolumeChart({ data, height = 220 }: { data: Volume; height?: num
           </p>
         </div>
       )}
-      <table className="sr-only">
-        <caption>Messages per {data.bucket}</caption>
-        <thead>
-          <tr>
-            <th>Time</th>
-            {groups.map((g) => (
-              <th key={g.key}>{g.label}</th>
-            ))}
-            <th>Total</th>
-          </tr>
-        </thead>
-        <tbody>
-          {buckets
-            .filter((b) => b.total > 0)
-            .map((b) => (
-              <tr key={b.t}>
-                <td>{fullFmt.format(new Date(b.t))}</td>
-                {groups.map((g) => (
-                  <td key={g.key}>{b.parts[g.key]}</td>
-                ))}
-                <td>{b.total}</td>
-              </tr>
-            ))}
-        </tbody>
-      </table>
+      {/* The box is hidden, not the table: a table cannot be made one pixel wide, and it would widen the page. */}
+      <div className="sr-only">
+        <table>
+          <caption>Messages per {data.bucket}</caption>
+          <thead>
+            <tr>
+              <th>Time</th>
+              {groups.map((g) => (
+                <th key={g.key}>{g.label}</th>
+              ))}
+              <th>Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {buckets
+              .filter((b) => b.total > 0)
+              .map((b) => (
+                <tr key={b.t}>
+                  <td>{fullFmt.format(new Date(b.t))}</td>
+                  {groups.map((g) => (
+                    <td key={g.key}>{b.parts[g.key]}</td>
+                  ))}
+                  <td>{b.total}</td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }

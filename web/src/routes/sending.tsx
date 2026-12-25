@@ -17,7 +17,7 @@ import { Confirm } from '@/components/confirm'
 import { Button } from '@/components/ui/button'
 import { Field, Textarea } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { ErrorNote, Note, Panel, PanelHeader, Segmented, Skeleton } from '@/components/ui/misc'
+import { Note, Panel, PanelHeader, ReadError, Segmented, Skeleton } from '@/components/ui/misc'
 
 const ranges = {
   '24h': { label: 'Last 24 hours', hours: 24, bucket: 'hour' },
@@ -61,11 +61,8 @@ function SendingState() {
           )
         }
       />
-      {q.isError ? (
-        <div className="p-4">
-          <ErrorNote error={q.error} />
-        </div>
-      ) : !s ? (
+      <ReadError q={q} />
+      {q.isLoadingError ? null : !s ? (
         <div className="p-4">
           <Skeleton className="h-20" />
         </div>
@@ -228,7 +225,7 @@ function VolumePanel() {
         description="Messages created, by outcome."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <div className="w-40">
+            <div className="w-40 max-sm:grow sm:touch:w-48">
               <Select
                 aria-label="Application"
                 size="sm"
@@ -237,7 +234,7 @@ function VolumePanel() {
                 options={[{ value: '', label: 'All applications' }, ...(apps.data ?? []).map((a) => ({ value: a.slug, label: a.name || a.slug }))]}
               />
             </div>
-            <div className="w-36">
+            <div className="w-36 max-sm:grow sm:touch:w-44">
               <Select
                 aria-label="Time range"
                 size="sm"
@@ -266,9 +263,8 @@ function VolumePanel() {
         }
       />
       <div className="px-4 pt-3 pb-4">
-        {q.isError ? (
-          <ErrorNote error={q.error} />
-        ) : !q.data ? (
+        <ReadError q={q} className="p-0 pb-3" />
+        {q.isLoadingError ? null : !q.data ? (
           <Skeleton className="h-[250px]" />
         ) : (
           <>
@@ -297,7 +293,7 @@ function VolumePanel() {
       {byApp.length > 0 && (
         <Table className="border-t border-rule">
           <thead>
-            <tr>
+            <tr role="row">
               <Th>Application</Th>
               <Th className="text-right">Messages</Th>
               <Th className="text-right">Recipients</Th>
@@ -307,10 +303,10 @@ function VolumePanel() {
           <tbody>
             {byApp.map(([a, e]) => (
               <Tr key={a}>
-                <Td>{a}</Td>
-                <Td className="text-right tabular">{number(e.messages)}</Td>
-                <Td className="text-right tabular">{number(e.recipients)}</Td>
-                <Td className="text-right tabular">
+                <Td cell="title">{a}</Td>
+                <Td label="Messages" className="text-right tabular">{number(e.messages)}</Td>
+                <Td label="Recipients" className="text-right tabular">{number(e.recipients)}</Td>
+                <Td label="Bounced, complained or failed" className="text-right tabular">
                   {number(e.problem)} <span className="text-muted">{e.messages ? percent(e.problem / e.messages) : ''}</span>
                 </Td>
               </Tr>

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Eye, EyeOff, Inbox, Paperclip, Search, ShieldCheck, TriangleAlert } from 'lucide-react'
@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Segmented, Skeleton } from '@/components/ui/misc'
+import { Address, Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, ReadError, Segmented, Skeleton } from '@/components/ui/misc'
 
 export interface MessageSearch {
   app?: string
@@ -84,7 +84,7 @@ export function MessagesPage() {
     <>
       <PageHeader title="Messages" description={messagesIntro(isAdmin)} />
       <Panel className="mb-4">
-        <form onSubmit={submit} className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto]" aria-label="Search messages">
+        <form onSubmit={submit} className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-[repeat(4,minmax(0,1fr))_auto]" aria-label="Search messages">
           <Field label="Recipient" hint="One exact address.">
             {(id) => <Input id={id} type="email" placeholder="name@example.com" value={form.recipient} onChange={(e) => set('recipient')(e.target.value)} />}
           </Field>
@@ -148,20 +148,17 @@ export function MessagesPage() {
         </form>
       </Panel>
       <Panel>
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <TableSkeleton
             rows={8}
             columns={[
-              { label: 'Created', bar: 'w-24' },
+              { label: 'Created', bar: 'w-24', ...(!isAdmin && { cell: 'title' as const }) },
+              { label: 'Status', cell: 'status', shape: 'badge' },
               { label: 'Application', bar: 'w-16' },
-              ...(isAdmin ? [{ label: 'Subject', bar: 'w-44' }] : []),
+              ...(isAdmin ? [{ label: 'Subject', cell: 'title' as const, bar: 'w-44' }] : []),
               { label: 'From', bar: 'w-40' },
               { label: 'To', bar: 'w-28' },
-              { label: 'Status', shape: 'badge' },
               { label: 'Priority', bar: 'w-12' },
             ]}
           />
@@ -171,46 +168,63 @@ export function MessagesPage() {
           </Empty>
         ) : (
           <>
-            <Table>
+            <Table className="@2xl/table:[&_:is(th,td)+:is(th,td)]:px-3">
               <thead>
-                <tr>
+                <tr role="row">
                   <Th>Created</Th>
+                  <Th>Status</Th>
                   <Th>Application</Th>
                   <SubjectHeader />
                   <Th>From</Th>
                   <Th>To</Th>
-                  <Th>Status</Th>
                   <Th>Priority</Th>
                 </tr>
               </thead>
               <tbody>
-                {rows.map((m) => (
-                  <Tr key={m.id} onClick={() => navigate({ to: '/messages/$id', params: { id: m.id } })}>
-                    <Td className="whitespace-nowrap">
-                      <Link to="/messages/$id" params={{ id: m.id }} className="hover:underline" onClick={(e) => e.stopPropagation()}>
-                        {dateTime(m.created_at)}
-                      </Link>
-                    </Td>
-                    <Td>
-                      {m.app}
-                      {m.caller_app !== m.app && <div className="text-[12px] text-muted">via {m.caller_app}</div>}
-                    </Td>
-                    <SubjectCell m={m} />
-                    <Td className="max-w-64 truncate font-mono text-[12.5px]">{m.from}</Td>
-                    <Td className="font-mono text-[12.5px] whitespace-nowrap">
-                      *@{m.recipient_domain}
-                      {m.recipient_count > 1 && <span className="font-sans text-muted"> +{m.recipient_count - 1}</span>}
-                    </Td>
-                    <Td className="whitespace-nowrap">
-                      <MessageStatusBadge status={m.status} />
-                      {m.mode === 'test' && <Badge className="ml-1">test</Badge>}
-                      {m.kind === 'relay' && <Badge className="ml-1">relay</Badge>}
-                    </Td>
-                    <Td className="text-[13px] text-ink-2">{priorityLabel[m.priority] ?? m.priority}</Td>
-                  </Tr>
-                ))}
+                {rows.map((m) => {
+                  // The row's title is its link: the subject for admins, the time for viewers.
+                  const link = (text: ReactNode) => (
+                    <Link to="/messages/$id" params={{ id: m.id }} className="tap touch:inline-block hover:underline" onClick={(e) => e.stopPropagation()}>
+                      {text}
+                    </Link>
+                  )
+                  return (
+                    <Tr key={m.id} onClick={() => navigate({ to: '/messages/$id', params: { id: m.id } })}>
+                      {isAdmin ? (
+                        <Td label="Created" className="whitespace-nowrap">{dateTime(m.created_at)}</Td>
+                      ) : (
+                        <Td cell="title" className="min-w-0 whitespace-nowrap">{link(dateTime(m.created_at))}</Td>
+                      )}
+                      <Td cell="status" className="@5xl/table:min-w-48">
+                        <div className="flex flex-wrap gap-1">
+                          <MessageStatusBadge status={m.status} />
+                          {m.mode === 'test' && <Badge>test</Badge>}
+                          {m.kind === 'relay' && <Badge>relay</Badge>}
+                        </div>
+                      </Td>
+                      <Td label="Application" className="min-w-30 wrap-anywhere">
+                        {m.app}
+                        {m.caller_app !== m.app && <div className="text-[12px] text-muted">via {m.caller_app}</div>}
+                      </Td>
+                      <SubjectCell m={m} link={link} />
+                      <Td label="From" className="min-w-36 font-mono text-[12.5px] wrap-anywhere">
+                        <Address>{m.from}</Address>
+                      </Td>
+                      <Td label="To" className="min-w-36 font-mono text-[12.5px] wrap-anywhere">
+                        <Address>{`*@${m.recipient_domain}`}</Address>
+                        {m.recipient_count > 1 && <span className="font-sans text-muted"> +{number(m.recipient_count - 1)}</span>}
+                      </Td>
+                      <Td label="Priority" className="text-[13px] text-ink-2">{priorityLabel[m.priority] ?? m.priority}</Td>
+                    </Tr>
+                  )
+                })}
               </tbody>
             </Table>
+            {q.isFetchNextPageError && (
+              <div className="border-t border-rule p-4">
+                <ErrorNote error={q.error} />
+              </div>
+            )}
             <div className="flex items-center justify-between border-t border-rule px-4 py-2.5 text-[13px] text-muted">
               <span>{number(rows.length)} shown</span>
               {q.hasNextPage ? (
@@ -253,17 +267,18 @@ export function MessagePage() {
         description={<Mono>{id}</Mono>}
         actions={m && <MessageStatusBadge status={m.status} />}
       />
-      {q.isError ? (
+      {m && <ReadError q={q} className="p-0 pb-5" />}
+      {q.isLoadingError ? (
         <ErrorNote error={q.error instanceof ApiError && q.error.status === 404 ? 'There is no message with this id (it may be past its retention period).' : q.error} />
       ) : (
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           {m && <DailyLimitNote m={m} />}
           <Panel>
             <PanelHeader title="Details" />
             {m ? (
               <dl className="grid grid-cols-2 gap-4 px-4 py-4">
                 <Meta label="Application">
-                  <Link to="/apps/$slug" params={{ slug: m.app }} className="text-accent hover:underline">
+                  <Link to="/apps/$slug" params={{ slug: m.app }} className="tap touch:inline-block text-accent hover:underline">
                     {m.app}
                   </Link>
                   {m.caller_app !== m.app && <span className="text-muted"> via {m.caller_app}</span>}
@@ -275,14 +290,14 @@ export function MessagePage() {
                   <Mono className="text-ink">{m.from}</Mono>
                 </Meta>
                 <Meta label="Recipients">
-                  {m.recipient_count} at <Mono className="text-ink">{m.recipient_domain}</Mono>
+                  {number(m.recipient_count)} at <Mono className="text-ink">{m.recipient_domain}</Mono>
                 </Meta>
                 <Meta label="Priority">
                   {m.priority} · {priorityLabel[m.priority]}
                 </Meta>
                 <Meta label="Created">{dateTimeFull(m.created_at)}</Meta>
                 <Meta label="Sent">{m.sent_at ? dateTimeFull(m.sent_at) : '—'}</Meta>
-                <Meta label="Attempts">{m.attempts}</Meta>
+                <Meta label="Attempts">{number(m.attempts)}</Meta>
                 <Meta label="API key">
                   <Mono>{m.token_id || '—'}</Mono>
                 </Meta>
@@ -293,7 +308,7 @@ export function MessagePage() {
                   <Meta label="Tags" className="col-span-2">
                     <div className="flex flex-wrap gap-1">
                       {Object.entries(m.tags).map(([k, v]) => (
-                        <Badge key={k} className="font-mono">
+                        <Badge key={k} wrap className="font-mono">
                           {k}={v}
                         </Badge>
                       ))}
@@ -348,7 +363,7 @@ export function MessagePage() {
               </div>
             )}
           </Panel>
-          <div className="lg:col-span-2">{isAdmin ? <ContentPanel id={id} message={m} /> : <ViewerContentNote />}</div>
+          <div className="min-w-0 lg:col-span-2">{isAdmin ? <ContentPanel id={id} message={m} /> : <ViewerContentNote />}</div>
         </div>
       )}
     </>
@@ -429,7 +444,7 @@ function ContentPanel({ id, message }: { id: string; message?: Message }) {
           </p>
         ) : (
           <div className="space-y-4">
-            <dl className="grid gap-3 sm:grid-cols-2">
+            <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Meta label="Subject" className="sm:col-span-2">
                 {content.subject || <span className="text-muted">{content.addresses_reduced ? 'cleared by retention' : '(none)'}</span>}
               </Meta>
@@ -473,8 +488,10 @@ function ContentPanel({ id, message }: { id: string; message?: Message }) {
                 <Meta label="Attachments" className="sm:col-span-2">
                   {content.attachments.map((a) => (
                     <div key={a.filename} className="flex items-center gap-2 text-[13px]">
-                      <Paperclip className="size-3.5 text-muted" aria-hidden />
-                      {a.filename} <span className="text-muted">· {a.content_type} · {number(Math.ceil(a.size / 1024))} KB</span>
+                      <Paperclip className="size-3.5 shrink-0 text-muted" aria-hidden />
+                      <span className="min-w-0">
+                        {a.filename} <span className="text-muted">· {a.content_type} · {number(Math.ceil(a.size / 1024))} KB</span>
+                      </span>
                     </div>
                   ))}
                 </Meta>

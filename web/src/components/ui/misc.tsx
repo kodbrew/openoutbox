@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { Fragment, useEffect, useRef, type ReactNode } from 'react'
 import { Tooltip as T } from 'radix-ui'
 import { cn } from '@/lib/utils'
 import { errorMessage } from '@/lib/api'
@@ -13,11 +13,13 @@ const tones: Record<Tone, string> = {
   ink: 'bg-ink text-paper border-ink',
 }
 
-export function Badge({ tone = 'neutral', children, className }: { tone?: Tone; children: ReactNode; className?: string }) {
+/** wrap: the badge holds a value of any length (a tag, a domain), which breaks into lines when it does not fit. */
+export function Badge({ tone = 'neutral', wrap, children, className }: { tone?: Tone; wrap?: boolean; children: ReactNode; className?: string }) {
   return (
     <span
       className={cn(
         'inline-flex h-5 items-center gap-1 rounded border px-1.5 text-xs font-medium whitespace-nowrap [&_svg]:size-3',
+        wrap && 'h-auto min-h-5 max-w-full min-w-0 break-all whitespace-normal',
         tones[tone],
         className,
       )}
@@ -29,6 +31,36 @@ export function Badge({ tone = 'neutral', children, className }: { tone?: Tone; 
 
 export function Mono({ children, className }: { children: ReactNode; className?: string }) {
   return <code className={cn('font-mono text-[12.5px] text-ink-2', className)}>{children}</code>
+}
+
+/**
+ * A long value in a table: with a mouse, two lines of it (the row's own page shows all). A finger cannot hover, so on a
+ * touch screen, and in a card, the whole value is there.
+ */
+export function Clamp({ children, className }: { children: ReactNode; className?: string }) {
+  return <span className={cn('line-clamp-2 touch:line-clamp-none @max-2xl/table:line-clamp-none', className)}>{children}</span>
+}
+
+/** The parts of the usual addresses are not longer than this. */
+const USUAL_PART = 24
+
+/**
+ * An address (or a rule like *@example.com) or a domain where a line of it may not fit. It breaks before the "@"; a part
+ * breaks inside only when it is longer than usual, before a dot if it can. Copied or read by a screen reader it is the
+ * plain address: the parts are inline, because an inline block would put a space into the cell's name.
+ */
+export function Address({ children }: { children: string }) {
+  const at = children.lastIndexOf('@')
+  // "*@example.com" stays in one piece: a line for the "*" alone tells nothing.
+  const parts = at > 1 ? [children.slice(0, at), children.slice(at)] : [children]
+  return parts
+    .flatMap((p) => (p.length > USUAL_PART ? p.split(/(?=\.)/) : [p]))
+    .map((p, i) => (
+      <Fragment key={i}>
+        {i > 0 && <wbr />}
+        <span className={p.length > USUAL_PART ? undefined : 'whitespace-nowrap'}>{p}</span>
+      </Fragment>
+    ))
 }
 
 export function Tip({ content, children }: { content: ReactNode; children: ReactNode }) {
@@ -67,7 +99,7 @@ export function BadgeBar({ className }: { className?: string }) {
 }
 
 export function Panel({ children, className }: { children: ReactNode; className?: string }) {
-  return <section className={cn('rounded-lg border border-rule bg-sheet', className)}>{children}</section>
+  return <section className={cn('min-w-0 rounded-lg border border-rule bg-sheet', className)}>{children}</section>
 }
 
 export function PanelHeader({ title, description, actions }: { title: ReactNode; description?: ReactNode; actions?: ReactNode }) {
@@ -77,7 +109,7 @@ export function PanelHeader({ title, description, actions }: { title: ReactNode;
         <h2 className="text-[14px] font-semibold">{title}</h2>
         {description && <p className="mt-0.5 text-[13px] text-muted">{description}</p>}
       </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
   )
 }
@@ -110,11 +142,29 @@ export function Empty({
 }
 
 export function ErrorNote({ error, className }: { error: unknown; className?: string }) {
+  const ref = useRef<HTMLParagraphElement>(null)
+  // In a dialog the note follows a refused submit, whose button can be a screen below it.
+  useEffect(() => {
+    if (ref.current?.closest('[role=dialog]')) ref.current.scrollIntoView({ block: 'nearest' })
+  }, [error])
   if (!error) return null
   return (
-    <p role="alert" className={cn('rounded-md border border-rose/30 bg-rose-wash px-3 py-2 text-[13px] text-rose', className)}>
+    <p ref={ref} role="alert" className={cn('rounded-md border border-rose/30 bg-rose-wash px-3 py-2 text-[13px] text-rose', className)}>
       {errorMessage(error)}
     </p>
+  )
+}
+
+/**
+ * A read that failed, above what the page shows. What an earlier read brought stays on the page (rows, open forms), so a
+ * page leaves out its data only for `isLoadingError`. "Load older" shows its own error, beside the button.
+ */
+export function ReadError({ q, className }: { q: { data: unknown; isError: boolean; error: unknown; isFetchNextPageError?: boolean }; className?: string }) {
+  if (!q.isError || q.isFetchNextPageError) return null
+  return (
+    <div className={cn('p-4', className)}>
+      <ErrorNote error={q.data === undefined ? q.error : `This could not be read again and may be out of date: ${errorMessage(q.error)}`} />
+    </div>
   )
 }
 
@@ -147,7 +197,7 @@ export function Note({
         {title && <p className="font-medium text-ink">{title}</p>}
         {children && <div className={cn(title && 'mt-0.5')}>{children}</div>}
       </div>
-      {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
+      {action && <div className={cn('flex shrink-0 flex-wrap items-center gap-2 max-sm:basis-full', icon && 'max-sm:pl-7')}>{action}</div>}
     </div>
   )
 }
@@ -175,7 +225,7 @@ export function Segmented<T extends string>({
           aria-checked={value === o.value}
           onClick={() => onChange(o.value)}
           className={cn(
-            'h-7 rounded px-2.5 text-[13px] font-medium text-muted transition-colors hover:text-ink',
+            'h-7 rounded px-2.5 text-[13px] font-medium text-muted transition-colors hover:text-ink touch:h-10',
             value === o.value && 'bg-ink text-paper hover:text-paper',
           )}
         >

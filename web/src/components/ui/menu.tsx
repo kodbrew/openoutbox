@@ -11,7 +11,7 @@ export function MenuContent({ children, align = 'end', className }: { children: 
       <M.Content
         align={align}
         sideOffset={6}
-        className={cn('z-50 min-w-48 rounded-md border border-rule bg-sheet p-1 shadow-lg shadow-ink/10', className)}
+        className={cn('z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-48 overflow-y-auto rounded-md border border-rule bg-sheet p-1 shadow-lg shadow-ink/10', className)}
       >
         {children}
       </M.Content>
@@ -35,7 +35,7 @@ export function MenuItem({
       disabled={disabled}
       onSelect={onSelect}
       className={cn(
-        'flex cursor-default items-center gap-2 rounded px-2 py-1.5 text-[13px] outline-none select-none',
+        'flex cursor-default items-center gap-2 rounded px-2 py-1.5 text-[13px] outline-none select-none touch:min-h-10',
         'data-[highlighted]:bg-wash data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:text-muted',
         danger && 'text-rose [&_svg]:text-rose',
       )}

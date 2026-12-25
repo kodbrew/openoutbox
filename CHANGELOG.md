@@ -60,6 +60,25 @@ Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operatio
 - A replica that vanishes while it changes the shared sending state no longer blocks the others until its connection
   times out.
 
+### Admin panel
+
+- Every page works on a phone. Tables turn into cards when there is no room for their columns, with every value and its
+  label; before, tables ran out of the screen, and on "Sending and limits" the whole page did.
+- Long addresses, domains and ids wrap instead of running out of their box, in panels, dialogs and lists.
+- On touch screens, buttons, menus, lists and pagers are at least 40 px high, and text fields have 16 px text, so iOS
+  does not zoom the page. On a low screen, such as a phone on its side with its keyboard open, the whole dialog scrolls.
+- On a wide screen a row's state (status, reputation, mode, reason) is near the front and in view without scrolling
+  sideways, also with long names. Tables with values of ordinary length fit from 1280 px.
+- An address breaks before its "@" when a line of it does not fit instead of being cut.
+- When a list or a page cannot be read again, after a change or with "Load older", its rows and open forms stay, with the
+  error above them or beside the button. Before, the error replaced them.
+- A closed dialog gives the keyboard focus back to the button that opened it, and in a low dialog the control that gets
+  the focus scrolls into view.
+- A message without a subject says so in the list ("No subject", "Subject cleared"), and its subject is the link.
+- The volume chart no longer cuts numbers of six digits on its axis.
+- CI opens every page and dialog in a browser from 360 px to 1440 px and fails when something does not fit, a table
+  loses a value on a phone, or a row's state is out of view.
+
 ## [0.2.3] - 2026-12-25
 
 Server: recipients see the sender's display name again. Upgrading from 0.2.2 needs no migration and no configuration

@@ -20,7 +20,7 @@ A ruleset (`master`) applies to the default branch:
 | Signed commits | Required. Squash merges made on GitHub are signed by GitHub |
 | Bypass | Repository admins, only through a pull request. That is how the maintainer merges their own pull requests, since GitHub does not allow approving your own |
 
-The required status check is `CI result`, which fails when any CI job fails (Go lint and tests, govulncheck and staticcheck, the TypeScript and Kotlin SDKs, the secret scan). The workflow audit becomes required once it has passed on `master`.
+The required status check is `CI result`, which fails when any CI job fails (Go lint and tests, govulncheck and staticcheck, the TypeScript and Kotlin SDKs, the admin UI, the secret scan). The workflow audit becomes required once it has passed on `master`.
 
 Merged branches are deleted automatically.
 
@@ -53,6 +53,8 @@ There is no required reviewer on the environments: the admin-only tags are the g
 | Go vulnerabilities and staticcheck | `ci.yml` | `make security`; govulncheck fails only on a vulnerability the code calls |
 | TypeScript SDK | `ci.yml` | Tests and build of `sdk/ts` (`@openoutbox/node`) |
 | Kotlin SDK | `ci.yml` | Gradle wrapper check, build and unit tests of `sdk/kotlin` (`com.kodbrew:openoutbox`), then its integration tests against a server built from the same commit |
+| Admin UI | `ci.yml` | Type check, tests and build of `web/`, and the server binary with it embedded |
+| Admin UI layout | `ci.yml` | Every page and dialog in Chromium from 360 px to 1440 px, with the API mocked: nothing sticks out of the screen, is cut, or is too small to tap |
 | Secret scan (gitleaks) | `ci.yml` | Scans the commits of a pull request or push, and the full history weekly |
 | CI result | `ci.yml` | The one required check: fails when any job above failed |
 | Workflow audit (zizmor) | `security.yml` | Audits the workflows when they change, and weekly |

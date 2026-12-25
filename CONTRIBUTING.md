@@ -36,6 +36,14 @@ The TypeScript SDK is in `sdk/ts` (npm package `@openoutbox/node`): `npm ci && n
 
 The Kotlin/JVM SDK is in `sdk/kotlin` (Maven package `com.kodbrew:openoutbox`, Java 11 or newer): `./gradlew build test`.
 
+The admin UI is in `web/` (Node 24): `make web` type-checks, tests and builds it. Every page must also work on a phone.
+`cd web && npm run test:layout` opens each page and its dialogs in Chromium, from 360 px to 1440 px wide, with the API
+mocked in the browser, and fails when something sticks out of the screen, is cut or is too small to tap (once before:
+`npx playwright install --only-shell chromium`). A new route or API call needs an entry in `web/e2e/pages.ts` or
+`web/e2e/mock.ts`; the test says which one is missing. An entry also names the columns of the page's tables, the one with
+the row's state, and texts the page must show. `OO_E2E_BROWSER=webkit` runs the same test in
+WebKit. Tables use `web/src/components/table.tsx`, which turns rows into cards when there is no room for columns.
+
 The documentation site is in `docs/` (VitePress): `cd docs && npm ci && npm run dev`, and `npm run build` checks it for
 dead links. The diagrams are Vue components in `docs/.vitepress/theme/diagrams`; after changing one that the README
 shows, run `npm run build && npm run readme-diagrams` to update the README's SVG files.
@@ -59,7 +67,7 @@ sends nothing).
   `docs: ...`, `chore: ...`. Mark breaking changes with `!` (`refactor!: ...`) and explain them in the body.
 - Keep a commit to one logical change, and say in the body why the change is needed.
 - Before your first pull request is merged, agree to the [Contributor License Agreement](CLA.md) (see below).
-- CI (generated code current, lint, tests, build, govulncheck and staticcheck, the TypeScript SDK, secret scan) must
+- CI (generated code current, lint, tests, build, govulncheck and staticcheck, the TypeScript SDK, the admin UI, secret scan) must
   pass before a pull request is merged, and the maintainer reviews every pull request (see
   [MAINTAINERS.md](MAINTAINERS.md) and the
   [repository settings](https://kodbrew.github.io/openoutbox/development/repository/)).

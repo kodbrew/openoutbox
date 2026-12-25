@@ -91,7 +91,7 @@ function Value({ label, value, copyLabel }: { label: string; value: string; copy
 export function RecordRow({ r, domain }: { r: DnsRecord; domain: string }) {
   const host = hostPart(r.name, domain)
   return (
-    <li className="grid gap-x-4 gap-y-2 px-4 py-3 sm:grid-cols-[4.5rem_minmax(0,1.1fr)_minmax(0,1.4fr)_6.5rem]" data-record={r.type + ' ' + r.name} data-state={r.status}>
+    <li className="grid grid-cols-1 gap-x-4 gap-y-2 px-4 py-3 sm:grid-cols-[4.5rem_minmax(0,1.1fr)_minmax(0,1.4fr)_6.5rem]" data-record={r.type + ' ' + r.name} data-state={r.status}>
       <div className="flex items-center gap-2 sm:block">
         <Badge tone="ink" className="font-mono">
           {r.type}
@@ -208,9 +208,8 @@ export function DnsCardView({
       />
       <div className="space-y-3 p-4" aria-labelledby={`dns-${domain}`}>
         <ErrorNote error={checkError} />
-        {error ? (
-          <ErrorNote error={error} />
-        ) : !data ? (
+        <ErrorNote error={error} />
+        {error && !data ? null : !data ? (
           <div className="space-y-2" aria-busy="true">
             <Skeleton className="h-14" />
             <Skeleton className="h-14" />

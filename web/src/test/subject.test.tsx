@@ -23,7 +23,7 @@ const row = (role: Role, m: { subject_preview?: string; addresses_reduced: boole
         </thead>
         <tbody>
           <tr>
-            <SubjectCell m={m} />
+            <SubjectCell m={m} link={(text) => <a href="/m">{text}</a>} />
           </tr>
         </tbody>
       </table>
@@ -45,7 +45,11 @@ describe('message list subject preview', () => {
   })
 
   it('marks a subject cleared with the addresses', () => {
-    expect(row('admin', { subject_preview: '', addresses_reduced: true })).toContain('cleared')
+    expect(row('admin', { subject_preview: '', addresses_reduced: true })).toContain('<a href="/m">Subject cleared</a>')
+  })
+
+  it('has words for a message without a subject: they are its title in a card, and its link', () => {
+    expect(row('admin', { subject_preview: '', addresses_reduced: false })).toContain('<a href="/m">No subject</a>')
   })
 
   it('shows viewers no column at all (they get no field)', () => {

@@ -28,7 +28,7 @@ export function CopyButton({
     <button
       type="button"
       className={cn(
-        'inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-xs text-muted hover:bg-wash hover:text-ink',
+        'tap inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-1 text-xs text-muted hover:bg-wash hover:text-ink touch:px-3',
         className,
       )}
       onClick={async () => {
@@ -51,7 +51,7 @@ export function CopyButton({
 export function SecretBox({ value, note, label = 'Copy secret' }: { value: string; note: string; label?: string }) {
   return (
     <div className="space-y-2">
-      <div className="flex items-center gap-2 rounded-md border border-rule-strong bg-wash px-3 py-2">
+      <div className="flex items-center gap-2 rounded-md border border-rule-strong bg-wash px-3 py-2 max-sm:flex-col max-sm:items-start">
         <code className="min-w-0 flex-1 font-mono text-[12.5px] break-all select-all" data-secret>
           {value}
         </code>
