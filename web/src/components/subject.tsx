@@ -23,7 +23,7 @@ export function SubjectCell({ m, link }: { m: Pick<Message, 'subject_preview' | 
   if (!useIsAdmin()) return null
   const s = m.subject_preview
   return (
-    <Td cell="title" className="text-[13px]">
+    <Td cell="title" className="min-w-40 text-[13px]">
       {s ? (
         <span className="text-ink @max-2xl/table:font-medium" data-subject>
           {link(s.length >= PREVIEW_LENGTH ? s + '…' : s)}

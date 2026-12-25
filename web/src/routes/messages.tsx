@@ -202,7 +202,7 @@ export function MessagesPage() {
                           {m.kind === 'relay' && <Badge>relay</Badge>}
                         </div>
                       </Td>
-                      <Td label="Application" className="min-w-32 wrap-anywhere">
+                      <Td label="Application" className="min-w-30 wrap-anywhere">
                         {m.app}
                         {m.caller_app !== m.app && <div className="text-[12px] text-muted">via {m.caller_app}</div>}
                       </Td>
