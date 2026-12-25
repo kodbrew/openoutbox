@@ -100,7 +100,10 @@ func (s *Store) ApplySESEvent(ctx context.Context, e sesevents.Event) (EventResu
 		newStatus = StatusComplained
 	}
 	if newStatus != "" && statusRank[newStatus] > statusRank[status] {
-		if _, err := tx.Exec(ctx, `UPDATE messages SET status = $2, updated_at = now() WHERE id = $1`, id, newStatus); err != nil {
+		// The event may be here before the sender recorded that SES took the message, or that record was never made: then
+		// this is the record. Without sent_at the message would be missing in the daily use.
+		if _, err := tx.Exec(ctx, `UPDATE messages SET status = $2, updated_at = now(), sent_at = coalesce(sent_at, now()),
+			ses_message_id = CASE ses_message_id WHEN '' THEN $3 ELSE ses_message_id END WHERE id = $1`, id, newStatus, e.SESMessageID); err != nil {
 			return EventResult{}, err
 		}
 		res.Status = newStatus

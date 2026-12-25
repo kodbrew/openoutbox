@@ -312,11 +312,23 @@ const AnySize = math.MaxInt32
 // Heads lists, per class and owner application, the oldest message that is due and goes to at most room recipients,
 // without those in skip.
 func (s *Store) Heads(ctx context.Context, room int, skip ...uuid.UUID) ([]Head, error) {
-	rows, err := s.db.Query(ctx, `SELECT DISTINCT ON (m.priority, m.for_app_id) m.id, m.recipient_count, m.priority, m.for_app_id, a.slug, m.created_at
-		FROM messages m JOIN apps a ON a.id = m.for_app_id
-		WHERE m.status = 'queued' AND m.next_attempt_at <= now() AND m.recipient_count <= $1::int AND m.id <> ALL(coalesce($2::uuid[], '{}'))
-			AND (m.priority = 1 OR NOT a.reputation_paused) -- a reputation stop holds everything but CRITICAL
-		ORDER BY m.priority, m.for_app_id, m.created_at, m.id`, room, skip)
+	return s.HeadsOf(ctx, []int{1, 2, 3}, room, skip...)
+}
+
+// HeadsOf is Heads for some of the classes.
+//
+// Each head is looked up on its own, in the queue's order (messages_queue), so the cost does not grow with the mail that
+// waits behind it. What a lookup has to pass by are the messages in front that may not go: retries planned for later,
+// and messages with too many recipients.
+func (s *Store) HeadsOf(ctx context.Context, classes []int, room int, skip ...uuid.UUID) ([]Head, error) {
+	rows, err := s.db.Query(ctx, `SELECT m.id, m.recipient_count, p.priority, a.id, a.slug, m.created_at
+		FROM unnest($3::int[]) p(priority)
+		JOIN apps a ON p.priority = 1 OR NOT a.reputation_paused -- a reputation stop holds everything but CRITICAL
+		CROSS JOIN LATERAL (SELECT id, recipient_count, created_at FROM messages
+			WHERE status = 'queued' AND priority = p.priority AND for_app_id = a.id
+				AND next_attempt_at <= now() AND recipient_count <= $1::int AND id <> ALL(coalesce($2::uuid[], '{}'))
+			ORDER BY created_at, id LIMIT 1) m
+		ORDER BY p.priority, a.id`, room, skip, classes)
 	if err != nil {
 		return nil, err
 	}
@@ -448,13 +460,15 @@ func Persist(ctx context.Context, until time.Time, fn func(ctx context.Context) 
 	}
 }
 
-// MarkSent records SES's acceptance. It returns ErrNotFound when the claim is over (the sweep ended it), but not when an
-// earlier try with the same SES id went through and only its answer was lost.
+// MarkSent records SES's acceptance. It returns ErrNotFound when the claim is over (the sweep ended it) and the message
+// does not show that SES took it. It does show it when an earlier try with the same SES id went through and only its
+// answer was lost, and when an event of SES was applied first (ApplySESEvent).
 func (s *Store) MarkSent(ctx context.Context, id, claimID uuid.UUID, sesID string) error {
 	err := s.finish(ctx, id, claimID, `status = 'sent', sent_at = now(), ses_message_id = $3, last_error = ''`, StatusSent, "", sesID)
 	if errors.Is(err, ErrNotFound) {
 		var recorded bool
-		if qerr := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND ses_message_id = $2)`, id, sesID).Scan(&recorded); qerr != nil {
+		if qerr := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1
+			AND (ses_message_id = $2 OR status IN ('delivered', 'bounced', 'complained')))`, id, sesID).Scan(&recorded); qerr != nil {
 			return qerr
 		}
 		if recorded {
@@ -487,14 +501,6 @@ func (s *Store) Fail(ctx context.Context, id, claimID uuid.UUID, status, errText
 		return errors.New("store: Fail takes rejected or failed")
 	}
 	return s.finish(ctx, id, claimID, `status = $3, last_error = $4`, status, errText, status, errText)
-}
-
-// BulkInWindow counts the queue's BULK recipients sent in the last 24 hours (relay mail has its own share).
-func (s *Store) BulkInWindow(ctx context.Context, now time.Time) (int, error) {
-	var n int
-	err := s.db.QueryRow(ctx, `SELECT coalesce(sum(recipient_count), 0) FROM messages
-		WHERE kind = 'app' AND priority = 3 AND sent_at > $1::timestamptz - interval '24 hours'`, now).Scan(&n)
-	return n, err
 }
 
 // SweepStuck fails messages left in "sending" (the leader died mid-call). Their outcome is unknown, so they are not

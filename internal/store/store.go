@@ -32,6 +32,7 @@ type Store struct {
 	pool   *pgxpool.Pool
 	db     dbtx // the pool, or the transaction of a store returned to an InTx callback
 	pepper []byte
+	usage  *usageCache
 }
 
 // dbtx is what both *pgxpool.Pool and pgx.Tx offer. Inside a transaction, Begin opens a savepoint, so a store
@@ -45,7 +46,7 @@ type dbtx interface {
 
 // New returns a store. pepper keys the token and address hashes (32 bytes or more, a Docker secret).
 func New(pool *pgxpool.Pool, pepper []byte) *Store {
-	return &Store{pool: pool, db: pool, pepper: pepper}
+	return &Store{pool: pool, db: pool, pepper: pepper, usage: newUsageCache()}
 }
 
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
@@ -58,7 +59,7 @@ func (s *Store) InTx(ctx context.Context, fn func(tx *Store) error) error {
 		return err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // a no-op after Commit
-	if err := fn(&Store{pool: s.pool, db: tx, pepper: s.pepper}); err != nil {
+	if err := fn(&Store{pool: s.pool, db: tx, pepper: s.pepper, usage: s.usage}); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

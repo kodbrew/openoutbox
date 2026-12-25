@@ -108,13 +108,17 @@ type Dispatcher struct {
 	nextDaily  time.Time
 	nextLong   time.Time
 	held       map[uuid.UUID]time.Time // messages that could not be claimed, left out of the pick until then
-	quotaHold  bool                    // the queue paused itself because its daily share is used up,
-	heldShare  float64                 // which was this large: another share ends the pause
+	slowUntil  time.Time               // the heads are looked up class by class until then
+	resting    map[int]time.Time       // a class whose heads took too long is left out until then
+	headsOf    func(ctx context.Context, classes []int, room int, skip ...uuid.UUID) ([]store.Head, error)
+	quotaHold  bool    // the queue paused itself because its daily share is used up,
+	heldShare  float64 // which was this large: another share ends the pause
 }
 
 func New(cfg Config, st *store.Store, l *limiter.Limiter, p *sched.Picker, s ses.Sender, log *slog.Logger) *Dispatcher {
 	cfg.defaults()
-	return &Dispatcher{cfg: cfg, store: st, limiter: l, picker: p, sender: s, log: log, now: time.Now, held: map[uuid.UUID]time.Time{}}
+	return &Dispatcher{cfg: cfg, store: st, limiter: l, picker: p, sender: s, log: log, now: time.Now, held: map[uuid.UUID]time.Time{},
+		resting: map[int]time.Time{}, headsOf: st.HeadsOf}
 }
 
 // Leader reports whether this replica held the lease at its last check.
@@ -152,7 +156,11 @@ func (d *Dispatcher) Run(ctx context.Context) error {
 // bounded is one database call of a step. Its limit ends the wait for a lock that someone holds, or for a database that
 // does not answer: without one the leader would hang there, lose its lease, and the next leader would hang as well.
 func bounded[T any](ctx context.Context, d *Dispatcher, call func(context.Context) (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, d.cfg.DBTimeout)
+	return within(ctx, d.cfg.DBTimeout, call)
+}
+
+func within[T any](ctx context.Context, limit time.Duration, call func(context.Context) (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	return call(ctx)
 }
@@ -240,13 +248,9 @@ func (d *Dispatcher) Step(ctx context.Context) (time.Duration, error) {
 		d.holdForQuota(now, used, share)
 		return time.Second, nil
 	}
-	bulk, err := bounded(ctx, d, func(ctx context.Context) (int, error) { return d.store.BulkInWindow(ctx, now) })
-	if err != nil {
-		return time.Second, err
-	}
 	// Bulk has its own part of the share, and waits first when the share runs short: the rest is kept for critical and
 	// transactional mail. Both ends come back by themselves as the window frees room.
-	bulkAllowed := float64(bulk) < share*d.cfg.BulkShare && float64(used.App) < share*d.cfg.BulkStop
+	bulkAllowed := float64(used.Bulk) < share*d.cfg.BulkShare && float64(used.App) < share*d.cfg.BulkStop
 
 	// A message that does not fit in the room left waits until the window frees more, or the limit is raised; smaller ones go on.
 	heads, err := d.heads(ctx, now, int(min(room, store.AnySize)))
@@ -282,12 +286,55 @@ func (d *Dispatcher) Step(ctx context.Context) (time.Duration, error) {
 		obs.WithJobID(msg.ID.String()))
 }
 
+const (
+	slowFor = time.Minute      // how long the classes are looked up one by one after a lookup that took too long
+	restFor = 30 * time.Second // how long a class is left out after its own lookup took too long
+)
+
+var allClasses = []int{int(sched.Critical), int(sched.Transactional), int(sched.Bulk)}
+
 // heads is what may be sent now, without the messages that could not be claimed a moment ago.
+//
+// A lookup can take longer than its limit when the database is slow, or when very many messages that may not go yet are
+// in front. Trying the same again would send nothing, for as long as that lasts. So for a while each class is looked up on
+// its own, with twice the limit, and one that is still too slow rests while the others go on, critical mail first.
+// Twice the limit is 10 s of the lease's 15 s, and only one lookup of a step can take that long: the lease is renewed at
+// the start of each of these steps.
 func (d *Dispatcher) heads(ctx context.Context, now time.Time, room int) ([]store.Head, error) {
 	maps.DeleteFunc(d.held, func(_ uuid.UUID, until time.Time) bool { return !now.Before(until) })
-	return bounded(ctx, d, func(ctx context.Context) ([]store.Head, error) {
-		return d.store.Heads(ctx, room, slices.Collect(maps.Keys(d.held))...)
-	})
+	lookup := func(limit time.Duration, classes ...int) ([]store.Head, error) {
+		return within(ctx, limit, func(ctx context.Context) ([]store.Head, error) {
+			return d.headsOf(ctx, classes, room, slices.Collect(maps.Keys(d.held))...)
+		})
+	}
+	tooSlow := func(err error) bool { return errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil }
+	if !now.Before(d.slowUntil) {
+		hs, err := lookup(d.cfg.DBTimeout, allClasses...)
+		if tooSlow(err) {
+			d.slowUntil, d.nextLease = d.now().Add(slowFor), time.Time{}
+			clear(d.resting)
+		}
+		return hs, err
+	}
+	d.nextLease = time.Time{} // renew it before the next lookup
+	var out []store.Head
+	for _, class := range allClasses {
+		if now.Before(d.resting[class]) {
+			continue
+		}
+		hs, err := lookup(2*d.cfg.DBTimeout, class)
+		if tooSlow(err) {
+			d.resting[class] = d.now().Add(restFor)
+			d.log.Error("looking up waiting mail of a class takes too long, it is left out for a while", slog.Int("priority", class), obs.Err(err),
+				slog.String("event", "sender.lookup_slow"))
+			return out, nil // what was found goes first; the next step goes on with the other classes
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, hs...)
+	}
+	return out, nil
 }
 
 func (d *Dispatcher) sentUsage(ctx context.Context, now time.Time) (store.Usage, error) {

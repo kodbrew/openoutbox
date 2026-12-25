@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,11 +19,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/kodbrew/openoutbox/internal/db"
 	"github.com/kodbrew/openoutbox/internal/limiter"
 	"github.com/kodbrew/openoutbox/internal/sched"
+	"github.com/kodbrew/openoutbox/internal/sesevents"
 	"github.com/kodbrew/openoutbox/internal/store"
 )
 
@@ -147,6 +150,9 @@ func TestAcceptedButNotRecorded(t *testing.T) {
 	}}
 	e.enqueue(t, "acme", 2, "late")
 	e.steps(t, 1)
+	if got := e.statusOf(t, "late"); got != store.StatusFailed {
+		t.Fatalf("status = %q", got)
+	}
 	var id string
 	if err := e.st.Pool().QueryRow(context.Background(), `SELECT id FROM messages WHERE subject = 'late'`).Scan(&id); err != nil {
 		t.Fatal(err)
@@ -160,9 +166,82 @@ func TestAcceptedButNotRecorded(t *testing.T) {
 	if !strings.Contains(line, `"WARN"`) || !strings.Contains(line, id) || !strings.Contains(line, `"ses-xx"`) || strings.Contains(line, "@") {
 		t.Fatalf("line = %q", line)
 	}
-	if got := e.statusOf(t, "late"); got != store.StatusFailed {
-		t.Fatalf("status = %q", got)
+}
+
+// SES's event is applied before the sender records that SES took the message: the event is that record, the message
+// counts in the daily use, and nothing is logged.
+func TestEventBeforeTheRecord(t *testing.T) {
+	ctx := context.Background()
+	for status, ev := range map[string]sesevents.Event{
+		store.StatusDelivered:  {Type: sesevents.Delivery},
+		store.StatusBounced:    {Type: sesevents.Bounce, BounceType: "Permanent"},
+		store.StatusComplained: {Type: sesevents.Complaint},
+	} {
+		t.Run(status, func(t *testing.T) {
+			e := newEnv(t, limiter.Config{})
+			_, logs := withControl(t, e, bigShares)
+			e.enqueue(t, "acme", 2, "m")
+			e.d.sender = &awaySES{e.fake, func() {
+				if err := e.st.Pool().QueryRow(ctx, `SELECT id::text FROM messages`).Scan(&ev.TaggedID); err != nil {
+					t.Error(err)
+				}
+				ev.ID, ev.SESMessageID, ev.Recipients = "e", "ses-x", []string{"r@example.com"}
+				if _, err := e.st.ApplySESEvent(ctx, ev); err != nil {
+					t.Error(err)
+				}
+			}}
+			e.steps(t, 1)
+			if got := e.statusOf(t, "m"); got != status {
+				t.Errorf("status = %q", got)
+			}
+			if u, err := e.st.SentUsage(ctx, time.Now()); err != nil || u.App != 1 {
+				t.Errorf("daily use = %+v, %v", u, err)
+			}
+			if strings.Contains(logs.String(), "sent_not_recorded") {
+				t.Errorf("logged: %s", logs)
+			}
+		})
 	}
+}
+
+// Looking up the waiting mail takes too long, for all classes together and for bulk alone: the others go out, and bulk
+// follows once it can be read.
+func TestSlowLookupDoesNotStopTheQueue(t *testing.T) {
+	e := newEnv(t, limiter.Config{})
+	_, logs := withControl(t, e, bigShares)
+	e.d.cfg.DBTimeout = 300 * time.Millisecond
+	slow := true
+	e.d.headsOf = func(ctx context.Context, classes []int, room int, skip ...uuid.UUID) ([]store.Head, error) {
+		if slow && slices.Contains(classes, 3) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return e.st.HeadsOf(ctx, classes, room, skip...)
+	}
+	e.enqueue(t, "globex", 3, "bulk")
+	for range 5 {
+		e.enqueue(t, "acme", 2, "receipt")
+	}
+	e.enqueue(t, "sso", 1, "critical")
+	sent := func(n int) {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); len(e.fake.subjects()) < n; {
+			if time.Now().After(end) {
+				t.Fatalf("sent %v", e.fake.subjects())
+			}
+			_, _ = e.d.Step(context.Background())
+		}
+	}
+	sent(6)
+	if got := e.fake.subjects(); got[0] != "critical" || slices.Contains(got, "bulk") {
+		t.Fatalf("sent %v", got)
+	}
+	if n := strings.Count(logs.String(), `"event":"sender.lookup_slow"`); n != 1 {
+		t.Errorf("%d lines for one class at rest", n)
+	}
+	slow = false
+	e.d.resting[3] = time.Now()
+	sent(7)
 }
 
 // ---- a replica that stops in the middle of the "sent" record ----
@@ -288,7 +367,13 @@ func newCable(t *testing.T, to string) *cable {
 
 // One replica stops in the middle of recording a message as sent: its process is frozen, or its connection is cut and
 // nobody is told. The other replica takes over and goes on sending, also after the sweep of the message left behind.
-// The message is not sent again. The times are the production ones divided by 20 (all of them:
+// The message is not sent again.
+//
+// "After the statement" is the case that stopped the queue when the record was a transaction: the row stayed locked, and
+// the sweep waited for it. "Before the statement" never did, since nothing is locked yet. It is here for the rest: the
+// message left in "sending" ends as failed and is not sent again, and queue.oldest_age shows it until then.
+//
+// The times are the production ones divided by 20 (all of them:
 // OPENOUTBOX_TEST_REPLICA_SCALE=1).
 func TestReplicaStopsWhileRecordingSent(t *testing.T) {
 	scale := testScale(t)
