@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -29,21 +30,28 @@ func (u Usage) Frees() time.Time {
 const (
 	usageWindow = 24 * time.Hour
 	usageChunk  = 10 * time.Second
-	// usageSettle: sent_at is when the write began. By then a write is committed or was given up, and a chunk of time that
-	// lies this far back does not change any more.
+	// usageSettle: sent_at is when the write began. By then a write is committed or was given up (Persist gives each try 5
+	// seconds), and a chunk of time that lies this far back does not change any more.
 	usageSettle = 30 * time.Second
 	// usageSpan is how much is read at once while the past is not known yet (halved when it takes too long).
 	usageSpan = time.Hour
-	// usageKeep: chunks stay this long past the window, for a caller whose clock reading is a little older.
+	// usageRead is the limit of one read, usageCall that of a whole call, whatever the caller's own is: some wait for
+	// hours, and a lost connection may never answer.
+	usageRead = 5 * time.Second
+	usageCall = 30 * time.Second
+	// usageKeep: chunks stay this long past the window, for a caller whose clock reading is a little older. Longer than a
+	// call takes.
 	usageKeep = time.Minute
 )
 
 // usageCache keeps the sums of the past, in chunks of time that do not change any more, so that a day with a million
 // messages is read once and not for every message. What was read stays also when a call runs out of time in the middle.
+// The lock is never held while the database is asked, so no caller waits for another one's read. Two that read the same
+// piece at the same time do the work twice, and the later one adds only what is still missing.
 type usageCache struct {
-	turn   chan struct{} // capacity 1: held while reading
-	from   int64         // the number (time / usageChunk) of chunks[0]
-	chunks []usageSum    // without gaps
+	mu     sync.Mutex
+	from   int64      // the number (time / usageChunk) of chunks[0]
+	chunks []usageSum // without gaps
 	span   time.Duration
 }
 
@@ -52,7 +60,7 @@ type usageSum struct {
 	appAt, relayAt   time.Time // the first message of each kind; zero: none
 }
 
-func newUsageCache() *usageCache { return &usageCache{turn: make(chan struct{}, 1), span: usageSpan} }
+func newUsageCache() *usageCache { return &usageCache{span: usageSpan} }
 
 func (a usageSum) plus(b usageSum) usageSum {
 	first := func(a, b time.Time) time.Time {
@@ -70,71 +78,95 @@ func chunkStart(n int64) time.Time { return time.Unix(n*int64(usageChunk/time.Se
 // SentUsage counts the recipients handed to SES in the 24 hours before now, by kind. The relay's bounce reports are relay
 // mail. Only the last seconds, and the first ones of the window, are read from the database each time.
 func (s *Store) SentUsage(ctx context.Context, now time.Time) (Usage, error) {
-	c := s.usage
-	select {
-	case c.turn <- struct{}{}:
-		defer func() { <-c.turn }()
-	case <-ctx.Done():
-		return Usage{}, ctx.Err()
-	}
+	ctx, cancel := context.WithTimeout(ctx, usageCall)
+	defer cancel()
 	begin := now.Add(-usageWindow)
 	first := chunkOf(begin) + 1 // the first chunk that is in the window as a whole
+	for behind := false; ; {    // the past that is not known yet, piece by piece, and then the rest
+		known, from, to := s.usage.next(now, first, behind)
+		sums, settled, err := s.sentChunks(ctx, begin, first, from, to)
+		if err != nil {
+			s.usage.slower()
+			return Usage{}, err
+		}
+		if s.usage.learn(sums, from, min(to, settled), to-from) {
+			continue // the database's clock was set back: what was known may have changed
+		}
+		if to != math.MaxInt64 {
+			behind = settled <= from // the database's clock is behind: the pieces lead nowhere
+			continue
+		}
+		for _, v := range sums {
+			known = known.plus(v)
+		}
+		u := Usage{App: known.app, Bulk: known.bulk, Relay: known.relay}
+		if !known.appAt.IsZero() {
+			u.AppFrees = known.appAt.Add(usageWindow)
+		}
+		if !known.relayAt.IsZero() {
+			u.RelayFrees = known.relayAt.Add(usageWindow)
+		}
+		return u, nil
+	}
+}
+
+// end is the number of the first chunk that is not known.
+func (c *usageCache) end() int64 { return c.from + int64(len(c.chunks)) }
+
+// next is what to read for the window whose first whole chunk is first: the chunks from up to to, which is MaxInt64 when
+// everything that is left fits in one read. known is the sum of the window's chunks before from.
+func (c *usageCache) next(now time.Time, first int64, rest bool) (known usageSum, from, to int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if first < c.from || first > c.end() {
 		c.from, c.chunks = first, nil
 	} else if old := first - int64(usageKeep/usageChunk) - c.from; old > 0 {
 		c.chunks = slices.Delete(c.chunks, 0, int(old))
 		c.from += old
 	}
-	// The past that is not known yet, piece by piece.
-	for chunkStart(c.end()).Before(now.Add(-c.span)) {
-		to := c.end() + int64(c.span/usageChunk)
-		sums, settled, err := s.sentChunks(ctx, begin, first, c.end(), to)
-		if err != nil {
-			c.span = max(usageChunk, c.span/2)
-			return Usage{}, err
-		}
-		c.span = min(usageSpan, 2*c.span)
-		if to = min(to, settled); to <= c.end() {
-			break // the database's clock is behind
-		}
-		c.add(sums, to)
-	}
-	sums, settled, err := s.sentChunks(ctx, begin, first, c.end(), math.MaxInt64)
-	if err != nil {
-		c.span = max(usageChunk, c.span/2)
-		return Usage{}, err
-	}
-	var sum usageSum
-	for _, v := range sums {
-		sum = sum.plus(v)
+	from, to = c.end(), math.MaxInt64
+	if !rest && chunkStart(from).Before(now.Add(-c.span)) {
+		to = from + int64(c.span/usageChunk)
 	}
 	for _, v := range c.chunks[first-c.from:] {
-		sum = sum.plus(v)
+		known = known.plus(v)
 	}
-	c.add(sums, settled)
-	u := Usage{App: sum.app, Bulk: sum.bulk, Relay: sum.relay}
-	if !sum.appAt.IsZero() {
-		u.AppFrees = sum.appAt.Add(usageWindow)
-	}
-	if !sum.relayAt.IsZero() {
-		u.RelayFrees = sum.relayAt.Add(usageWindow)
-	}
-	return u, nil
+	return known, from, to
 }
 
-// end is the number of the first chunk that is not known.
-func (c *usageCache) end() int64 { return c.from + int64(len(c.chunks)) }
-
-// add keeps the sums of the chunks before to.
-func (c *usageCache) add(sums map[int64]usageSum, to int64) {
-	for n := c.end(); n < to; n++ {
-		c.chunks = append(c.chunks, sums[n])
+// learn keeps the sums of the chunks from up to to, which do not change any more. When to lies before from, the
+// database's clock was set back: the chunks after to can change again and are dropped, and learn reports whether that
+// concerns what the caller took as known.
+func (c *usageCache) learn(sums map[int64]usageSum, from, to, asked int64) (dropped bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if to < from {
+		c.chunks = c.chunks[:min(int64(len(c.chunks)), max(0, to-c.from))]
+		return c.end() < from
 	}
+	if from <= c.end() { // else some were dropped meanwhile, and there would be a gap
+		for n := c.end(); n < to; n++ {
+			c.chunks = append(c.chunks, sums[n])
+		}
+	}
+	if asked == int64(c.span/usageChunk) {
+		c.span = min(usageSpan, 2*c.span)
+	}
+	return false
+}
+
+// slower makes the pieces smaller after a read that failed.
+func (c *usageCache) slower() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.span = max(usageChunk, c.span/2)
 }
 
 // sentChunks sums what was sent in the chunks from up to to, and in the piece of the window before its first whole chunk.
 // settled is the first chunk that may still change, by the database's clock, which also gives sent_at.
 func (s *Store) sentChunks(ctx context.Context, begin time.Time, first, from, to int64) (sums map[int64]usageSum, settled int64, err error) {
+	ctx, cancel := context.WithTimeout(ctx, usageRead)
+	defer cancel()
 	var until *time.Time
 	if to != math.MaxInt64 {
 		t := chunkStart(to)

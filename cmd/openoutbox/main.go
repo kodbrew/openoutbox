@@ -204,7 +204,9 @@ func (r reportSender) Send(ctx context.Context, m ses.Raw) (string, error) {
 	if err != nil {
 		return id, err
 	}
-	if cerr := r.ctl.Store.ReportSent(context.WithoutCancel(ctx), len(m.To)); cerr != nil {
+	if cerr := store.Persist(ctx, time.Now().Add(time.Minute), func(ctx context.Context) error {
+		return r.ctl.Store.ReportSent(ctx, len(m.To))
+	}); cerr != nil {
 		r.log.WarnContext(ctx, "bounce report not counted against the daily limit", obs.Err(cerr), slog.String("event", "relay.dsn_not_counted"))
 	}
 	return id, nil

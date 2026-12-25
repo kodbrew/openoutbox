@@ -297,9 +297,11 @@ var allClasses = []int{int(sched.Critical), int(sched.Transactional), int(sched.
 // in front. Trying the same again would send nothing, for as long as that lasts. So for a while the classes are looked up
 // one by one, critical mail first, each with more time than all had together. A class that takes long ends the step's
 // lookups, what was found goes out, and the class rests for four times as long as it took, so that the others go on.
+// Critical mail that was found, however long that took, does not rest: it goes before the others anyway, and they are
+// looked up in the time that is left.
 //
 // All of it must end well within the lease (15 s), which is renewed at the start of each of these steps: a class gets
-// 1.5 times the limit (7.5 s), and "long" is a quarter of the limit (1.25 s), so the lookups take 10 s at most.
+// 1.5 times the limit (7.5 s), and all together twice the limit (10 s). "Long" is a quarter of the limit (1.25 s).
 func (d *Dispatcher) heads(ctx context.Context, now time.Time, room int) ([]store.Head, error) {
 	maps.DeleteFunc(d.held, func(_ uuid.UUID, until time.Time) bool { return !now.Before(until) })
 	lookup := func(limit time.Duration, classes ...int) ([]store.Head, error) {
@@ -318,20 +320,27 @@ func (d *Dispatcher) heads(ctx context.Context, now time.Time, room int) ([]stor
 	}
 	d.nextLease = time.Time{} // renew it before the next lookup
 	var out []store.Head
+	var used time.Duration
 	for _, class := range allClasses {
 		if now.Before(d.resting[class]) {
 			continue
 		}
 		start := d.now()
-		hs, err := lookup(d.cfg.DBTimeout*3/2, class)
+		hs, err := lookup(min(d.cfg.DBTimeout*3/2, d.cfg.DBTimeout*2-used), class)
 		if err != nil && !tooSlow(err) {
 			return nil, err
 		}
 		out = append(out, hs...)
-		if took := d.now().Sub(start); took > d.cfg.DBTimeout/4 {
+		took := d.now().Sub(start)
+		used += took
+		if err == nil && took <= d.cfg.DBTimeout/4 {
+			continue
+		}
+		rests := class != int(sched.Critical) || len(hs) == 0
+		d.log.Error("looking up the waiting mail of a class takes long", slog.Int("priority", class), slog.Bool("left_out", rests),
+			slog.Int64("duration_ms", took.Milliseconds()), slog.Bool("timeout", err != nil), slog.String("event", "sender.lookup_slow"))
+		if rests {
 			d.resting[class] = d.now().Add(4 * took)
-			d.log.Error("looking up the waiting mail of a class takes long, it is left out for a while", slog.Int("priority", class),
-				slog.Int64("duration_ms", took.Milliseconds()), slog.Bool("timeout", err != nil), slog.String("event", "sender.lookup_slow"))
 			break
 		}
 	}

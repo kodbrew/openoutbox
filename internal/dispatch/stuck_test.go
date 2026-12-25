@@ -22,11 +22,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/kodbrew/openoutbox/internal/api"
 	"github.com/kodbrew/openoutbox/internal/db"
 	"github.com/kodbrew/openoutbox/internal/limiter"
 	"github.com/kodbrew/openoutbox/internal/sched"
+	"github.com/kodbrew/openoutbox/internal/sendctl"
 	"github.com/kodbrew/openoutbox/internal/sesevents"
 	"github.com/kodbrew/openoutbox/internal/store"
+	"github.com/kodbrew/openoutbox/internal/testdb"
+	"github.com/kodbrew/openoutbox/internal/token"
 )
 
 // hold opens a transaction that runs sql and stays open, as a replica that stopped in the middle of it leaves behind.
@@ -254,6 +258,136 @@ func TestSlowLookupDoesNotStopTheQueue(t *testing.T) {
 	}
 	e.enqueue(t, "globex", 3, "bulk")
 	sent(8)
+}
+
+// The database never answers a caller that is not the sender and waits long: the sender does not wait with it, however
+// often that caller tries again. (The admin panel, the third such caller, has the same test in its package.)
+func TestUnansweredCallerDoesNotStopTheQueue(t *testing.T) {
+	for name, call := range map[string]func(ctx context.Context, e *env, ctl *sendctl.Shared) error{
+		"bounce report": func(ctx context.Context, _ *env, ctl *sendctl.Shared) error { return ctl.TakeReport(ctx, 1) },
+		"relay": func(ctx context.Context, e *env, ctl *sendctl.Shared) error {
+			srv := &api.Server{Store: e.st, Log: e.d.log, Sender: e.fake, Control: ctl}
+			for ctx.Err() == nil { // a mail server that tries again at once
+				if res, _ := srv.Relay(ctx, store.Principal{TokenID: e.toks["acme"], AppID: e.apps["acme"].ID, AppSlug: "acme", Mode: token.Live,
+					Scopes: []string{"relay"}, MaxPriority: 1}, api.RelayMessage{HeaderFrom: "a@acme.com", Rcpts: []string{"r@example.com"}}); res != api.RelayDeferred {
+					t.Errorf("relay answered %v", res)
+				}
+			}
+			return ctx.Err()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, limiter.Config{})
+			pool, hit := testdb.Unanswered(t, e.st.Pool(), "relay_reports")
+			e.st = store.New(pool, []byte("test-pepper-test-pepper-test-pep"))
+			e.d.store, e.d.headsOf = e.st, e.st.HeadsOf
+			ctl, _ := withControl(t, e, bigShares)
+			for range 20 {
+				e.enqueue(t, "sso", 1, "critical")
+			}
+			ctx, cancel := context.WithTimeout(testdb.Drop(context.Background()), 3*time.Minute)
+			done := make(chan error, 1)
+			go func() { done <- call(ctx, e, ctl) }()
+			t.Cleanup(func() { cancel(); <-done })
+			<-hit
+			e.run(t)
+			eventually(t, 4*time.Second, "all 20 sent", func() bool { return len(e.fake.subjects()) == 20 })
+			select {
+			case <-hit: // it gave up by itself, and its next try gets no answer either
+			case <-time.After(20 * time.Second):
+				t.Fatal("the caller still waits for its first read")
+			}
+			e.enqueue(t, "sso", 1, "critical")
+			eventually(t, 4*time.Second, "the later one sent", func() bool { return len(e.fake.subjects()) == 21 })
+		})
+	}
+}
+
+// Critical mail whose lookup takes long, but finds some, goes out one after the other. Mail of the other classes is looked
+// up meanwhile, and follows.
+func TestSlowCriticalMailDoesNotRest(t *testing.T) {
+	e := newEnv(t, limiter.Config{})
+	withControl(t, e, bigShares)
+	e.d.cfg.DBTimeout = 300 * time.Millisecond
+	e.d.slowUntil = time.Now().Add(time.Minute)
+	critical := 0
+	e.d.headsOf = func(ctx context.Context, classes []int, room int, skip ...uuid.UUID) ([]store.Head, error) {
+		if classes[0] == 1 {
+			critical++
+			time.Sleep(100 * time.Millisecond) // more than a quarter of the limit
+		}
+		return e.st.HeadsOf(ctx, classes, room, skip...)
+	}
+	e.enqueue(t, "acme", 2, "receipt")
+	for range 10 {
+		e.enqueue(t, "sso", 1, "critical")
+	}
+	e.steps(t, 10)
+	if got := e.fake.subjects(); len(got) != 10 || slices.Contains(got, "receipt") {
+		t.Fatalf("after 10 steps: sent %v", got)
+	}
+	e.steps(t, 2) // the first finds no critical mail: now it rests, and the others go out at full speed
+	if got := e.fake.subjects(); len(got) != 11 || got[10] != "receipt" || critical != 11 {
+		t.Fatalf("with %d lookups of critical mail: sent %v", critical, got)
+	}
+	for range 5 {
+		e.enqueue(t, "acme", 2, "receipt")
+	}
+	e.steps(t, 5)
+	if got := e.fake.subjects(); len(got) != 16 || critical != 11 {
+		t.Fatalf("with %d lookups of critical mail: sent %v", critical, got)
+	}
+}
+
+// However slow each class is, the lookups of one step end within twice the limit: 10 s of the lease's 15.
+func TestSlowLookupsStayWithinTheLease(t *testing.T) {
+	e := newEnv(t, limiter.Config{})
+	e.d.cfg.DBTimeout = 300 * time.Millisecond
+	for name, found := range map[string][]store.Head{"nothing found": nil, "critical mail found": {{Priority: 1, AppSlug: "sso"}}} {
+		e.d.slowUntil = time.Now().Add(time.Minute)
+		clear(e.d.resting)
+		e.d.headsOf = func(ctx context.Context, classes []int, _ int, _ ...uuid.UUID) ([]store.Head, error) {
+			if classes[0] == 1 && found != nil {
+				time.Sleep(400 * time.Millisecond)
+				return found, nil
+			}
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		start := time.Now()
+		hs, err := e.d.heads(context.Background(), start, 1)
+		if took := time.Since(start); err != nil || len(hs) != len(found) || took > 2*e.d.cfg.DBTimeout+100*time.Millisecond {
+			t.Errorf("%s: %d heads after %s, %v", name, len(hs), took, err)
+		}
+	}
+}
+
+// The status shows that SES took the message, but from another call: the message went out twice, and that is logged.
+func TestSentTwiceIsLogged(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, limiter.Config{})
+	_, logs := withControl(t, e, bigShares)
+	e.enqueue(t, "acme", 2, "m")
+	e.d.sender = &awaySES{e.fake, func() {
+		ev := sesevents.Event{ID: "e", Type: sesevents.Delivery, SESMessageID: "ses-first", Recipients: []string{"r@example.com"}}
+		if err := e.st.Pool().QueryRow(ctx, `SELECT id::text FROM messages`).Scan(&ev.TaggedID); err != nil {
+			t.Error(err)
+		}
+		if _, err := e.st.ApplySESEvent(ctx, ev); err != nil {
+			t.Error(err)
+		}
+	}}
+	e.steps(t, 1)
+	if got := e.statusOf(t, "m"); got != store.StatusDelivered {
+		t.Errorf("status = %q", got)
+	}
+	if u, err := e.st.SentUsage(ctx, time.Now()); err != nil || u.App != 1 {
+		t.Errorf("daily use = %+v, %v", u, err)
+	}
+	if n := strings.Count(logs.String(), `"event":"message.sent_not_recorded"`); n != 1 {
+		t.Errorf("%d lines: %s", n, logs)
+	}
 }
 
 // ---- a replica that stops in the middle of the "sent" record ----

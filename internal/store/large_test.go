@@ -255,7 +255,8 @@ func TestSentUsageEqualsOneSum(t *testing.T) {
 	}
 	sent(5000, `date_trunc('second', now()) - random() * interval '26 hours'`)
 	sent(500, `date_trunc('second', now()) - floor(random() * 90000) * interval '1 second'`)
-	if _, err := pool.Exec(ctx, `INSERT INTO relay_reports (recipients, sent_at) SELECT 1, now() - random() * interval '26 hours' FROM generate_series(1, 200)`); err != nil {
+	// Close enough together that some lie in each piece of the window, also in the few seconds before its first whole chunk.
+	if _, err := pool.Exec(ctx, `INSERT INTO relay_reports (recipients, sent_at) SELECT 1, now() - g * interval '1.3 seconds' FROM generate_series(1, 72000) g`); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().Truncate(time.Microsecond)
@@ -322,5 +323,91 @@ func TestSentUsageGoesOnWhereItStopped(t *testing.T) {
 		if limit = limit * 11 / 10; limit > time.Second { // a call that reads a small piece must fit in
 			t.Fatal("no end")
 		}
+	}
+}
+
+// clockStore is a store whose database clock, now(), is the real one moved by what set was called with last.
+func clockStore(t *testing.T, f fixture) (s *store.Store, set func(offset string)) {
+	t.Helper()
+	ctx := context.Background()
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := f.s.Pool().Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE SCHEMA clock; CREATE TABLE clock.moved AS SELECT interval '0' AS by`)
+	exec(`CREATE FUNCTION clock.now() RETURNS timestamptz LANGUAGE sql STABLE AS 'SELECT pg_catalog.now() + (SELECT by FROM clock.moved)'`)
+	pool, err := db.Open(ctx, f.s.Pool().Config().ConnString(), db.WithMaxConns(4), func(c *pgxpool.Config) {
+		c.ConnConfig.RuntimeParams["search_path"] = "clock, pg_catalog, public"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return store.New(pool, pepper), func(offset string) { exec(`UPDATE clock.moved SET by = $1::text::interval`, offset) }
+}
+
+func counted(t *testing.T, s *store.Store, now time.Time, want int) {
+	t.Helper()
+	if u, err := s.SentUsage(context.Background(), now); err != nil || u.Total() != want {
+		t.Fatalf("daily use = %+v, %v, want %d", u, err, want)
+	}
+}
+
+// A message is recorded as sent at the time its write began. One that is committed 25 seconds later counts, also for a
+// replica that read the daily use meanwhile.
+func TestSentUsageCountsALateRecord(t *testing.T) {
+	ctx := context.Background()
+	f := setup(t)
+	s, clock := clockStore(t, f)
+	start := time.Now()
+	counted(t, s, start, 0)
+	tx, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	if _, err := tx.Exec(ctx, `INSERT INTO relay_reports (recipients, sent_at) VALUES (1, now())`); err != nil {
+		t.Fatal(err)
+	}
+	clock("25 seconds")
+	counted(t, s, start.Add(25*time.Second), 0)
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	counted(t, s, start.Add(26*time.Second), 1)
+	clock("2 minutes")
+	counted(t, s, start.Add(2*time.Minute), 1)
+}
+
+// The database's clock is set back, by its time server or because another server took over: what is sent from then on
+// counts at once, and what was sent before still does.
+func TestSentUsageAfterTheClockWasSetBack(t *testing.T) {
+	ctx := context.Background()
+	for _, back := range []string{"-10 minutes", "-3 hours"} {
+		t.Run(back, func(t *testing.T) {
+			f := setup(t)
+			s, clock := clockStore(t, f)
+			send := func() {
+				t.Helper()
+				if _, err := s.Pool().Exec(ctx, `INSERT INTO relay_reports (recipients, sent_at) VALUES (1, now())`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			send()
+			clock("2 minutes") // the first message is in the known past
+			now := time.Now().Add(2 * time.Minute)
+			counted(t, s, now, 1)
+			counted(t, s, now, 1)
+			clock(back)
+			send()
+			counted(t, s, now, 2)
+			send()
+			counted(t, s, now.Add(time.Second), 3)
+			clock("3 minutes")
+			send()
+			counted(t, s, now.Add(time.Minute), 4)
+		})
 	}
 }

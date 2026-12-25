@@ -197,20 +197,22 @@ func (s *Server) Relay(ctx context.Context, p store.Principal, m RelayMessage) (
 		return RelaySent, nil
 	}
 
-	dbctx := context.WithoutCancel(ctx) // the outcome must be recorded even if the client hangs up
 	sesID, err := s.Sender.Send(ctx, ses.Raw{From: sesFrom, To: m.Rcpts, Data: m.Raw, ConfigurationSet: s.relayConfigSet(owner.Slug),
 		Tags: map[string]string{ses.TagApp: owner.Slug, ses.TagMessage: res.ID.String()}})
 	if err == nil {
 		s.Metrics.Message(ctx, owner.Slug, prio, store.StatusSent)
 		s.Log.InfoContext(ctx, "relay message sent", append(attrs, slog.String("event", "message.sent"), slog.String("ses_message_id", sesID))...)
-		err = s.Store.MarkSent(dbctx, res.ID, res.ID, sesID)
-		if errors.Is(err, store.ErrNotFound) { // this replica was frozen until after the sweep
-			s.Log.WarnContext(ctx, "message accepted by ses but not recorded as sent: its claim was over",
-				slog.String("message_id", res.ID.String()), slog.String("ses_message_id", sesID), slog.String("event", "message.sent_not_recorded"))
-			err = nil
-		}
-		return RelaySent, err
+		s.record(ctx, "relay-sent", func(ctx context.Context) error {
+			err := s.Store.MarkSent(ctx, res.ID, res.ID, sesID)
+			if errors.Is(err, store.ErrNotFound) { // this replica was frozen until after the sweep
+				s.notRecorded(ctx, res.ID, sesID, "its claim was over", nil)
+				return nil
+			}
+			return err
+		}, func(err error) { s.notRecorded(ctx, res.ID, sesID, "the database did not take it", err) })
+		return RelaySent, nil
 	}
+	dbctx := context.WithoutCancel(ctx) // the outcome must be recorded even if the client hangs up
 	kind := ses.KindOf(err)
 	attrs = append(attrs, obs.Err(err), slog.String("ses_error", kind.String()))
 	if kind == ses.KindRejected {
@@ -236,25 +238,41 @@ func (s *Server) Relay(ctx context.Context, p store.Principal, m RelayMessage) (
 	return RelayDeferred, nil
 }
 
-// abortRelay removes the record of a message that SES did not take. While the database is away it goes on trying in the
-// background: a record left in "sending" would end as "outcome unknown", and the client's retry would be answered as sent.
+func (s *Server) notRecorded(ctx context.Context, id uuid.UUID, sesID, why string, err error) {
+	attrs := []any{slog.String("message_id", id.String()), slog.String("ses_message_id", sesID), slog.String("event", "message.sent_not_recorded")}
+	if err != nil {
+		attrs = append(attrs, obs.Err(err))
+	}
+	s.Log.WarnContext(ctx, "message accepted by ses but not recorded as sent: "+why, attrs...)
+}
+
+// abortRelay removes the record of a message that SES did not take: a record left in "sending" would end as "outcome
+// unknown", and the client's retry would be answered as sent.
 func (s *Server) abortRelay(ctx context.Context, id uuid.UUID) {
-	abort := func(ctx context.Context) error { return s.Store.AbortRelay(ctx, id) }
-	first, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	s.record(ctx, "relay-abort", func(ctx context.Context) error { return s.Store.AbortRelay(ctx, id) }, func(err error) {
+		s.Log.ErrorContext(ctx, "relay message not sent, its record was not removed", obs.Err(err),
+			slog.String("message_id", id.String()), slog.String("event", "relay.abort_failed"))
+	})
+}
+
+// record writes what became of a message, whether the client is still there or not. While the database is away it goes on
+// trying in the background, so that the client does not wait for it.
+func (s *Server) record(ctx context.Context, job string, write func(context.Context) error, failed func(error)) {
+	ctx = context.WithoutCancel(ctx)
+	first, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if abort(first) == nil {
+	if write(first) == nil {
 		return
 	}
-	obs.Go(context.WithoutCancel(ctx), "relay-abort", func(ctx context.Context) {
-		if err := store.Persist(ctx, time.Now().Add(relayAbortFor), abort); err != nil {
-			s.Log.ErrorContext(ctx, "relay message not sent, its record was not removed", obs.Err(err),
-				slog.String("message_id", id.String()), slog.String("event", "relay.abort_failed"))
+	obs.Go(ctx, job, func(ctx context.Context) {
+		if err := store.Persist(ctx, time.Now().Add(relayRecordFor), write); err != nil {
+			failed(err)
 		}
 	})
 }
 
-// relayAbortFor: after five minutes in "sending" the leader sweeps the record.
-const relayAbortFor = 5 * time.Minute
+// relayRecordFor: after five minutes in "sending" the leader sweeps the record.
+const relayRecordFor = 5 * time.Minute
 
 // relayHighShare is the part of the relay's daily share past which relay.quota_high is logged (a warning alert).
 const relayHighShare = 0.8

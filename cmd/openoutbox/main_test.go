@@ -479,3 +479,39 @@ func TestBounceReportsKeepTheLimits(t *testing.T) {
 		t.Errorf("a report past the daily limit: %v, %d sent", err, len(sent.at))
 	}
 }
+
+// SES took a bounce report, but it cannot be counted for longer than one try: it is tried again.
+func TestBounceReportIsCountedLater(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := store.New(testdb.New(t), []byte(strings.Repeat("test-pepper-", 4)))
+	tx, err := st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `INSERT INTO relay_reports (recipients, sent_at) VALUES (1, now() - interval '26 hours')`); err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan time.Time, 1)
+	r := reportSender{Sender: senderFunc(func() { // the write also removes the old row, which someone holds
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM relay_reports FOR UPDATE`); err != nil {
+			t.Error(err)
+		}
+		time.AfterFunc(7*time.Second, func() { _ = tx.Rollback(ctx); released <- time.Now() })
+	}), ctl: sharedControl(st, sendctl.Settings{MaxRate: 2, AccountDaily: 3, Relay: true, RelayRate: 1, RelayDaily: 1}, cmdLogger()),
+		log: cmdLogger(), one: make(chan struct{}, 1)}
+	if _, err := r.Send(ctx, ses.Raw{From: "mailer-daemon@acme.com", To: []string{"a@acme.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	var at time.Time
+	if err := st.Pool().QueryRow(ctx, `SELECT sent_at FROM relay_reports`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	if behind := (<-released).Sub(at); behind > 6*time.Second {
+		t.Errorf("counted %s before it was committed", behind)
+	}
+}
+
+type senderFunc func()
+
+func (f senderFunc) Send(context.Context, ses.Raw) (string, error) { f(); return "id", nil }

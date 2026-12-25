@@ -439,7 +439,7 @@ func (s *Store) finish(ctx context.Context, id, claimID uuid.UUID, set string, e
 // Persist runs fn until it succeeds, for a write that must not be lost while the database is away: until the given time, or
 // for five more seconds once ctx ended (a shutdown). It returns fn's last error.
 func Persist(ctx context.Context, until time.Time, fn func(ctx context.Context) error) error {
-	const oneTry, shutdown = 5 * time.Second, 5 * time.Second
+	const oneTry, shutdown = 5 * time.Second, 5 * time.Second // one try: well under usageSettle
 	for pause := 100 * time.Millisecond; ; pause = min(2*pause, 2*time.Second) {
 		if ctx.Err() != nil {
 			ctx = context.WithoutCancel(ctx)
@@ -461,14 +461,15 @@ func Persist(ctx context.Context, until time.Time, fn func(ctx context.Context) 
 }
 
 // MarkSent records SES's acceptance. It returns ErrNotFound when the claim is over (the sweep ended it) and the message
-// does not show that SES took it. It does show it when an earlier try with the same SES id went through and only its
-// answer was lost, and when an event of SES was applied first (ApplySESEvent).
+// does not show that this call to SES went through. It does show it when an earlier try with the same SES id was recorded
+// and only its answer was lost, and when an event of SES was applied first (ApplySESEvent). With another SES id in the row
+// the message went out twice.
 func (s *Store) MarkSent(ctx context.Context, id, claimID uuid.UUID, sesID string) error {
 	err := s.finish(ctx, id, claimID, `status = 'sent', sent_at = now(), ses_message_id = $3, last_error = ''`, StatusSent, "", sesID)
 	if errors.Is(err, ErrNotFound) {
 		var recorded bool
 		if qerr := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1
-			AND (ses_message_id = $2 OR status IN ('delivered', 'bounced', 'complained')))`, id, sesID).Scan(&recorded); qerr != nil {
+			AND (ses_message_id = $2 OR ses_message_id = '' AND status IN ('delivered', 'bounced', 'complained')))`, id, sesID).Scan(&recorded); qerr != nil {
 			return qerr
 		}
 		if recorded {
