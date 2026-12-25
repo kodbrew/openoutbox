@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/testcontainers/testcontainers-go"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/kodbrew/openoutbox/internal/db"
 	"github.com/kodbrew/openoutbox/internal/env"
+	"github.com/kodbrew/openoutbox/internal/store"
 )
 
 // EnvURL is the variable suffix of the test server's superuser URL (see package env).
@@ -206,4 +208,18 @@ func NewApp(t testing.TB) (owner, app *pgxpool.Pool) {
 	}
 	t.Cleanup(app.Close) // first: before the database drop
 	return owner, app
+}
+
+// ClaimNext claims the oldest due message of an application in one class, as the sender does.
+func ClaimNext(ctx context.Context, st *store.Store, priority int, app uuid.UUID) (store.Outgoing, error) {
+	heads, err := st.Heads(ctx, store.AnySize)
+	if err != nil {
+		return store.Outgoing{}, err
+	}
+	for _, h := range heads {
+		if h.Priority == priority && h.AppID == app {
+			return st.Claim(ctx, h.ID, uuid.New())
+		}
+	}
+	return store.Outgoing{}, store.ErrNotFound
 }

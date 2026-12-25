@@ -247,6 +247,7 @@ func (s *Server) routes() []route {
 		{"GET", a + "/sending", viewer, s.sending},
 		{"POST", a + "/sending/pause", admin, s.pause},
 		{"POST", a + "/sending/resume", admin, s.resume},
+		{"PUT", a + "/sending/limits/{limit}", admin, s.setLimit},
 
 		{"GET", a + "/settings", viewer, s.getSettings},
 		{"PATCH", a + "/settings", admin, s.updateSettings},
@@ -346,6 +347,10 @@ func toAPI(err error) *apiError {
 		return errInvalid("not a valid address or domain")
 	case errors.Is(err, store.ErrInvalidEmail):
 		return errInvalid("email is not valid")
+	case errors.Is(err, sendctl.ErrLimitValue):
+		return newErr(http.StatusBadRequest, "invalid_limit", "%s", err)
+	case errors.Is(err, sendctl.ErrLimitsChanged):
+		return newErr(http.StatusConflict, "concurrent_change", "%s; check the values and try again", err)
 	case errors.Is(err, store.ErrUserExists):
 		return newErr(http.StatusConflict, "email_taken", "a user with this email exists")
 	case errors.Is(err, store.ErrInvalidLink):

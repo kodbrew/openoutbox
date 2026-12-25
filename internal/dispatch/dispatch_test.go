@@ -137,7 +137,7 @@ func TestPriorityOrder(t *testing.T) {
 	if got != "reset1,receipt1,receipt2,bulk1" {
 		t.Fatalf("order = %s", got)
 	}
-	heads, _ := e.st.Heads(context.Background())
+	heads, _ := e.st.Heads(context.Background(), store.AnySize)
 	if len(heads) != 0 {
 		t.Fatalf("queue not empty: %+v", heads)
 	}

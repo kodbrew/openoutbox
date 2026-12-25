@@ -22,6 +22,9 @@ import (
 	"github.com/kodbrew/openoutbox/internal/api"
 	"github.com/kodbrew/openoutbox/internal/db"
 	"github.com/kodbrew/openoutbox/internal/pepper"
+	"github.com/kodbrew/openoutbox/internal/sendctl"
+	"github.com/kodbrew/openoutbox/internal/ses"
+	"github.com/kodbrew/openoutbox/internal/store"
 	"github.com/kodbrew/openoutbox/internal/testdb"
 )
 
@@ -287,5 +290,192 @@ func TestAdminAppFromName(t *testing.T) {
 	}
 	if name, _, audits := state(); name != "" || audits != 2 {
 		t.Fatalf("a refused change left name %q, %d audit rows", name, audits)
+	}
+}
+
+// admin limit-set is the panel's manual limit from the command line: same bounds, same audit action.
+func TestLimitSetCommand(t *testing.T) {
+	pool := testdb.New(t)
+	t.Setenv("OPENOUTBOX_DATABASE_URL", pool.Config().ConnString())
+	t.Setenv("OPENOUTBOX_TOKEN_PEPPER", strings.Repeat("test-pepper-", 4))
+	if _, err := pool.Exec(t.Context(), `UPDATE send_control SET account_max_rate = 14`); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := adminCmd(t.Context(), append([]string{"limit-set"}, args...), &out)
+		return out.String(), err
+	}
+	for _, tc := range []struct{ limit, value, out string }{
+		{"rate", "20", "rate limit: 20 (SES allows 14, so 14 applies)\n"},
+		{"daily", "20000", "daily limit: 20000\n"},
+		{"rate", "auto", "rate limit: auto\n"},
+	} {
+		if out, err := run("-limit", tc.limit, "-value", tc.value, "-by", "ops"); err != nil || out != tc.out {
+			t.Fatalf("%v: %q, %v", tc, out, err)
+		}
+	}
+	for _, bad := range [][]string{
+		{"-limit", "rate", "-value", "5"}, {"-limit", "rate", "-value", "0", "-by", "ops"}, {"-limit", "rate", "-value", "NaN", "-by", "ops"},
+		{"-limit", "rate", "-by", "ops"}, {"-limit", "hourly", "-value", "5", "-by", "ops"}, {"-limit", "daily", "-value", "Inf", "-by", "ops"},
+	} {
+		if _, err := run(bad...); err == nil {
+			t.Errorf("%v was accepted", bad)
+		}
+	}
+	var rate, daily *float64
+	var audits int
+	if err := pool.QueryRow(t.Context(), `SELECT manual_rate, manual_daily, (SELECT count(*) FROM audit_log
+		WHERE action = 'sending.limit' AND actor = 'cli' AND after->>'by' = 'ops') FROM send_control`).Scan(&rate, &daily, &audits); err != nil {
+		t.Fatal(err)
+	}
+	if rate != nil || daily == nil || *daily != 20000 || audits != 3 {
+		t.Fatalf("rate %v, daily %v, %d audit rows", rate, daily, audits)
+	}
+}
+
+// The limits of the environment: what is not a number is left out with a warning, zero or less stops the start.
+func TestSendSettings(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "gone")
+	for _, tc := range []struct {
+		rate, daily, listen, rateFile string
+		wantRate, wantDaily           float64
+		warning, err                  string
+	}{
+		{wantDaily: 50000},
+		{rate: "0.5", daily: "1000", listen: ":2525", wantRate: 0.5, wantDaily: 1000},
+		{rate: " 12 ", daily: "\t900\n", wantRate: 12, wantDaily: 900},
+		{rate: "  ", wantDaily: 50000},
+		{rate: "12/s", wantDaily: 50000, warning: "OPENOUTBOX_MAX_RATE is not a number"},
+		{rate: "NaN", wantDaily: 50000, warning: "OPENOUTBOX_MAX_RATE"},
+		{rate: "Inf", wantDaily: 50000, warning: "OPENOUTBOX_MAX_RATE"},
+		{rate: "7", daily: "many", wantRate: 7, wantDaily: 50000, warning: "OPENOUTBOX_ACCOUNT_DAILY is not a number"},
+		{rate: "0", err: "OPENOUTBOX_MAX_RATE must be above 0, not 0: to keep waiting mail where it is, run `openoutbox migrate`, then `openoutbox admin pause"},
+		{rate: "-1", err: "and only then remove the setting and start"},
+		{daily: "0", err: "OPENOUTBOX_ACCOUNT_DAILY must be above 0"},
+		{rateFile: missing, err: "OPENOUTBOX_MAX_RATE_FILE"},
+	} {
+		t.Setenv("OPENOUTBOX_MAX_RATE", tc.rate)
+		t.Setenv("OPENOUTBOX_MAX_RATE_FILE", tc.rateFile)
+		t.Setenv("OPENOUTBOX_ACCOUNT_DAILY", tc.daily)
+		t.Setenv("OPENOUTBOX_SMTP_LISTEN", tc.listen)
+		s, warnings, err := sendSettings()
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("%+v: error %v", tc, err)
+			}
+			continue
+		}
+		if err != nil || s.MaxRate != tc.wantRate || s.AccountDaily != tc.wantDaily || s.Relay != (tc.listen != "") {
+			t.Errorf("%+v: %+v, %v", tc, s, err)
+		}
+		if got := strings.Join(warnings, "; "); !strings.Contains(got, tc.warning) || (tc.warning == "") != (got == "") {
+			t.Errorf("%+v: warnings %q", tc, got)
+		}
+	}
+}
+
+// A wrong setting stops the start before the database is changed.
+func TestWrongLimitStopsBeforeTheMigration(t *testing.T) {
+	pool, _ := freshDatabase(t)
+	t.Setenv("OPENOUTBOX_AUTO_MIGRATE", "true")
+	t.Setenv("OPENOUTBOX_MAX_RATE", "0")
+	if err := serve(t.Context()); err == nil || !strings.Contains(err.Error(), "OPENOUTBOX_MAX_RATE") {
+		t.Fatalf("serve: %v", err)
+	}
+	var migrated bool
+	if err := pool.QueryRow(t.Context(), `SELECT to_regclass('goose_db_version') IS NOT NULL`).Scan(&migrated); err != nil || migrated {
+		t.Fatalf("migrated %v, %v", migrated, err)
+	}
+}
+
+// The order that the error names keeps the waiting mail: on a database of the release before, migrate, pause, then start
+// without the setting.
+func TestOrderAfterARateOfZero(t *testing.T) {
+	pool, _ := freshDatabase(t)
+	t.Setenv("OPENOUTBOX_TOKEN_PEPPER", strings.Repeat("test-pepper-", 4))
+	t.Setenv("OPENOUTBOX_MAX_RATE", "0")
+	pause := []string{"pause", "-by", "ops", "-reason", "upgrade"}
+	if err := adminCmd(t.Context(), pause, io.Discard); err == nil {
+		t.Fatal("pause worked before the migration: the order can be shorter")
+	}
+	if err := migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := adminCmd(t.Context(), pause, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("OPENOUTBOX_MAX_RATE", "")
+	settings, _, err := sendSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctl := sharedControl(store.New(pool, []byte(strings.Repeat("test-pepper-", 4))), settings, cmdLogger())
+	if rest, err := ctl.Take(t.Context(), 1, 0); rest == 0 || err != nil {
+		t.Fatalf("a message may go out after the start: %s, %v", rest, err)
+	}
+}
+
+// Stopping all mail works whatever is wrong with the limits' settings.
+func TestPauseWithAWrongLimit(t *testing.T) {
+	pool := testdb.New(t)
+	t.Setenv("OPENOUTBOX_DATABASE_URL", pool.Config().ConnString())
+	t.Setenv("OPENOUTBOX_TOKEN_PEPPER", strings.Repeat("test-pepper-", 4))
+	for _, bad := range []string{"0", "twelve"} {
+		t.Setenv("OPENOUTBOX_MAX_RATE", bad)
+		for _, cmd := range []string{"pause", "resume"} {
+			if err := adminCmd(t.Context(), []string{cmd, "-by", "ops", "-reason", "test"}, io.Discard); err != nil {
+				t.Errorf("%s with OPENOUTBOX_MAX_RATE=%s: %v", cmd, bad, err)
+			}
+		}
+	}
+}
+
+type countingSender struct{ at []time.Time }
+
+func (c *countingSender) Send(context.Context, ses.Raw) (string, error) {
+	c.at = append(c.at, time.Now())
+	return "id", nil
+}
+
+// The relay's bounce reports wait for their turn, for the end of a pause and for room in the day, and count as relay mail.
+func TestBounceReportsKeepTheLimits(t *testing.T) {
+	ctx := t.Context()
+	st := store.New(testdb.New(t), []byte(strings.Repeat("test-pepper-", 4)))
+	ctl := sharedControl(st, sendctl.Settings{MaxRate: 2, AccountDaily: 3, Relay: true, RelayRate: 1, RelayDaily: 1}, cmdLogger())
+	ctl.CacheFor = time.Nanosecond
+	sent := &countingSender{}
+	r := reportSender{Sender: sent, ctl: ctl, log: cmdLogger(), one: make(chan struct{}, 1)}
+	report := ses.Raw{From: "mailer-daemon@acme.com", To: []string{"a@acme.com"}}
+	if rest, err := ctl.Take(ctx, 2, 0); rest != 0 || err != nil { // a queued message to two recipients: one second at 2/s
+		t.Fatal(rest, err)
+	}
+	start := time.Now()
+	if _, err := r.Send(ctx, report); err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(start); waited < 900*time.Millisecond {
+		t.Errorf("the report went out after %s, next to another message", waited)
+	}
+	if used, err := st.SentUsage(ctx, time.Now()); err != nil || used.Relay != 1 || used.Total() != 1 || used.RelayFrees.IsZero() {
+		t.Errorf("used = %+v, %v", used, err)
+	}
+
+	if _, err := ctl.Pause(ctx, time.Now(), "ops", "test"); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(time.Second, func() { _, _ = ctl.Resume(ctx, time.Now(), "ops", "done") })
+	start = time.Now()
+	if _, err := r.Send(ctx, report); err != nil { // past the relay's own share, within the account's limit
+		t.Fatal(err)
+	}
+	if time.Since(start) < time.Second {
+		t.Error("a report went out during a pause")
+	}
+	_, _ = r.Send(ctx, report)
+	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if _, err := r.Send(short, report); err == nil || len(sent.at) != 3 {
+		t.Errorf("a report past the daily limit: %v, %d sent", err, len(sent.at))
 	}
 }

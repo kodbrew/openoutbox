@@ -337,7 +337,7 @@ func TestHeadersBypassAndUnsuppress(t *testing.T) {
 		t.Fatal(err)
 	}
 	app, _ := e.st.AppBySlug(ctx, "sso")
-	o, err := e.st.Claim(ctx, 1, app.ID)
+	o, err := testdb.ClaimNext(ctx, e.st, 1, app.ID)
 	if err != nil || o.ID.String() != res.Msg.MessageId || o.Headers["List-Unsubscribe"] != "<https://example.org/u/x>" {
 		t.Fatalf("headers stored = %+v %v", o.Headers, err)
 	}

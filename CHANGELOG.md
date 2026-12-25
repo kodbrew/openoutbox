@@ -9,6 +9,57 @@ has its own tag and may be released on its own; see [Releasing](docs/development
 
 ## [Unreleased]
 
+Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operations/upgrading.md#upgrading-to-the-release-with-the-ses-sending-rate).
+
+### Changed
+
+- **The sending rate comes from the SES account.** The leader reads it with the 24-hour quota (`ses:GetAccount`, every
+  15 minutes) and every replica applies it without a restart. Without `OPENOUTBOX_MAX_RATE`, the rate was a fixed 12 and
+  is now the account's own; **without the `ses:GetAccount` permission it stays at 1 per second**. With the setting, the
+  value is now an upper cap for queue and relay together, and never goes above a known SES rate.
+- **Queue and relay share one rate, and take turns.** On all replicas together they stay within the SES rate in any
+  single second, also while the leader changes. Before, each had its own bucket with bursts, and their sum could pass the
+  rate. A message books its turn when it asks, so neither a busy queue nor a large message can hold the other side up.
+- **The daily limit is the SES quota as it is**, without the 3% margin. An unlimited quota (`-1`) sets no limit.
+- The relay's shares (`OPENOUTBOX_RELAY_RATE`, `OPENOUTBOX_RELAY_DAILY`) are taken out only when the relay is on
+  (`OPENOUTBOX_SMTP_LISTEN`), and are at most half of each limit. Without the relay, the queue's daily share grows by
+  `OPENOUTBOX_RELAY_DAILY`.
+- Bulk mail also waits once the queue has used 80% of its daily share.
+- A warm-up lasts at least 30 seconds, also at a rate of 1 per second or less.
+- **`OPENOUTBOX_MAX_RATE` or `OPENOUTBOX_ACCOUNT_DAILY` of 0 or less stops the start**, before any migration. In earlier
+  releases a rate of 0 stopped the queue. To keep that mail waiting, run `openoutbox migrate`, then
+  `openoutbox admin pause`, and only then remove the setting and start. A value that is not a number is ignored, now with
+  a warning.
+- When little is left of the daily limit, only messages that do not fit wait; smaller ones go on, also before a more
+  urgent one that does not fit. A message to more recipients than the whole daily share waits until the limit is raised,
+  and its page in the admin UI says so.
+- A message that waited more than 24 hours for a limit or a pause still gets its retries when SES fails for now.
+- The relay's bounce reports wait for their turn and count in the daily limit.
+- `GET /admin/api/sending` describes both limits under `limits` and the use under `usage`; `max_rate`, `rate_factor` and
+  `quota` are gone.
+
+### Added
+
+- **Limits set by hand.** Admins can set the rate and the daily limit under **Sending and limits**, or with
+  `openoutbox admin limit-set`, and go back to automatic. A manual value applies on every replica without a restart, goes
+  before the environment, and never above a known SES limit. Changes are audited (`sending.limit`).
+- **Sending and limits** shows the SES limit, the value that applies and why, and the last read from SES, also when it
+  failed.
+- Metrics `sender.daily_usage`, `sender.daily_used` and `sender.daily_limit`, with an example alert at 80%.
+
+### Fixed
+
+- A message that has to wait longer than two seconds for the rate no longer goes back and forth between the queue and
+  the sender in a tight loop.
+- A message is no longer lost when the database goes away while it waits for the rate, or right after SES refused it for
+  now. It stayed in `sending` and failed five minutes later, although it was never sent; a relayed one was answered `250`
+  on the mail server's next try. For relayed mail one case remains: the server stops, or the database stays away for more
+  than five minutes, right after SES refused it.
+- A leader that was frozen for longer than its lease no longer puts a message back that the new leader is sending, which
+  sent it twice.
+- A replica that vanishes while it changes the shared sending state no longer blocks the others until its connection
+  times out.
+
 ## [0.2.3] - 2026-12-25
 
 Server: recipients see the sender's display name again. Upgrading from 0.2.2 needs no migration and no configuration

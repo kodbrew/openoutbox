@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	"github.com/google/uuid"
 
 	"github.com/kodbrew/openoutbox/internal/obs"
 	"github.com/kodbrew/openoutbox/internal/policy"
@@ -142,14 +143,35 @@ func (s *Server) Relay(ctx context.Context, p store.Principal, m RelayMessage) (
 	}
 	key := relayKey(p.TokenID, m.MessageID, m.Rcpts)
 	prio := relayPriority(p)
-	res, err := s.Store.Enqueue(ctx, store.NewMessage{
+	nm := store.NewMessage{
 		AppID: p.AppID, ForAppID: owner.ID, TokenID: p.TokenID, Mode: string(p.Mode), IdempotencyKey: key,
 		RequestHash: store.HashRequest([]byte(key)), Priority: prio, RecordOnly: recordOnly, Relay: true,
 		TraceCarrier: obs.Inject(ctx), FromAddr: sesFrom, Recipients: m.Rcpts,
 		Tags: map[string]string{ses.TagVia: "relay"}, HourlyLimit: owner.HourlyLimit, DailyLimit: owner.DailyLimit,
-	})
+	}
 	attrs := []any{slog.String("app", owner.Slug), slog.String("token", token.Redact(p.TokenID)), slog.Int("priority", prio),
 		slog.String("rcpt_domain", policy.DomainOf(m.Rcpts[0])), slog.Int("rcpt_count", len(m.Rcpts)), slog.Int("size", len(m.Raw))}
+	// The message is recorded as being sent only when its turn has come, right before the call to SES: one that is
+	// refused or waits leaves no record that a retry could take for a sent message.
+	res, found, err := s.Store.Check(ctx, nm)
+	if err == nil && !found && !recordOnly {
+		// The relay's own reputation gate: unlike an application's CRITICAL mail, human mail stops when the relay itself
+		// bounces or draws complaints (a compromised mailbox), so it cannot harm the shared account. The mail server keeps it queued.
+		if owner.ReputationPaused {
+			s.Log.WarnContext(ctx, "relay paused by its reputation gate", append(attrs, slog.String("event", "relay.reputation_paused"))...)
+			return RelayDeferred, nil
+		}
+		if s.Control != nil {
+			if answer, err := s.relayShare(ctx, len(m.Rcpts), attrs); answer != RelaySent || err != nil {
+				return answer, err
+			}
+		}
+	}
+	if err == nil && !found {
+		if res, err = s.Store.Enqueue(ctx, nm); err != nil && res.ID != uuid.Nil {
+			s.abortRelay(ctx, res.ID) // it may be stored, but was not sent
+		}
+	}
 	switch {
 	case errors.Is(err, store.ErrHourlyLimit), errors.Is(err, store.ErrDailyLimit):
 		s.Log.WarnContext(ctx, "relay limit reached", append(attrs, slog.String("event", "rate.app_limit_exceeded"))...)
@@ -170,27 +192,6 @@ func (s *Server) Relay(ctx context.Context, p store.Principal, m RelayMessage) (
 			slog.String("status", res.Status))...)
 		return RelaySent, nil
 	}
-	// The relay's own reputation gate: unlike an application's CRITICAL mail, human mail stops when the relay itself
-	// bounces or draws complaints (a compromised mailbox), so it cannot harm the shared account. The mail server keeps it queued.
-	if owner.ReputationPaused && res.Status == store.StatusSending {
-		s.Log.WarnContext(ctx, "relay paused by its reputation gate", append(attrs, slog.String("event", "relay.reputation_paused"))...)
-		return RelayDeferred, s.Store.AbortRelay(context.WithoutCancel(ctx), res.ID)
-	}
-	factor := 1.0
-	if s.Control != nil && res.Status == store.StatusSending {
-		var defer451 bool
-		factor, defer451, err = s.relayShare(ctx, len(m.Rcpts), attrs)
-		if defer451 {
-			return RelayDeferred, errors.Join(err, s.Store.AbortRelay(context.WithoutCancel(ctx), res.ID))
-		}
-	}
-	if s.RelayRate > 0 && res.Status == store.StatusSending {
-		ok, err := s.Store.TakeTokens(ctx, "relay", len(m.Rcpts), s.RelayRate*factor)
-		if err != nil || !ok {
-			s.Log.InfoContext(ctx, "relay rate share used, deferred", append(attrs, slog.String("event", "relay.rate_limited"))...)
-			return RelayDeferred, errors.Join(err, s.Store.AbortRelay(context.WithoutCancel(ctx), res.ID))
-		}
-	}
 	if res.Status == store.StatusTest {
 		s.Log.InfoContext(ctx, "relay message recorded (test token)", append(attrs, slog.String("event", "message.test"))...)
 		return RelaySent, nil
@@ -202,14 +203,14 @@ func (s *Server) Relay(ctx context.Context, p store.Principal, m RelayMessage) (
 	if err == nil {
 		s.Metrics.Message(ctx, owner.Slug, prio, store.StatusSent)
 		s.Log.InfoContext(ctx, "relay message sent", append(attrs, slog.String("event", "message.sent"), slog.String("ses_message_id", sesID))...)
-		return RelaySent, s.Store.MarkSent(dbctx, res.ID, sesID)
+		return RelaySent, s.Store.MarkSent(dbctx, res.ID, res.ID, sesID)
 	}
 	kind := ses.KindOf(err)
 	attrs = append(attrs, obs.Err(err), slog.String("ses_error", kind.String()))
 	if kind == ses.KindRejected {
 		s.Metrics.Message(ctx, owner.Slug, prio, store.StatusRejected)
 		s.Log.WarnContext(ctx, "relay message rejected by ses", append(attrs, slog.String("event", "message.rejected"))...)
-		return RelayRejected, s.Store.Fail(dbctx, res.ID, store.StatusRejected, err.Error())
+		return RelayRejected, s.Store.Fail(dbctx, res.ID, res.ID, store.StatusRejected, err.Error())
 	}
 	if s.Control != nil {
 		now := time.Now()
@@ -225,46 +226,77 @@ func (s *Server) Relay(ctx context.Context, p store.Principal, m RelayMessage) (
 		}
 	}
 	s.Log.WarnContext(ctx, "relay message deferred", append(attrs, slog.String("event", "relay.deferred"))...)
-	return RelayDeferred, s.Store.AbortRelay(dbctx, res.ID)
+	s.abortRelay(ctx, res.ID)
+	return RelayDeferred, nil
 }
+
+// abortRelay removes the record of a message that SES did not take. While the database is away it goes on trying in the
+// background: a record left in "sending" would end as "outcome unknown", and the client's retry would be answered as sent.
+func (s *Server) abortRelay(ctx context.Context, id uuid.UUID) {
+	abort := func(ctx context.Context) error { return s.Store.AbortRelay(ctx, id) }
+	first, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if abort(first) == nil {
+		return
+	}
+	obs.Go(context.WithoutCancel(ctx), "relay-abort", func(ctx context.Context) {
+		if err := store.Persist(ctx, time.Now().Add(relayAbortFor), abort); err != nil {
+			s.Log.ErrorContext(ctx, "relay message not sent, its record was not removed", obs.Err(err),
+				slog.String("message_id", id.String()), slog.String("event", "relay.abort_failed"))
+		}
+	})
+}
+
+// relayAbortFor: after five minutes in "sending" the leader sweeps the record.
+const relayAbortFor = 5 * time.Minute
 
 // relayHighShare is the part of the relay's daily share past which relay.quota_high is logged (a warning alert).
 const relayHighShare = 0.8
 
-// relayShare checks the shared sending state and the relay's daily share for n recipients. It returns the warmup
-// factor for the relay's rate, or defer451 when the message must wait (paused, share used up, state unreadable).
-func (s *Server) relayShare(ctx context.Context, n int, attrs []any) (factor float64, defer451 bool, err error) {
+// relayPaceWait is how long a relay message waits for its turn in the account's rate, which the queue also uses. The relay's
+// own share is not waited for: a message past it gets 451 at once.
+const relayPaceWait = store.MaxBookAhead
+
+// relayShare checks the shared sending state and takes the relay's share of the daily limit and of the rate for n
+// recipients, and waits for the message's turn. It answers RelaySent when the message must go to SES now, RelayDeferred
+// when it must wait (paused, a share used up or too small for it, state unreadable).
+func (s *Server) relayShare(ctx context.Context, n int, attrs []any) (RelayResult, error) {
 	now := time.Now()
-	_, c, err := s.Control.Current(ctx, now)
+	row, c, err := s.Control.Current(ctx, now)
 	if err != nil { // fail closed
 		s.Log.ErrorContext(ctx, "sending state unreadable, relay deferred", append(attrs, obs.Err(err),
 			slog.String("event", "relay.control_unreadable"))...)
-		return 0, true, err
+		return RelayDeferred, err
 	}
-	factor = s.Control.RateFactor(c, now)
-	if factor <= 0 {
+	if s.Control.RateNow(row, c, now) <= 0 {
 		s.Log.InfoContext(ctx, "sending is paused, relay deferred", append(attrs, slog.String("state", string(c.State)),
 			slog.String("event", "relay.sending_paused"))...)
-		return 0, true, nil
+		return RelayDeferred, nil
 	}
-	share := s.Control.Shares.RelayDaily
-	used, _, err := s.Store.SentInWindowKind(ctx, now, store.KindRelay)
+	used, err := s.Store.SentUsage(ctx, now)
 	if err != nil {
-		return 0, true, err
+		return RelayDeferred, err
 	}
-	if used+n > share {
-		s.Log.ErrorContext(ctx, "relay daily share used up, deferred", append(attrs, slog.Int("used", used), slog.Int("share", share),
-			slog.String("event", "relay.quota_exceeded"))...)
-		return 0, true, nil
-	}
-	if float64(used+n) >= relayHighShare*float64(share) {
+	// The total counts too: the queue may have used more than its share, when the limit was lowered or while the queue's
+	// leader runs without the relay.
+	daily := s.Control.Settings.Daily(row)
+	if relay := float64(used.Relay + n); relay > daily.Relay || float64(used.Total()+n) > daily.Applied {
+		s.Log.ErrorContext(ctx, "relay daily share used up, deferred", append(attrs, slog.Int("used", used.Relay),
+			slog.Float64("share", daily.Relay), slog.Int("used_total", used.Total()), slog.String("event", "relay.quota_exceeded"))...)
+		return RelayDeferred, nil
+	} else if relay >= relayHighShare*daily.Relay {
 		last := s.relayHighLogged.Load()
 		if now.Unix()-last >= 600 && s.relayHighLogged.CompareAndSwap(last, now.Unix()) {
-			s.Log.WarnContext(ctx, "relay daily share nearly used", slog.Int("used", used+n), slog.Int("share", share),
+			s.Log.WarnContext(ctx, "relay daily share nearly used", slog.Int("used", used.Relay+n), slog.Float64("share", daily.Relay),
 				slog.String("event", "relay.quota_high"))
 		}
 	}
-	return factor, false, nil
+	ok, err := s.Control.TakeRelay(ctx, n, relayPaceWait)
+	if ok {
+		return RelaySent, nil
+	}
+	s.Log.InfoContext(ctx, "relay rate share used, deferred", append(attrs, slog.String("event", "relay.rate_limited"))...)
+	return RelayDeferred, err
 }
 
 func (s *Server) relayConfigSet(app string) string {

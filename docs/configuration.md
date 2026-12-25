@@ -45,10 +45,10 @@ file is an error, not a fall-through to the next name.
 |---|---|---|
 | `OPENOUTBOX_SENDER` | `log` | `ses` to send through Amazon SES. `log` only logs and never sends. Any other value stops the start. |
 | `OPENOUTBOX_SES_REGION` | `eu-central-1` | SES and SQS region. AWS credentials come from the standard credential chain. `HTTPS_PROXY` is honoured. |
-| `OPENOUTBOX_MAX_RATE` | `12` | Recipients per second for queued mail. |
-| `OPENOUTBOX_ACCOUNT_DAILY` | `50000` | The SES account's 24-hour quota, used until the leader has read the real one from SES (every 15 minutes). The queue's share is quota × 0.97 minus the relay's share. |
-| `OPENOUTBOX_RELAY_DAILY` | `5000` | The relay's rolling 24-hour share, in recipients. When it is used up the relay answers 451. |
-| `OPENOUTBOX_RELAY_RATE` | `2` | The relay's share of the account rate, in recipients per second. |
+| `OPENOUTBOX_MAX_RATE` | none | Recipients per second, for queue and relay together. Unset: the SES account's own rate, which the leader reads every 15 minutes (it needs `ses:GetAccount`; until the first read, 1 per second). A value above the SES rate is lowered to it, and a manual value set in the admin UI goes before it. See [SES limits](/concepts/ses-limits/). `0` or less stops the start; see [how to remove such a setting](/operations/upgrading/#a-rate-or-daily-limit-of-0). A value that is not a number is ignored with a warning in the log (`sender.setting_ignored`). |
+| `OPENOUTBOX_ACCOUNT_DAILY` | `50000` | The SES account's 24-hour quota, used until the leader has read the real one from SES (every 15 minutes). `0` or less stops the start, as for `OPENOUTBOX_MAX_RATE`; a value that is not a number is ignored with a warning, and the default is used. |
+| `OPENOUTBOX_RELAY_DAILY` | `5000` | The relay's rolling 24-hour share, in recipients, at most half of the daily limit. When it is used up the relay answers 451. `0`: the relay sends nothing and answers 451. Without `OPENOUTBOX_SMTP_LISTEN` nothing is set aside. |
+| `OPENOUTBOX_RELAY_RATE` | `2` | The relay's share of the rate, in recipients per second, at most half of it. `0`: no value of its own, so half. Without `OPENOUTBOX_SMTP_LISTEN` nothing is set aside. |
 | `OPENOUTBOX_TEST_ALLOW` | none | Comma separated extra addresses a test token really sends to, besides the SES mailbox simulator. |
 
 ## Feedback

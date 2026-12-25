@@ -132,10 +132,10 @@ are set.
 | `OPENOUTBOX_ADMIN_LISTEN` | `:8081` | admin UI, always on; open it by address or behind a reverse proxy (plain http sends the password unencrypted) |
 | `OPENOUTBOX_SENDER` | `log` | `ses` to send |
 | `OPENOUTBOX_SES_REGION` | `eu-central-1` | AWS credentials from the standard chain; `HTTPS_PROXY` is honoured |
-| `OPENOUTBOX_MAX_RATE` | `12` | recipients per second for queued mail |
-| `OPENOUTBOX_ACCOUNT_DAILY` | `50000` | the SES account's 24-hour quota until the leader has read it from SES (every 15 minutes); the queue's share is quota × 0.97 − the relay's share |
-| `OPENOUTBOX_RELAY_DAILY` | `5000` | the relay's rolling 24-hour share; when it is used up the relay answers 451 |
-| `OPENOUTBOX_RELAY_RATE` | `2` | the relay's share, recipients per second |
+| `OPENOUTBOX_MAX_RATE` | | recipients per second for queue and relay together. Unset: the SES account's own rate, read every 15 minutes (`ses:GetAccount`; 1 per second until the first read). Never above the SES rate |
+| `OPENOUTBOX_ACCOUNT_DAILY` | `50000` | the SES account's 24-hour quota until the leader has read it from SES (every 15 minutes) |
+| `OPENOUTBOX_RELAY_DAILY` | `5000` | the relay's rolling 24-hour share, at most half of the limit; when it is used up the relay answers 451. Taken out only with `OPENOUTBOX_SMTP_LISTEN` |
+| `OPENOUTBOX_RELAY_RATE` | `2` | the relay's share of the rate, recipients per second, at most half of it. Taken out only with `OPENOUTBOX_SMTP_LISTEN` |
 | `OPENOUTBOX_SES_CONFIG_SET` | | SES configuration set whose events go to an SNS topic and on to the SQS queue |
 | `OPENOUTBOX_SQS_QUEUE_URL` | | event queue, long-polled by the leader |
 | `OPENOUTBOX_DSN_DOMAINS` | | sender domains (comma separated) whose relay mail gets an RFC 3464 bounce report from the service when a remote server bounces it after SES accepted it; only for domains without SES email feedback forwarding |

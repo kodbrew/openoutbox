@@ -29,4 +29,7 @@ healthcheck:
 - The `sender.state` metric and the `sender.state` log event. A `paused` or `manual` state that has lasted 30 minutes
   is logged as `sender.paused_long`, and again every 5 minutes while it lasts.
 - `queue.depth` per priority.
+- `sender.daily_usage`, the used part of the daily limit ([example alert at 80%](/operations/observability/#alert-on-the-daily-limit)).
+- The `sender.account_read_failed` log event: the SES account's limits could not be read. It is logged once, not at
+  every retry, and says which rate is used meanwhile.
 - `retention.run` every hour (see [Retention jobs](/operations/retention-jobs/)).

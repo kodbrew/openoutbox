@@ -26,22 +26,22 @@ func (l *lockedBuf) Write(p []byte) (int, error) {
 }
 func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
-var testLimits = limiter.Config{MaxRate: 1000, WarmupStart: 1000, WarmupStep: time.Second, CooldownBase: 300 * time.Millisecond, CooldownMax: time.Second}
+var testLimits = limiter.Config{WarmupStart: 1000, WarmupStep: time.Second, CooldownBase: 300 * time.Millisecond, CooldownMax: time.Second}
 
 // withControl gives the dispatcher the shared state and returns a second view of it (another replica, the relay, or
 // an operator's admin command), plus the dispatcher's log.
-func withControl(t *testing.T, e *env, shares sendctl.Shares) (*sendctl.Shared, *lockedBuf) {
+func withControl(t *testing.T, e *env, settings sendctl.Settings) (*sendctl.Shared, *lockedBuf) {
 	t.Helper()
 	logs := &lockedBuf{}
 	e.d.log = slog.New(slog.NewJSONHandler(logs, nil))
 	mk := func() *sendctl.Shared {
-		return &sendctl.Shared{Store: e.st, Limits: testLimits, Shares: shares, CacheFor: time.Nanosecond, Log: e.d.log}
+		return &sendctl.Shared{Store: e.st, Limits: testLimits, Settings: settings, CacheFor: time.Nanosecond, Log: e.d.log}
 	}
 	e.d.cfg.Control = mk()
 	return mk(), logs
 }
 
-var bigShares = sendctl.Shares{Margin: 0.03, RelayDaily: 5000, FallbackAccount: 50000}
+var bigShares = sendctl.Settings{MaxRate: 1000, AccountDaily: 50000, Relay: true, RelayRate: 2, RelayDaily: 5000}
 
 func TestQueueThrottleIsShared(t *testing.T) {
 	e := newEnv(t, limiter.Config{})
@@ -108,18 +108,19 @@ func TestUnreadableControlStopsPicking(t *testing.T) {
 
 func TestQueueShareComesFromTheAccount(t *testing.T) {
 	e := newEnv(t, limiter.Config{})
-	// floor(4 × 0.97) − 2 = 1 recipient for the queue.
-	withControl(t, e, sendctl.Shares{Margin: 0.03, RelayDaily: 2, FallbackAccount: 4})
+	// 3 − 1 (the relay's, at most half) = 2 recipients for the queue; bulk is not involved.
+	withControl(t, e, sendctl.Settings{MaxRate: 1000, AccountDaily: 3, Relay: true, RelayDaily: 2})
+	e.enqueue(t, "acme", 2, "zeroth")
 	e.enqueue(t, "acme", 2, "first")
 	e.enqueue(t, "acme", 2, "second")
-	e.drain(t, func() bool { return len(e.fake.subjects()) == 1 }, 5*time.Second)
+	e.drain(t, func() bool { return len(e.fake.subjects()) == 2 }, 5*time.Second)
 	if _, err := e.d.Step(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if s := e.lim.Snapshot(time.Now()); s.State != limiter.PausedQuota {
 		t.Fatalf("state = %s, want paused_quota", s.State)
 	}
-	if len(e.fake.subjects()) != 1 {
+	if len(e.fake.subjects()) != 2 {
 		t.Fatal("sent past the queue's share")
 	}
 }

@@ -495,10 +495,11 @@ func (s *Store) PermanentlySuppressed(ctx context.Context, addr, senderDomain st
 
 // TakeTokens takes n tokens from the shared bucket name, which refills at rate per second up to rate (one second's
 // worth). Like the sender's limiter, a take of more than the burst only needs a full bucket and leaves a debt, so a
-// large message is not starved and the next ones wait. It never blocks: false means "not now".
+// large message is not starved and the next ones wait. It never blocks: false means "not now". A clock that was set back
+// counts as time passed, so that nobody waits until it has caught up.
 func (s *Store) TakeTokens(ctx context.Context, name string, n int, rate float64) (bool, error) {
 	tag, err := s.db.Exec(ctx, `WITH b AS (
-			SELECT least($3::float8, tokens + extract(epoch FROM clock_timestamp() - updated_at) * $3::float8) AS avail
+			SELECT least($3::float8, tokens + abs(extract(epoch FROM clock_timestamp() - updated_at)) * $3::float8) AS avail
 			FROM rate_buckets WHERE name = $1 FOR UPDATE)
 		UPDATE rate_buckets SET tokens = b.avail - $2::float8, updated_at = clock_timestamp()
 		FROM b WHERE name = $1 AND b.avail >= least($2::float8, $3::float8)`, name, n, rate)

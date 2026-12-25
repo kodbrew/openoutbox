@@ -361,7 +361,7 @@ func TestRecordOnly(t *testing.T) {
 	if err != nil || e.Status != store.StatusTest {
 		t.Fatalf("record only: %+v %v", e, err)
 	}
-	heads, _ := f.s.Heads(ctx)
+	heads, _ := f.s.Heads(ctx, store.AnySize)
 	if len(heads) != 0 {
 		t.Fatalf("test message is in the queue: %+v", heads)
 	}
@@ -376,21 +376,21 @@ func TestHeadsClaimAndFinish(t *testing.T) {
 	am.AppID, am.ForAppID, am.TokenID, am.FromAddr = f.authApp.ID, f.authApp.ID, f.authTok, "noreply@example.org"
 	_, _ = f.s.Enqueue(ctx, am)
 
-	heads, err := f.s.Heads(ctx)
+	heads, err := f.s.Heads(ctx, store.AnySize)
 	if err != nil || len(heads) != 2 {
 		t.Fatalf("heads = %+v, %v", heads, err)
 	}
 	if heads[0].Priority != 1 || heads[0].AppSlug != "sso" || heads[1].AppSlug != "acme" {
 		t.Fatalf("heads order = %+v", heads)
 	}
-	o, err := f.s.Claim(ctx, 2, f.app.ID)
+	o, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
 	if err != nil || o.ID != first.ID || o.Attempts != 1 || o.Recipients[0] != "veli@example.com" {
 		t.Fatalf("claim = %+v, %v", o, err)
 	}
-	if err := f.s.MarkSent(ctx, o.ID, "ses-1"); err != nil {
+	if err := f.s.MarkSent(ctx, o.ID, o.ClaimID, "ses-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.MarkSent(ctx, o.ID, "ses-1"); !errors.Is(err, store.ErrNotFound) {
+	if err := f.s.MarkSent(ctx, o.ID, o.ClaimID, "ses-1"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("second finish of the same message: %v", err)
 	}
 	v, err := f.s.GetMessage(ctx, f.app.ID, o.ID)
@@ -400,29 +400,28 @@ func TestHeadsClaimAndFinish(t *testing.T) {
 	if _, err := f.s.GetMessage(ctx, f.authApp.ID, o.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("another app read the message: %v", err)
 	}
-	n, _, err := f.s.SentInWindow(ctx, time.Now())
-	if err != nil || n != 1 {
-		t.Fatalf("sent in window = %d, %v", n, err)
+	if u, err := f.s.SentUsage(ctx, time.Now()); err != nil || u.App != 1 || u.Total() != 1 {
+		t.Fatalf("sent in window = %+v, %v", u, err)
 	}
 
 	// Retry later: not due, so not a head.
-	o2, _ := f.s.Claim(ctx, 2, f.app.ID)
-	if err := f.s.Retry(ctx, o2.ID, time.Now().Add(time.Hour), "timeout"); err != nil {
+	o2, _ := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
+	if err := f.s.Retry(ctx, o2.ID, o2.ClaimID, time.Now().Add(time.Hour), "timeout"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.s.Claim(ctx, 2, f.app.ID); !errors.Is(err, store.ErrNotFound) {
+	if _, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("claimed a message that is not due: %v", err)
 	}
 	// Requeue keeps the attempt count.
-	o3, _ := f.s.Claim(ctx, 1, f.authApp.ID)
-	if err := f.s.Requeue(ctx, o3.ID); err != nil {
+	o3, _ := testdb.ClaimNext(ctx, f.s, 1, f.authApp.ID)
+	if err := f.s.Requeue(ctx, o3.ID, o3.ClaimID); err != nil {
 		t.Fatal(err)
 	}
-	o3b, _ := f.s.Claim(ctx, 1, f.authApp.ID)
+	o3b, _ := testdb.ClaimNext(ctx, f.s, 1, f.authApp.ID)
 	if o3b.Attempts != 1 {
 		t.Fatalf("attempts after requeue = %d, want 1", o3b.Attempts)
 	}
-	if err := f.s.Fail(ctx, o3b.ID, store.StatusRejected, "MessageRejected"); err != nil {
+	if err := f.s.Fail(ctx, o3b.ID, o3b.ClaimID, store.StatusRejected, "MessageRejected"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -440,7 +439,7 @@ func TestSweepStuck(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	_, _ = f.s.Enqueue(ctx, msg(f, "x", 2))
-	o, _ := f.s.Claim(ctx, 2, f.app.ID)
+	o, _ := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
 	if n, err := f.s.SweepStuck(ctx, time.Hour); err != nil || n != 0 {
 		t.Fatalf("fresh sending swept: %d %v", n, err)
 	}
@@ -514,7 +513,7 @@ func TestTraceCarrierRoundTrip(t *testing.T) {
 	if _, err := f.s.Enqueue(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	o, err := f.s.Claim(ctx, 2, f.app.ID)
+	o, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
 	if err != nil || o.TraceCarrier["traceparent"] != m.TraceCarrier["traceparent"] {
 		t.Fatalf("carrier = %v, %v", o.TraceCarrier, err)
 	}
@@ -588,5 +587,39 @@ func TestInTxRollsBackStoreCalls(t *testing.T) {
 	}
 	if _, err := f.s.AppBySlug(ctx, "kept"); err != nil {
 		t.Fatalf("committed app missing: %v", err)
+	}
+}
+
+// Every write that ends a claim touches only its own: one that comes late, after the message went back to the queue and
+// was claimed again, changes nothing, although the attempt number is the same.
+func TestLateWritesOfAnEndedClaim(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.s.Enqueue(ctx, msg(f, "late", 2, "r@example.com")); err != nil {
+		t.Fatal(err)
+	}
+	first, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.Requeue(ctx, first.ID, first.ClaimID); err != nil { // went through, but the answer was lost
+		t.Fatal(err)
+	}
+	second, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
+	if err != nil || second.ID != first.ID || second.Attempts != first.Attempts {
+		t.Fatalf("%+v, %v", second, err)
+	}
+	for name, late := range map[string]error{
+		"requeue": f.s.Requeue(ctx, first.ID, first.ClaimID),
+		"retry":   f.s.Retry(ctx, first.ID, first.ClaimID, time.Now(), "late"),
+		"fail":    f.s.Fail(ctx, first.ID, first.ClaimID, store.StatusFailed, "late"),
+		"sent":    f.s.MarkSent(ctx, first.ID, first.ClaimID, "late"),
+	} {
+		if !errors.Is(late, store.ErrNotFound) {
+			t.Errorf("a late %s: %v", name, late)
+		}
+	}
+	if err := f.s.MarkSent(ctx, second.ID, second.ClaimID, "ses-1"); err != nil {
+		t.Fatalf("the claim in force: %v", err)
 	}
 }
