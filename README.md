@@ -49,8 +49,8 @@ The [guide](https://kodbrew.github.io/openoutbox/how-it-works/) explains the who
 ## Features
 
 - **Queue with priorities.** Three classes (critical > transactional > bulk). Within a class, applications are served in
-  weighted fair order, with starvation protection. Retries use backoff. A message whose SES outcome is unknown is never
-  sent twice.
+  weighted fair order, with starvation protection. Retries use backoff. Mail is sent at least once;
+  [in rare cases a message can go out twice](https://kodbrew.github.io/openoutbox/concepts/retries/#at-least-once).
 - **SES limits held centrally.** One rate limiter covers all applications, with cooldown and warm-up when SES throttles.
   The daily quota is tracked over a rolling 24 hours, and bulk mail has its own share.
 - **Feedback.** SES events arrive through SNS and SQS and are applied as statuses. Permanent bounces and complaints are
@@ -150,7 +150,7 @@ are set.
 | `OPENOUTBOX_CLOUDFLARE_TOKEN` | | DNS automation and ACME; only the record types the service needs are written |
 | `OPENOUTBOX_VAULT_AGE_RECIPIENTS` | | `admin token-create` seals the new secret to these age recipients instead of printing it |
 | `LOG_LEVEL` | `info` | one JSON line per event |
-| `OPENOUTBOX_METRICS_PREFIX` | `openoutbox` | first part of the service's own metric names (`openoutbox.messages`, `openoutbox.queue.depth`, `openoutbox.sender.state`, …; in Prometheus `openoutbox_messages_total`, …) |
+| `OPENOUTBOX_METRICS_PREFIX` | `openoutbox` | first part of the service's own metric names (`openoutbox.messages`, `openoutbox.queue.depth`, `openoutbox.queue.oldest_age`, `openoutbox.sender.state`, …; in Prometheus `openoutbox_messages_total`, …) |
 | `OPENOUTBOX_ENV` | `production` | `development` only lets `admin token-create` print the secret in plain text |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | OTLP/HTTP endpoint; without it no spans or metrics are exported. The standard `OTEL_*` variables apply (`OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, …) |
 

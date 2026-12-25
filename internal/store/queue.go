@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
@@ -177,8 +178,11 @@ func (s *Store) Enqueue(ctx context.Context, m NewMessage) (Enqueued, error) {
 	}
 	// The key is remembered for IdempotencyWindow: an older message holding it lets go of it (its key is cleared), so
 	// this request is a new message rather than a unique-constraint conflict.
+	// That message may still wait in the queue, and its row stays locked until this transaction ends: when there is one,
+	// the transaction gets a limit on how long it may be idle, or a replica that stops here would hold up the sender.
 	if _, err := tx.Exec(ctx, `UPDATE messages SET idempotency_key = NULL WHERE app_id = $1 AND idempotency_key = $2
-		AND created_at <= now() - $3::interval`, m.AppID, m.IdempotencyKey, IdempotencyWindow.String()); err != nil {
+		AND created_at <= now() - $3::interval AND set_config('idle_in_transaction_session_timeout', $4, true) <> ''`,
+		m.AppID, m.IdempotencyKey, IdempotencyWindow.String(), millis(longRowHold)); err != nil {
 		return Enqueued{}, err
 	}
 	tag, err := tx.Exec(ctx, `INSERT INTO messages (id, app_id, for_app_id, token_id, mode, idempotency_key, request_hash, priority,
@@ -305,13 +309,14 @@ type Head struct {
 // AnySize is no limit for Heads.
 const AnySize = math.MaxInt32
 
-// Heads lists, per class and owner application, the oldest message that is due and goes to at most room recipients.
-func (s *Store) Heads(ctx context.Context, room int) ([]Head, error) {
+// Heads lists, per class and owner application, the oldest message that is due and goes to at most room recipients,
+// without those in skip.
+func (s *Store) Heads(ctx context.Context, room int, skip ...uuid.UUID) ([]Head, error) {
 	rows, err := s.db.Query(ctx, `SELECT DISTINCT ON (m.priority, m.for_app_id) m.id, m.recipient_count, m.priority, m.for_app_id, a.slug, m.created_at
 		FROM messages m JOIN apps a ON a.id = m.for_app_id
-		WHERE m.status = 'queued' AND m.next_attempt_at <= now() AND m.recipient_count <= $1::int
+		WHERE m.status = 'queued' AND m.next_attempt_at <= now() AND m.recipient_count <= $1::int AND m.id <> ALL(coalesce($2::uuid[], '{}'))
 			AND (m.priority = 1 OR NOT a.reputation_paused) -- a reputation stop holds everything but CRITICAL
-		ORDER BY m.priority, m.for_app_id, m.created_at, m.id`, room)
+		ORDER BY m.priority, m.for_app_id, m.created_at, m.id`, room, skip)
 	if err != nil {
 		return nil, err
 	}
@@ -352,22 +357,29 @@ type Outgoing struct {
 
 // Claim moves a queued message (a Head) to "sending" under claimID, a new id of the caller's. Every write that ends the
 // claim names it, and does nothing (ErrNotFound) when the message is no longer held by it. Claim returns ErrNotFound when
-// the message is not queued. After any other error it may have been claimed or not (a lost connection); the caller gives
+// the message is not queued, or someone else holds its row. After any other error it may have been claimed or not (a lost connection); the caller gives
 // it back with Requeue.
+//
+// The content, which may be large, is read once the claim is committed: a replica that stops while it receives it holds
+// no row.
 func (s *Store) Claim(ctx context.Context, id, claimID uuid.UUID) (Outgoing, error) {
 	o := Outgoing{ClaimID: claimID}
 	var tags, carrier, headers []byte
-	err := s.db.QueryRow(ctx, `UPDATE messages m SET status = 'sending', attempts = attempts + 1, claim_id = $2, updated_at = now()
-		FROM apps a
-		WHERE a.id = m.for_app_id AND m.id = $1 AND m.status = 'queued'
+	err := s.db.QueryRow(ctx, `WITH free AS MATERIALIZED (SELECT id FROM messages WHERE id = $1 AND status = 'queued' FOR NO KEY UPDATE SKIP LOCKED)
+		UPDATE messages m SET status = 'sending', attempts = attempts + 1, claim_id = $2, updated_at = now()
+		FROM apps a, free
+		WHERE a.id = m.for_app_id AND m.id = free.id AND m.status = 'queued'
 		RETURNING m.id, m.app_id, a.slug, m.mode, m.priority, m.from_addr, m.from_name, m.reply_to, m.recipients,
-			m.subject, m.html, m.body_text, m.tags, m.attempts, m.created_at, m.trace_carrier, m.headers`, id, claimID).
+			m.subject, m.tags, m.attempts, m.created_at, m.trace_carrier`, id, claimID).
 		Scan(&o.ID, &o.AppID, &o.ForAppSlug, &o.Mode, &o.Priority, &o.FromAddr, &o.FromName, &o.ReplyTo, &o.Recipients,
-			&o.Subject, &o.HTML, &o.Text, &tags, &o.Attempts, &o.CreatedAt, &carrier, &headers)
+			&o.Subject, &tags, &o.Attempts, &o.CreatedAt, &carrier)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return o, ErrNotFound
 	}
 	if err != nil {
+		return o, err
+	}
+	if err := s.db.QueryRow(ctx, `SELECT html, body_text, headers FROM messages WHERE id = $1`, o.ID).Scan(&o.HTML, &o.Text, &headers); err != nil {
 		return o, err
 	}
 	if err := json.Unmarshal(tags, &o.Tags); err != nil {
@@ -396,28 +408,20 @@ func (s *Store) Claim(ctx context.Context, id, claimID uuid.UUID) (Outgoing, err
 
 // finish ends a claim: only the one that is in the row, so a write that comes late (its replica was frozen, or it is
 // tried again because its answer was lost) cannot touch a message that someone else claimed since. In set, the arguments
-// start at $3.
+// start at $3. The message and its event are one statement, so the row is never locked while a replica is waited for: one
+// that stops or loses its network at this point holds nobody up.
 func (s *Store) finish(ctx context.Context, id, claimID uuid.UUID, set string, event, detail string, args ...any) error {
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return err
+	n := len(args) + 3
+	all := append(append([]any{id, claimID}, args...), event, detail)
+	var done int
+	err := s.db.QueryRow(ctx, fmt.Sprintf(`WITH m AS (UPDATE messages SET %s, claim_id = NULL, updated_at = now()
+			WHERE id = $1 AND status = 'sending' AND claim_id = $2 RETURNING app_id),
+		e AS (INSERT INTO events (message_id, app_id, type, detail) SELECT $1, app_id, $%d::text, $%d::text FROM m WHERE $%d::text <> '')
+		SELECT count(*) FROM m`, set, n, n+1, n), all...).Scan(&done)
+	if err == nil && done == 0 {
+		return ErrNotFound
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	var appID uuid.UUID
-	all := append([]any{id, claimID}, args...)
-	if err := tx.QueryRow(ctx, `UPDATE messages SET `+set+`, claim_id = NULL, updated_at = now()
-		WHERE id = $1 AND status = 'sending' AND claim_id = $2 RETURNING app_id`, all...).Scan(&appID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
-		}
-		return err
-	}
-	if event != "" {
-		if err := addEvent(ctx, tx, id, appID, event, detail); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
+	return err
 }
 
 // Persist runs fn until it succeeds, for a write that must not be lost while the database is away: until the given time, or
@@ -444,9 +448,20 @@ func Persist(ctx context.Context, until time.Time, fn func(ctx context.Context) 
 	}
 }
 
-// MarkSent records SES's acceptance.
+// MarkSent records SES's acceptance. It returns ErrNotFound when the claim is over (the sweep ended it), but not when an
+// earlier try with the same SES id went through and only its answer was lost.
 func (s *Store) MarkSent(ctx context.Context, id, claimID uuid.UUID, sesID string) error {
-	return s.finish(ctx, id, claimID, `status = 'sent', sent_at = now(), ses_message_id = $3, last_error = ''`, StatusSent, "", sesID)
+	err := s.finish(ctx, id, claimID, `status = 'sent', sent_at = now(), ses_message_id = $3, last_error = ''`, StatusSent, "", sesID)
+	if errors.Is(err, ErrNotFound) {
+		var recorded bool
+		if qerr := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM messages WHERE id = $1 AND ses_message_id = $2)`, id, sesID).Scan(&recorded); qerr != nil {
+			return qerr
+		}
+		if recorded {
+			return nil
+		}
+	}
+	return err
 }
 
 // AbortRelay removes a relay message that SES did not take (throttled, transient error): nothing was sent, and the
@@ -483,34 +498,16 @@ func (s *Store) BulkInWindow(ctx context.Context, now time.Time) (int, error) {
 }
 
 // SweepStuck fails messages left in "sending" (the leader died mid-call). Their outcome is unknown, so they are not
-// sent again: a lost message is preferred to a duplicate.
+// sent again: a lost message is preferred to a duplicate. A row that someone holds is left for the next sweep, and the
+// sweep is one statement: neither can hold the other up.
 func (s *Store) SweepStuck(ctx context.Context, olderThan time.Duration) (int, error) {
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck
-	rows, err := tx.Query(ctx, `UPDATE messages SET status = 'failed', last_error = 'outcome unknown: sender stopped while sending',
-		claim_id = NULL, updated_at = now() WHERE status = 'sending' AND updated_at < now() - $1::interval RETURNING id, app_id`, olderThan.String())
-	if err != nil {
-		return 0, err
-	}
-	type pair struct{ id, app uuid.UUID }
-	var ps []pair
-	for rows.Next() {
-		var p pair
-		if err := rows.Scan(&p.id, &p.app); err != nil {
-			return 0, err
-		}
-		ps = append(ps, p)
-	}
-	rows.Close()
-	for _, p := range ps {
-		if err := addEvent(ctx, tx, p.id, p.app, StatusFailed, "unknown"); err != nil {
-			return 0, err
-		}
-	}
-	return len(ps), tx.Commit(ctx)
+	var n int
+	err := s.db.QueryRow(ctx, `WITH s AS (SELECT id FROM messages WHERE status = 'sending' AND updated_at < now() - $1::interval FOR NO KEY UPDATE SKIP LOCKED),
+		m AS (UPDATE messages SET status = 'failed', last_error = 'outcome unknown: sender stopped while sending', claim_id = NULL,
+			updated_at = now() WHERE id IN (SELECT id FROM s) RETURNING id, app_id),
+		e AS (INSERT INTO events (message_id, app_id, type, detail) SELECT id, app_id, 'failed', 'unknown' FROM m)
+		SELECT count(*) FROM m`, olderThan.String()).Scan(&n)
+	return n, err
 }
 
 // ---- reads for the API ----
@@ -623,6 +620,39 @@ func (s *Store) QueueDepth(ctx context.Context) (map[int]int, error) {
 			return nil, err
 		}
 		out[p] = n
+	}
+	return out, rows.Err()
+}
+
+// OldestDue is, per priority class, how long the message that has waited longest has been due without being finished:
+// queued or in "sending". A planned retry counts from when it is due; a class where nothing waits has 0. Rows that
+// someone locked are read all the same.
+//
+// The queue may be long, so it is not read as a whole. Per class and application a few messages are looked up in the
+// queue's order (messages_queue): the first one that was never tried, which is the oldest of its kind, and the first 20
+// that are due, because retries can be due in another order. With more due retries than that, the value is the longest
+// among those that are sent next.
+func (s *Store) OldestDue(ctx context.Context) (map[int]time.Duration, error) {
+	const first = `(SELECT m.next_attempt_at AS due FROM messages m
+		WHERE m.status = 'queued' AND m.priority = p.priority AND m.for_app_id = a.id AND %s ORDER BY m.created_at, m.id LIMIT %d)`
+	rows, err := s.db.Query(ctx, `SELECT p.priority, greatest(extract(epoch FROM now() - min(d.due)), 0)::float8
+		FROM (VALUES (1), (2), (3)) p(priority) LEFT JOIN LATERAL (
+			SELECT q.due FROM apps a CROSS JOIN LATERAL (
+				`+fmt.Sprintf(first, "m.next_attempt_at <= now()", 20)+` UNION ALL `+fmt.Sprintf(first, "m.attempts = 0", 1)+`) q
+			UNION ALL SELECT m.next_attempt_at FROM messages m WHERE m.status = 'sending' AND m.priority = p.priority) d ON true
+		GROUP BY p.priority`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int]time.Duration{}
+	for rows.Next() {
+		var p int
+		var secs float64
+		if err := rows.Scan(&p, &secs); err != nil {
+			return nil, err
+		}
+		out[p] = time.Duration(secs * float64(time.Second))
 	}
 	return out, rows.Err()
 }

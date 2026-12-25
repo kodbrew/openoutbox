@@ -27,7 +27,7 @@ The preview page is in Turkish, like every kit in this house structure; this REA
   takes every application's mail into one durable queue, keeps within SES rate and quota limits, handles bounces and
   complaints, and watches each application's reputation separately.
 - **Our promise:** *Your mail, safely on its way.* Every message leaves a trail: when it was queued, when it was sent,
-  what SES answered. No message is ever sent twice.
+  what SES answered.
 - **Values:** Reliability · Openness · Simplicity
 - **Voice:** plain, calm, trustworthy. Technical but readable: we use the terms correctly (quota, bounce,
   reputation) and explain them briefly when needed; we pass on what SES said as it is; we do not alarm, oversell or

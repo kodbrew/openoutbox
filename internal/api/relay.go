@@ -203,7 +203,13 @@ func (s *Server) Relay(ctx context.Context, p store.Principal, m RelayMessage) (
 	if err == nil {
 		s.Metrics.Message(ctx, owner.Slug, prio, store.StatusSent)
 		s.Log.InfoContext(ctx, "relay message sent", append(attrs, slog.String("event", "message.sent"), slog.String("ses_message_id", sesID))...)
-		return RelaySent, s.Store.MarkSent(dbctx, res.ID, res.ID, sesID)
+		err = s.Store.MarkSent(dbctx, res.ID, res.ID, sesID)
+		if errors.Is(err, store.ErrNotFound) { // this replica was frozen until after the sweep
+			s.Log.WarnContext(ctx, "message accepted by ses but not recorded as sent: its claim was over",
+				slog.String("message_id", res.ID.String()), slog.String("ses_message_id", sesID), slog.String("event", "message.sent_not_recorded"))
+			err = nil
+		}
+		return RelaySent, err
 	}
 	kind := ses.KindOf(err)
 	attrs = append(attrs, obs.Err(err), slog.String("ses_error", kind.String()))

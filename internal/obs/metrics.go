@@ -16,18 +16,20 @@ import (
 type Metrics struct{ in *instruments }
 
 type instruments struct {
-	messages   metric.Float64Counter
-	throttles  metric.Float64Counter
-	queueDepth metric.Float64Gauge
-	state      metric.Float64Gauge
-	smtp       metric.Float64Counter
+	messages  metric.Float64Counter
+	throttles metric.Float64Counter
+	smtp      metric.Float64Counter
 
 	feedback      metric.Float64Counter
 	bounceRate    metric.Float64Gauge
 	complaintRate metric.Float64Gauge
 	repPaused     metric.Float64Gauge
 
-	daily atomic.Pointer[dailyUse] // the last DailyUse; nil: nothing to report
+	// The last values of the observable gauges; nil: nothing to report.
+	daily  atomic.Pointer[dailyUse]
+	depth  atomic.Pointer[perPriority]
+	oldest atomic.Pointer[perPriority]
+	state  atomic.Pointer[senderState]
 }
 
 type dailyUse struct {
@@ -35,8 +37,18 @@ type dailyUse struct {
 	at          time.Time
 }
 
-// dailyUseTTL: a value the leader stopped refreshing (it does every 15 s) is no longer reported.
-const dailyUseTTL = 2 * time.Minute
+type perPriority struct {
+	values map[int]float64
+	at     time.Time
+}
+
+type senderState struct {
+	name string
+	at   time.Time
+}
+
+// gaugeTTL: a value that is no longer refreshed (it is every 15 s) is no longer reported.
+const gaugeTTL = 2 * time.Minute
 
 // DefaultMetricsPrefix is the first part of the service's own metric names (openoutbox.messages, exported to
 // Prometheus as openoutbox_messages_total). OPENOUTBOX_METRICS_PREFIX changes it, e.g. to keep the series of an
@@ -71,29 +83,53 @@ func NewMetrics(mp metric.MeterProvider, prefix string) Metrics {
 	counter := func(name string) metric.Float64Counter { c, _ := m.Float64Counter(prefix + "." + name); return c }
 	gauge := func(name string) metric.Float64Gauge { g, _ := m.Float64Gauge(prefix + "." + name); return g }
 	in := &instruments{
-		messages:   counter("messages"),
-		throttles:  counter("sender.throttles"),
-		queueDepth: gauge("queue.depth"),
-		state:      gauge("sender.state"),
-		smtp:       counter("smtp.submissions"),
+		messages:  counter("messages"),
+		throttles: counter("sender.throttles"),
+		smtp:      counter("smtp.submissions"),
 
 		feedback:      counter("feedback.events"),
 		bounceRate:    gauge("app.bounce_rate"),
 		complaintRate: gauge("app.complaint_rate"),
 		repPaused:     gauge("app.reputation_paused"),
 	}
-	// Observable, so that a replica that is not (or no longer) the leader reports no series rather than its last value.
+	// Observable, so that a replica that does not know a value (any more) reports no series rather than its last value.
 	usage, _ := m.Float64ObservableGauge(prefix + ".sender.daily_usage")
 	used, _ := m.Float64ObservableGauge(prefix + ".sender.daily_used")
 	limit, _ := m.Float64ObservableGauge(prefix + ".sender.daily_limit")
 	_, _ = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
-		if d := in.daily.Load(); d != nil && time.Since(d.at) < dailyUseTTL {
+		if d := in.daily.Load(); d != nil && time.Since(d.at) < gaugeTTL {
 			o.ObserveFloat64(usage, d.used/d.limit)
 			o.ObserveFloat64(used, d.used)
 			o.ObserveFloat64(limit, d.limit)
 		}
 		return nil
 	}, usage, used, limit)
+	depth, _ := m.Float64ObservableGauge(prefix + ".queue.depth")
+	oldest, _ := m.Float64ObservableGauge(prefix + ".queue.oldest_age")
+	state, _ := m.Float64ObservableGauge(prefix + ".sender.state")
+	_, _ = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		for _, g := range []struct {
+			gauge metric.Float64Observable
+			last  *perPriority
+		}{{depth, in.depth.Load()}, {oldest, in.oldest.Load()}} {
+			if g.last == nil || time.Since(g.last.at) >= gaugeTTL {
+				continue
+			}
+			for p, v := range g.last.values {
+				o.ObserveFloat64(g.gauge, v, metric.WithAttributes(attribute.String("priority", priorityName(p))))
+			}
+		}
+		if s := in.state.Load(); s != nil && time.Since(s.at) < gaugeTTL {
+			for _, name := range []string{"normal", "paused", "warmup", "paused_quota", "manual"} {
+				v := 0.0
+				if name == s.name {
+					v = 1
+				}
+				o.ObserveFloat64(state, v, metric.WithAttributes(attribute.String("state", name)))
+			}
+		}
+		return nil
+	}, depth, oldest, state)
 	return Metrics{in: in}
 }
 
@@ -141,26 +177,42 @@ func (m Metrics) Throttle(ctx context.Context, kind string) {
 	m.in.throttles.Add(ctx, 1, metric.WithAttributes(attribute.String("kind", kind)))
 }
 
-// QueueDepth records the queued (due or not) messages of one class.
-func (m Metrics) QueueDepth(ctx context.Context, priority, n int) {
-	if m.in == nil {
-		return
+// QueueDepth sets the queued (due or not) messages per class; nil: not known, nothing is reported.
+func (m Metrics) QueueDepth(n map[int]int) {
+	if m.in != nil {
+		m.in.depth.Store(byPriority(n, func(n int) float64 { return float64(n) }))
 	}
-	m.in.queueDepth.Record(ctx, float64(n), metric.WithAttributes(attribute.String("priority", priorityName(priority))))
 }
 
-// State records 1 for the sender's current state and 0 for the others.
-func (m Metrics) State(ctx context.Context, current string) {
+// QueueOldestAge sets how long the oldest message of each class has been due and not finished, reported in seconds; nil:
+// not known, nothing is reported.
+func (m Metrics) QueueOldestAge(age map[int]time.Duration) {
+	if m.in != nil {
+		m.in.oldest.Store(byPriority(age, time.Duration.Seconds))
+	}
+}
+
+func byPriority[T any](from map[int]T, value func(T) float64) *perPriority {
+	if from == nil {
+		return nil
+	}
+	out := &perPriority{values: make(map[int]float64, len(from)), at: time.Now()}
+	for p, v := range from {
+		out.values[p] = value(v)
+	}
+	return out
+}
+
+// State sets the sender's state, reported as 1 for the current one and 0 for the others; "": not known, nothing is reported.
+func (m Metrics) State(current string) {
 	if m.in == nil {
 		return
 	}
-	for _, s := range []string{"normal", "paused", "warmup", "paused_quota", "manual"} {
-		v := 0.0
-		if s == current {
-			v = 1
-		}
-		m.in.state.Record(ctx, v, metric.WithAttributes(attribute.String("state", s)))
+	if current == "" {
+		m.in.state.Store(nil)
+		return
 	}
+	m.in.state.Store(&senderState{name: current, at: time.Now()})
 }
 
 // SMTP counts an SMTP submission result (accepted or the refusal reason class).

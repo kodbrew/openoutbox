@@ -198,3 +198,17 @@ func TestRelayRetryAfterTheDatabaseWasAway(t *testing.T) {
 		})
 	}
 }
+
+// SES took a relayed message, but it was swept before that could be recorded: the mail server gets its 250, and one line
+// names both ids.
+func TestRelayAcceptedButNotRecorded(t *testing.T) {
+	e := newEnv(t)
+	id, secret := relayToken(t, e)
+	e.ses.during = func() { sweep(t, e) }
+	if err := relayDeliver(t, e, id, secret, "ada@example.org", []string{"ali@example.com"}, humanMsg("ada@example.org", "late@x")); err != nil {
+		t.Fatal(err)
+	}
+	if l := e.logs.String(); strings.Count(l, `"event":"message.sent_not_recorded"`) != 1 || strings.Contains(l, `"event":"relay.error"`) {
+		t.Fatalf("logs = %s", l)
+	}
+}

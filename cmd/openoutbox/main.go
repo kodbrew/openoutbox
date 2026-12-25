@@ -394,12 +394,11 @@ func serve(ctx context.Context) error {
 	limCfg := limiterConfig()
 	limCfg.OnChange = func(from, to limiter.State, at time.Time) {
 		log.Warn("sending state changed", slog.String("from", string(from)), slog.String("to_state", string(to)), slog.String("event", "sender.state"))
-		metrics.State(context.Background(), string(to))
+		metrics.State(string(to))
 	}
 	ctl := sharedControl(st, settings, log)
 	limCfg.MaxRate = ctl.Settings.Rate(store.SendControl{}).Applied // until the first read of the shared state
 	lim := limiter.New(limCfg, time.Now())
-	metrics.State(ctx, string(limiter.Normal))
 	// One SES configuration set (OPENOUTBOX_SES_CONFIG_SET) routes delivery events to SNS → SQS; the application is
 	// told apart by its message tag (ses.TagApp). Empty: no configuration set, no events.
 	configSet, _ := env.String("SES_CONFIG_SET", "")
@@ -407,6 +406,7 @@ func serve(ctx context.Context) error {
 		ConfigSetFor: func(string) string { return configSet }},
 		st, lim, sched.New(sched.Config{Starve: 10 * time.Minute, StarveEvery: time.Second}), sender, log)
 
+	obs.Go(ctx, "queue-report", d.Report)
 	if sesAccount != nil { // the leader reads the account's sending rate and 24-hour quota every 15 minutes
 		obs.Go(ctx, "account-quota", func(ctx context.Context) { ctl.RunAccountRefresh(ctx, sesAccount, d.Leader, 15*time.Minute) })
 	}

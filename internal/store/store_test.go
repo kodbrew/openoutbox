@@ -390,7 +390,7 @@ func TestHeadsClaimAndFinish(t *testing.T) {
 	if err := f.s.MarkSent(ctx, o.ID, o.ClaimID, "ses-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.MarkSent(ctx, o.ID, o.ClaimID, "ses-1"); !errors.Is(err, store.ErrNotFound) {
+	if err := f.s.MarkSent(ctx, o.ID, o.ClaimID, "ses-2"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("second finish of the same message: %v", err)
 	}
 	v, err := f.s.GetMessage(ctx, f.app.ID, o.ID)

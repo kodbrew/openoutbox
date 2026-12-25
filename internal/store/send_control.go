@@ -63,16 +63,20 @@ func (s *Store) ReadSendControl(ctx context.Context) (SendControl, error) {
 	return scanSendControl(s.db.QueryRow(ctx, `SELECT `+sendControlCols+` FROM send_control WHERE id = 1`))
 }
 
-// rowHold ends a transaction that holds the send_control row and stopped talking (its replica vanished): without it the
-// row would stay locked for every replica until the TCP connection is given up. It is shorter than the callers' lock
-// timeout (2s), so whoever waits meanwhile gets the row.
-const rowHold = time.Second
+// rowHold ends a transaction that holds a row others need and stopped talking (its replica was frozen or vanished):
+// without it the row would stay locked for every replica until the TCP connection is given up. It is shorter than the
+// callers' lock timeout (2s), so whoever waits meanwhile gets the row. longRowHold is for transactions that work, or send
+// much, between two statements; it is shorter than the sender's lease.
+const (
+	rowHold     = time.Second
+	longRowHold = 10 * time.Second
+)
 
 // boundRowLock limits the wait for a row's lock, and how long this transaction may hold one while idle. Both are
 // transaction scoped, safe under PgBouncer transaction pooling.
-func boundRowLock(ctx context.Context, tx pgx.Tx, wait time.Duration) error {
+func boundRowLock(ctx context.Context, tx pgx.Tx, wait, hold time.Duration) error {
 	_, err := tx.Exec(ctx, `SELECT set_config('lock_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true)`,
-		millis(wait), millis(rowHold))
+		millis(wait), millis(hold))
 	return err
 }
 
@@ -87,7 +91,7 @@ func (s *Store) UpdateSendControl(ctx context.Context, lockTimeout time.Duration
 		return SendControl{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := boundRowLock(ctx, tx, lockTimeout); err != nil {
+	if err := boundRowLock(ctx, tx, lockTimeout, rowHold); err != nil {
 		return SendControl{}, err
 	}
 	c, err := scanSendControl(tx.QueryRow(ctx, `SELECT `+sendControlCols+` FROM send_control WHERE id = 1 FOR UPDATE`))

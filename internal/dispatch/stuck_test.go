@@ -1,0 +1,375 @@
+package dispatch
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/kodbrew/openoutbox/internal/db"
+	"github.com/kodbrew/openoutbox/internal/limiter"
+	"github.com/kodbrew/openoutbox/internal/sched"
+	"github.com/kodbrew/openoutbox/internal/store"
+)
+
+// hold opens a transaction that runs sql and stays open, as a replica that stopped in the middle of it leaves behind.
+func (e *env) hold(t *testing.T, sql string, args ...any) (release func()) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := e.st.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release = sync.OnceFunc(func() { _ = tx.Rollback(ctx) })
+	t.Cleanup(release)
+	if _, err := tx.Exec(ctx, sql, args...); err != nil {
+		t.Fatal(err)
+	}
+	return release
+}
+
+func (e *env) exec(t *testing.T, sql string, args ...any) {
+	t.Helper()
+	if _, err := e.st.Pool().Exec(context.Background(), sql, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// run steps in the background until the test ends, so that a step that hangs fails the test and does not hang it.
+func (e *env) run(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); _ = e.d.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+func eventually(t *testing.T, within time.Duration, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(within); !ok(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("not within %s: %s", within, what)
+		}
+	}
+}
+
+// Someone holds the row of a message that was left in "sending": the sweep passes it by, the queue goes on, and a
+// later sweep takes it up.
+func TestHeldRowDoesNotStopTheQueue(t *testing.T) {
+	e := newEnv(t, limiter.Config{})
+	e.enqueue(t, "acme", 2, "stuck")
+	e.exec(t, `UPDATE messages SET status = 'sending', updated_at = now() - interval '10 minutes'`)
+	for range 40 {
+		e.enqueue(t, "acme", 2, "m")
+	}
+	release := e.hold(t, `UPDATE messages SET status = 'sent' WHERE subject = 'stuck'`)
+	e.run(t)
+	eventually(t, 20*time.Second, "all 40 sent", func() bool { return len(e.fake.subjects()) == 40 })
+	if got := e.statusOf(t, "stuck"); got != store.StatusSending {
+		t.Fatalf("the held message is %q", got)
+	}
+	release()
+	if n, err := e.st.SweepStuck(context.Background(), 5*time.Minute); n != 1 || err != nil {
+		t.Fatalf("the next sweep: %d, %v", n, err)
+	}
+	if got := e.statusOf(t, "stuck"); got != store.StatusFailed {
+		t.Fatalf("after the next sweep it is %q", got)
+	}
+}
+
+// Someone holds the row of the message that is next: the ones behind it go out, and it follows once it is free.
+func TestHeldNextMessageDoesNotStopTheQueue(t *testing.T) {
+	e := newEnv(t, limiter.Config{})
+	e.enqueue(t, "acme", 2, "next")
+	for range 5 {
+		e.enqueue(t, "acme", 2, "m")
+	}
+	release := e.hold(t, `UPDATE messages SET idempotency_key = NULL WHERE subject = 'next'`)
+	e.run(t)
+	eventually(t, 20*time.Second, "the 5 behind it sent", func() bool { return len(e.fake.subjects()) == 5 })
+	release()
+	eventually(t, 20*time.Second, "the held one sent", func() bool { return len(e.fake.subjects()) == 6 })
+}
+
+// No call of a step waits without a limit, whatever is locked: the step fails, and works again afterwards.
+func TestStepIsBounded(t *testing.T) {
+	for _, table := range []string{"leases", "messages", "apps", "send_control", "send_pace"} {
+		t.Run(table, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, limiter.Config{})
+			withControl(t, e, bigShares)
+			e.enqueue(t, "acme", 2, "m")
+			release := e.hold(t, `LOCK TABLE `+table+` IN ACCESS EXCLUSIVE MODE`)
+			done := make(chan struct{})
+			go func() { defer close(done); _, _ = e.d.Step(context.Background()) }()
+			select {
+			case <-done:
+			case <-time.After(45 * time.Second):
+				t.Error("the step still waits after 45 s")
+			}
+			release()
+			<-done
+			e.d.nextLease = time.Time{}
+			e.drain(t, func() bool { return len(e.fake.subjects()) == 1 }, 5*time.Second)
+		})
+	}
+}
+
+// SES took the message, but its claim was over before that could be recorded: one line names both ids, and no address.
+func TestAcceptedButNotRecorded(t *testing.T) {
+	const event = `"event":"message.sent_not_recorded"`
+	e := newEnv(t, limiter.Config{})
+	_, logs := withControl(t, e, bigShares)
+	e.enqueue(t, "acme", 2, "recorded")
+	e.steps(t, 1)
+	if strings.Contains(logs.String(), event) {
+		t.Fatalf("logged for a recorded message: %s", logs)
+	}
+	e.d.sender = &awaySES{e.fake, func() {
+		e.exec(t, `UPDATE messages SET updated_at = now() - interval '1 hour' WHERE status = 'sending'`)
+		if _, err := e.st.SweepStuck(context.Background(), 5*time.Minute); err != nil {
+			t.Error(err)
+		}
+	}}
+	e.enqueue(t, "acme", 2, "late")
+	e.steps(t, 1)
+	var id string
+	if err := e.st.Pool().QueryRow(context.Background(), `SELECT id FROM messages WHERE subject = 'late'`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	var line string
+	for l := range strings.SplitSeq(logs.String(), "\n") {
+		if strings.Contains(l, event) {
+			line = l
+		}
+	}
+	if !strings.Contains(line, `"WARN"`) || !strings.Contains(line, id) || !strings.Contains(line, `"ses-xx"`) || strings.Contains(line, "@") {
+		t.Fatalf("line = %q", line)
+	}
+	if got := e.statusOf(t, "late"); got != store.StatusFailed {
+		t.Fatalf("status = %q", got)
+	}
+}
+
+// ---- a replica that stops in the middle of the "sent" record ----
+
+const (
+	replicaEnv  = "OPENOUTBOX_TEST_REPLICA"       // set in the process that TestReplicaStopsWhileRecordingSent starts
+	scaleEnv    = "OPENOUTBOX_TEST_REPLICA_SCALE" // 1: the production times
+	markSentSQL = "ses_message_id = $3"
+)
+
+// stopTimes are the production times divided by scale, so their ratio stays.
+func stopTimes(scale float64, holder string) Config {
+	s := func(d time.Duration) time.Duration { return time.Duration(float64(d) / scale) }
+	return Config{Holder: holder, LeaseTTL: s(15 * time.Second), SweepEvery: s(time.Minute), StuckAfter: s(5 * time.Minute),
+		DBTimeout: s(5 * time.Second), Poll: 20 * time.Millisecond}
+}
+
+func testScale(t *testing.T) float64 {
+	t.Helper()
+	scale := 20.0
+	if v := os.Getenv(scaleEnv); v != "" {
+		var err error
+		if scale, err = strconv.ParseFloat(v, 64); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return scale
+}
+
+// stopAt says "stopped" once, before or after the statement that records the first message as sent, and then waits for a
+// line on standard input.
+type stopAt struct {
+	when string
+	once sync.Once
+}
+
+type sqlKey struct{}
+
+func (s *stopAt) at(when, sql string) {
+	if when == s.when && strings.Contains(sql, markSentSQL) {
+		s.once.Do(func() {
+			fmt.Println("stopped")
+			_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		})
+	}
+}
+
+func (s *stopAt) TraceQueryStart(ctx context.Context, _ *pgx.Conn, q pgx.TraceQueryStartData) context.Context {
+	s.at("before", q.SQL)
+	return context.WithValue(ctx, sqlKey{}, q.SQL)
+}
+
+func (s *stopAt) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	sql, _ := ctx.Value(sqlKey{}).(string)
+	s.at("after", sql)
+}
+
+// TestReplicaProcess is not a test of its own: it is the replica that is stopped, in a process of its own.
+func TestReplicaProcess(t *testing.T) {
+	dsn := os.Getenv(replicaEnv)
+	if dsn == "" {
+		t.Skip("started by TestReplicaStopsWhileRecordingSent")
+	}
+	ctx := context.Background()
+	pool, err := db.Open(ctx, dsn, db.WithTracer(&stopAt{when: os.Getenv(replicaEnv + "_WHEN")}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := New(stopTimes(testScale(t), "stopped"), store.New(pool, []byte("test-pepper-test-pepper-test-pep")), limiter.New(limiter.Config{MaxRate: 1000}, time.Now()),
+		sched.New(sched.Config{Starve: time.Hour}), &fakeSES{}, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	_ = d.Run(ctx)
+}
+
+// cable forwards connections to the database until it is cut: from then on nothing passes, and nobody is told.
+type cable struct {
+	net.Listener
+	cut atomic.Bool
+}
+
+func newCable(t *testing.T, to string) *cable {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &cable{Listener: l}
+	t.Cleanup(func() { _ = l.Close() })
+	pass := func(dst, src net.Conn) {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := src.Read(buf)
+			if c.cut.Load() {
+				return // the sockets stay open
+			}
+			if err != nil {
+				_ = dst.Close()
+				return
+			}
+			if _, err := dst.Write(buf[:n]); err != nil {
+				_ = src.Close()
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			a, err := l.Accept()
+			if err != nil {
+				return
+			}
+			b, err := net.Dial("tcp", to)
+			if err != nil {
+				_ = a.Close()
+				continue
+			}
+			t.Cleanup(func() { _ = a.Close(); _ = b.Close() })
+			go pass(a, b)
+			go pass(b, a)
+		}
+	}()
+	return c
+}
+
+// One replica stops in the middle of recording a message as sent: its process is frozen, or its connection is cut and
+// nobody is told. The other replica takes over and goes on sending, also after the sweep of the message left behind.
+// The message is not sent again. The times are the production ones divided by 20 (all of them:
+// OPENOUTBOX_TEST_REPLICA_SCALE=1).
+func TestReplicaStopsWhileRecordingSent(t *testing.T) {
+	scale := testScale(t)
+	for _, how := range []string{"frozen", "cut"} {
+		for _, when := range []string{"before", "after"} {
+			t.Run(how+" "+when+" the statement", func(t *testing.T) {
+				t.Parallel()
+				e := newEnv(t, limiter.Config{})
+				for range 5 {
+					e.enqueue(t, "acme", 2, "waiting")
+				}
+				u, err := url.Parse(e.st.Pool().Config().ConnString())
+				if err != nil {
+					t.Fatal(err)
+				}
+				line := newCable(t, u.Host)
+				u.Host = line.Addr().String()
+
+				// The first replica leads, and stops while it records its first message.
+				p := exec.Command(os.Args[0], "-test.run=^TestReplicaProcess$", "-test.timeout=20m")
+				p.Env = append(os.Environ(), replicaEnv+"="+u.String(), replicaEnv+"_WHEN="+when)
+				p.Stderr = os.Stderr
+				in, err := p.StdinPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, err := p.StdoutPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := p.Start(); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = p.Process.Kill(); _ = p.Wait() })
+				if l, err := bufio.NewReader(out).ReadString('\n'); l != "stopped\n" {
+					t.Fatalf("replica: %q, %v", l, err)
+				}
+				if how == "frozen" {
+					err = p.Process.Signal(syscall.SIGSTOP)
+				} else {
+					line.cut.Store(true)
+					_, err = io.WriteString(in, "\n") // it goes on, and gets no answer any more
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				stopped := time.Now()
+
+				// The other one. New mail keeps coming until well after the message left behind was swept.
+				cfg := stopTimes(scale, "healthy")
+				gauges := newGauges(t)
+				cfg.Metrics = gauges.Metrics
+				e.d = New(cfg, e.st, e.lim, e.d.picker, e.fake, e.d.log)
+				e.run(t)
+				total, longest, oldest := 4, time.Duration(0), 0.0
+				for time.Since(stopped) < cfg.StuckAfter+2*cfg.SweepEvery {
+					e.enqueue(t, "acme", 2, "later")
+					total++
+					queued := time.Now()
+					eventually(t, cfg.LeaseTTL+3*cfg.DBTimeout+5*time.Second, fmt.Sprintf("%d messages sent, %s after the stop", total, time.Since(stopped)),
+						func() bool { return len(e.fake.subjects()) >= total })
+					longest = max(longest, time.Since(queued))
+					e.d.report(context.Background())
+					oldest = max(oldest, gauges.read(t)["queue.oldest_age transactional"])
+					time.Sleep(cfg.StuckAfter / 100)
+				}
+				if got := len(e.fake.subjects()); got != total {
+					t.Errorf("%d messages sent, want %d: one was sent again", got, total)
+				}
+				var sending, unknown int
+				if err := e.st.Pool().QueryRow(context.Background(), `SELECT count(*) FILTER (WHERE status = 'sending'), count(*) FILTER (WHERE status = 'failed')
+					FROM messages`).Scan(&sending, &unknown); err != nil {
+					t.Fatal(err)
+				}
+				if left := map[string]int{"before": 1, "after": 0}[when]; sending != 0 || unknown != left {
+					t.Errorf("%d messages in sending and %d of unknown outcome, want 0 and %d", sending, unknown, left)
+				} else if left == 1 && oldest < cfg.StuckAfter.Seconds()/2 {
+					t.Errorf("queue.oldest_age rose to %.1f s only, the message was left behind for %s", oldest, cfg.StuckAfter)
+				}
+				t.Logf("the queue stood still for at most %s, %d messages sent, queue.oldest_age at most %.1f s", longest.Round(time.Millisecond), total, oldest)
+			})
+		}
+	}
+}

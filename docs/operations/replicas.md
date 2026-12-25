@@ -10,6 +10,7 @@ You can run two or more replicas of `openoutbox serve` against the same PostgreS
 
 - Serves the HTTP/gRPC API and SMTP (submission and relay).
 - Accepts and queues mail.
+- Reports the queue and the sender's state as [metrics](/operations/observability/#metrics).
 
 ## What only the leader does
 
@@ -22,10 +23,21 @@ You can run two or more replicas of `openoutbox serve` against the same PostgreS
 
 Leadership is a lease row in PostgreSQL named `sender`. A replica takes it when it is free or expired. The lease lasts
 15 seconds and is renewed every 5 seconds. On a clean shutdown the leader releases the lease, so another replica takes
-over at once. If a leader dies, another takes over within about 15 seconds.
+over at once. If a leader dies, is frozen, or loses its connection to the database, another takes over within about 15
+seconds and the queue goes on.
 
-A message that was being sent when a leader died has an unknown outcome. It is marked `failed` after 5 minutes and is
-not sent again. See [Retries](/concepts/retries/).
+A leader that stops holds nobody up, wherever it stops:
+
+- It writes what became of a message in one statement, so it never keeps the message's row locked.
+- Transactions that need more than one step (SES events, retention, a reused idempotency key) are ended by PostgreSQL
+  when their replica is silent for 1 to 10 seconds.
+- The sender does not wait for a message that someone else has locked: it goes on with the others and comes back to it.
+  Each of its database calls has a time limit, so a lock on a whole table or a database out of reach is an error in the
+  log, and it tries again.
+
+A message that was being sent when a leader died has an unknown outcome. It is marked `failed` after 5 to 6 minutes and is
+not sent again. When a leader was only frozen, or got no answer from SES, the message is tried again and can go out twice.
+See [Retries](/concepts/retries/#at-least-once).
 
 ## Shared state
 

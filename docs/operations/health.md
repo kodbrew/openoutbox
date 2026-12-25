@@ -28,7 +28,10 @@ healthcheck:
 
 - The `sender.state` metric and the `sender.state` log event. A `paused` or `manual` state that has lasted 30 minutes
   is logged as `sender.paused_long`, and again every 5 minutes while it lasts.
+- `queue.oldest_age`: how long the oldest message of a priority has been due
+  ([example alert](/operations/observability/#alert-on-waiting-mail)). It also rises when the sender hangs.
 - `queue.depth` per priority.
+- The `message.sent_not_recorded` log event: SES took a message that OpenOutbox had already marked `failed`.
 - `sender.daily_usage`, the used part of the daily limit ([example alert at 80%](/operations/observability/#alert-on-the-daily-limit)).
 - The `sender.account_read_failed` log event: the SES account's limits could not be read. It is logged once, not at
   every retry, and says which rate is used meanwhile.

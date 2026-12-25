@@ -38,7 +38,8 @@ counters end in `_total`.
 |---|---|---|
 | `<prefix>.messages` | counter | `app`, `priority`, `status` |
 | `<prefix>.sender.throttles` | counter | `kind` |
-| `<prefix>.queue.depth` | gauge | `priority` |
+| `<prefix>.queue.depth` | gauge | `priority`; the queued messages, due or not |
+| `<prefix>.queue.oldest_age` | gauge | `priority`; seconds, see [below](#alert-on-waiting-mail) |
 | `<prefix>.sender.state` | gauge | `state` (`normal`, `paused`, `warmup`, `paused_quota`, `manual`) |
 | `<prefix>.sender.daily_usage` | gauge | none; recipients sent in the last 24 hours, queue and relay, as a part of the daily limit (0 to 1) |
 | `<prefix>.sender.daily_used` | gauge | none; those recipients |
@@ -50,6 +51,47 @@ counters end in `_total`.
 | `<prefix>.app.reputation_paused` | gauge | `app` |
 
 The default metric export interval is 60 seconds (`OTEL_METRIC_EXPORT_INTERVAL`).
+
+Every replica reports the two `queue` gauges and `sender.state`, whoever leads, every 15 seconds from the database. The
+values are the same on each, so take the maximum over the replicas, not the sum. A replica that cannot read them reports
+nothing, not its last value.
+
+### Alert on waiting mail
+
+`queue.oldest_age` is how long the oldest message of a class has been due without being finished, in seconds. A retry that
+is planned for later counts from its planned time; a message that is being sent counts too. It is 0 when nothing waits, so
+a missing series means that nobody reports. It does not depend on the sender, and rises also when the sender hangs.
+
+It rises for good reasons as well:
+
+- an admin paused sending, or SES throttled and sending cools down;
+- the daily limit is used up, or a message goes to more recipients than what is left of it (or than the whole daily share);
+- bulk mail waits, because the queue has used 80% of its daily share or bulk has used its own part;
+- the application is stopped by its [reputation gate](/concepts/reputation/) (critical mail still goes);
+- more mail was queued than the rate allows;
+- a replica stopped while it was sending: that message counts until it is marked `failed`, for up to 6 minutes.
+
+So alert on critical and transactional mail, later than those 6 minutes, and not while sending is paused by hand:
+
+```yaml
+groups:
+  - name: openoutbox-queue
+    rules:
+      - alert: OpenOutboxMailWaits
+        expr: |
+          max by (priority) (openoutbox_queue_oldest_age{priority=~"critical|transactional"}) > 600
+          unless on () (max(openoutbox_sender_state{state="manual"}) == 1)
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: The oldest {{ $labels.priority }} message has waited for {{ $value | humanizeDuration }}
+      - alert: OpenOutboxQueueNotReported
+        expr: absent(openoutbox_queue_oldest_age)
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: No OpenOutbox replica reports its queue
+```
 
 ### Alert on the daily limit
 
