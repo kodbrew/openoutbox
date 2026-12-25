@@ -51,6 +51,7 @@ export function Select<T extends string>({
           'focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus disabled:opacity-60',
           'data-[placeholder]:text-muted [&>span]:truncate',
           size === 'sm' ? 'h-8 text-[13px]' : 'h-9',
+          'touch:h-10 touch:text-base',
           className,
         )}
       >
@@ -64,7 +65,7 @@ export function Select<T extends string>({
           position="popper"
           align={align}
           sideOffset={4}
-          className="z-50 max-h-[min(22rem,var(--radix-select-content-available-height))] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-md border border-rule bg-sheet shadow-lg shadow-ink/10"
+          className="z-50 max-h-[min(22rem,var(--radix-select-content-available-height))] max-w-[var(--radix-select-content-available-width)] min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-md border border-rule bg-sheet shadow-lg shadow-ink/10"
         >
           <S.Viewport className="p-1">
             {options.map((o) => (
@@ -73,11 +74,11 @@ export function Select<T extends string>({
                 value={o.value === '' ? EMPTY : o.value}
                 disabled={o.disabled}
                 className={cn(
-                  'relative flex cursor-default items-start gap-2 rounded py-1.5 pr-2 pl-7 text-[13px] outline-none select-none',
+                  'relative flex cursor-default items-start gap-2 rounded py-1.5 pr-2 pl-7 text-[13px] outline-none select-none touch:min-h-10 touch:py-2.5',
                   'data-[disabled]:opacity-50 data-[highlighted]:bg-wash',
                 )}
               >
-                <S.ItemIndicator className="absolute top-2 left-2">
+                <S.ItemIndicator className="absolute top-2 left-2 touch:top-3">
                   <Check className="size-3.5" />
                 </S.ItemIndicator>
                 <span className="min-w-0">

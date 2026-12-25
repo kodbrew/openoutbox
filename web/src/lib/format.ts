@@ -51,7 +51,7 @@ export function days(n: number) {
     if (Math.abs(n - Math.round(m) * 30.4375) <= 1.5) return `${Math.round(m)} months`
   }
   if (n % 7 === 0 && n >= 14 && n <= 56) return `${n / 7} weeks`
-  return n === 1 ? '1 day' : `${n} days`
+  return n === 1 ? '1 day' : `${number(n)} days`
 }
 
 export function plural(n: number, one: string, many = one + 's') {

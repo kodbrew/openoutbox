@@ -17,7 +17,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Empty, ErrorNote, Mono, Panel, Segmented } from '@/components/ui/misc'
+import { Badge, Empty, ErrorNote, Mono, Panel, ReadError, Segmented } from '@/components/ui/misc'
 
 const scopeHint: Record<string, string> = {
   send: 'send mail',
@@ -62,26 +62,23 @@ export function TokensPage() {
           />
         </div>
         {revokedCount > 0 && (
-          <label className="inline-flex items-center gap-2 text-[13px] text-ink-2">
+          <label className="inline-flex items-center gap-2 text-[13px] text-ink-2 touch:min-h-10">
             <input type="checkbox" className="size-4 accent-[var(--accent)]" checked={showRevoked} onChange={(e) => setShowRevoked(e.target.checked)} />
             Show {revokedCount} revoked
           </label>
         )}
       </div>
       <Panel>
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <TableSkeleton
             columns={[
-              { label: 'Key', bar: 'w-40', sub: 'w-24' },
+              { label: 'Key', cell: 'title', bar: 'w-40', sub: 'w-24' },
+              { label: 'Mode', cell: 'status', shape: 'badge' },
               { label: 'Application', bar: 'w-20' },
-              { label: 'Mode', shape: 'badge' },
               { label: 'Scopes', bar: 'w-28' },
               { label: 'Last used', bar: 'w-16' },
-              { className: 'text-right', shape: 'control', bar: 'w-16' },
+              { cell: 'actions', className: 'text-right', shape: 'control', bar: 'w-16' },
             ]}
           />
         ) : rows.length === 0 ? (
@@ -102,10 +99,10 @@ export function TokensPage() {
         ) : (
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Key</Th>
-                <Th>Application</Th>
                 <Th>Mode</Th>
+                <Th>Application</Th>
                 <Th>Scopes</Th>
                 <Th>Last used</Th>
                 <Th className="text-right" />
@@ -114,21 +111,24 @@ export function TokensPage() {
             <tbody>
               {rows.map((t) => (
                 <Tr key={t.id} className={t.revoked_at ? 'opacity-60' : undefined}>
-                  <Td>
+                  <Td cell="title">
                     <span className="font-medium">{t.label || <span className="text-muted">No label</span>}</span>
                     <div>
                       <Mono className="text-[12px] text-muted">{t.id}</Mono>
                     </div>
                   </Td>
-                  <Td>
-                    <Link to="/apps/$slug" params={{ slug: t.app }} className="hover:underline">
+                  <Td cell="status">
+                    <div className="flex flex-wrap gap-1">
+                      <ModeBadge mode={t.mode} />
+                      {t.revoked_at && <Badge>revoked {relative(t.revoked_at)}</Badge>}
+                    </div>
+                  </Td>
+                  <Td label="Application" className="min-w-32 wrap-anywhere">
+                    <Link to="/apps/$slug" params={{ slug: t.app }} className="tap touch:inline-block hover:underline">
                       {t.app}
                     </Link>
                   </Td>
-                  <Td>
-                    <ModeBadge mode={t.mode} />
-                  </Td>
-                  <Td>
+                  <Td label="Scopes">
                     <div className="flex flex-wrap gap-1">
                       {t.scopes.map((s) => (
                         <Badge key={s} className="font-mono">
@@ -137,14 +137,12 @@ export function TokensPage() {
                       ))}
                     </div>
                   </Td>
-                  <Td className="whitespace-nowrap text-muted" >
+                  <Td label="Last used" className="whitespace-nowrap text-muted">
                     <span title={dateTime(t.last_used_at)}>{t.last_used_at ? relative(t.last_used_at) : 'never'}</span>
                     <div className="text-[12px]">created {relative(t.created_at)}</div>
                   </Td>
-                  <Td className="text-right">
-                    {t.revoked_at ? (
-                      <Badge>revoked {relative(t.revoked_at)}</Badge>
-                    ) : (
+                  <Td cell="actions" className="text-right">
+                    {!t.revoked_at && (
                       <AdminOnly>
                         <Button size="sm" variant="ghost" className="text-rose" onClick={() => setRevoking(t)}>
                           Revoke
@@ -283,12 +281,12 @@ export function CreateToken({
           </div>
           <fieldset className="space-y-1.5">
             <legend className="text-[13px] font-medium">Scopes</legend>
-            <div className="grid gap-1.5 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 touch:grid-cols-1">
               {TOKEN_SCOPES.map((s) => (
-                <label key={s} className="inline-flex items-center gap-2 text-[13px]">
+                <label key={s} className="inline-flex items-center gap-2 text-[13px] touch:min-h-10">
                   <input
                     type="checkbox"
-                    className="size-4 accent-[var(--accent)]"
+                    className="size-4 shrink-0 accent-[var(--accent)]"
                     checked={scopes.includes(s)}
                     onChange={(e) => setScopes((x) => (e.target.checked ? [...x, s] : x.filter((y) => y !== s)))}
                   />

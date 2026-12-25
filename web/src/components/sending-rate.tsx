@@ -139,7 +139,7 @@ export function LimitFields({
         aria-label={t.dialog}
         value={mode}
         onChange={onMode}
-        className="flex [&_button]:h-10 [&_button]:flex-1 sm:[&_button]:h-8"
+        className="flex [&_button]:h-8 [&_button]:flex-1 touch:[&_button]:h-10"
         options={[
           { value: 'auto', label: 'Automatic (SES)' },
           { value: 'manual', label: 'Manual' },
@@ -157,7 +157,6 @@ export function LimitFields({
             {(id) => (
               <Input
                 id={id}
-                className="h-10 text-base sm:h-9 sm:text-sm"
                 inputMode="decimal"
                 autoComplete="off"
                 required
@@ -223,10 +222,10 @@ function LimitDialog({ kind, s, onClose }: { kind: Kind; s: Sending; onClose: ()
       description="Applies on every replica within about a second. To stop sending, use Pause all sending."
       footer={
         <>
-          <Button className="h-10 sm:h-9" onClick={onClose}>
+          <Button onClick={onClose}>
             Cancel
           </Button>
-          <Button className="h-10 sm:h-9" variant="primary" type="submit" form="limit-form" loading={busy}>
+          <Button variant="primary" type="submit" form="limit-form" loading={busy}>
             Save
           </Button>
         </>
@@ -322,11 +321,11 @@ function LimitCard({ kind, s }: { kind: Kind; s: Sending }) {
       </dl>
       <AdminOnly>
         <div className="flex flex-wrap gap-2">
-          <Button className="h-10 sm:h-9" onClick={() => setOpen(true)} aria-label={`Change the limit ${t.title.toLowerCase()}`}>
+          <Button onClick={() => setOpen(true)} aria-label={`Change the limit ${t.title.toLowerCase()}`}>
             <Pencil /> Change
           </Button>
           {l.manual !== null && (
-            <Button className="h-10 sm:h-9" variant="ghost" onClick={() => setReset(s.limits.revision)}>
+            <Button variant="ghost" onClick={() => setReset(s.limits.revision)}>
               <RotateCcw /> Back to automatic
             </Button>
           )}
@@ -365,7 +364,7 @@ export function SendingLimits({ s }: { s: Sending }) {
   return (
     <Panel className="lg:col-span-2">
       <PanelHeader title="Limits" description="What Amazon SES allows this account, and what OpenOutbox applies to queue and relay together." />
-      <div className="grid divide-y divide-rule sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+      <div className="grid grid-cols-1 divide-y divide-rule sm:grid-cols-2 sm:divide-x sm:divide-y-0">
         <LimitCard kind="rate" s={s} />
         <LimitCard kind="daily" s={s} />
       </div>

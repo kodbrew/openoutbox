@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { Fragment, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -8,6 +8,7 @@ import { AdminOnly, useIsAdmin } from '@/lib/session'
 import { domainOf, useApp, useApps, useDomains, useReputation, useTokens } from '@/lib/queries'
 import type { App, Domain, ReputationSnapshot } from '@/lib/types'
 import { dateTime, number, percent, priorityLabel } from '@/lib/format'
+import { cn } from '@/lib/utils'
 import { BackLink, PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { Confirm } from '@/components/confirm'
@@ -23,7 +24,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
+import { Address, Badge, Clamp, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, ReadError, Skeleton } from '@/components/ui/misc'
 
 export function AppsPage() {
   const q = useApps()
@@ -45,18 +46,15 @@ export function AppsPage() {
         }
       />
       <Panel>
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <TableSkeleton
             columns={[
-              { label: 'Application', bar: 'w-28', sub: 'w-16' },
+              { label: 'Application', cell: 'title', bar: 'w-28', sub: 'w-16' },
+              { label: 'Reputation (24 h)', shape: 'badge' },
               { label: 'Senders', bar: 'w-32' },
-              { label: 'Limits', bar: 'w-24' },
+              { label: 'Limits (hour / day)', bar: 'w-24', className: 'text-right' },
               { label: 'Priority', bar: 'w-20' },
-              { label: 'Reputation', shape: 'badge' },
             ]}
           />
         ) : q.data.length === 0 ? (
@@ -74,14 +72,14 @@ export function AppsPage() {
             Create one for each service that sends mail, then give it sender rules and an API key.
           </Empty>
         ) : (
-          <Table>
+          <Table className="@2xl/table:[&_:is(th,td)+:is(th,td)]:px-3">
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Application</Th>
+                <Th>Reputation (24 h)</Th>
                 <Th>Senders</Th>
                 <Th className="text-right">Limits (hour / day)</Th>
                 <Th>Priority</Th>
-                <Th>Reputation (24 h)</Th>
               </tr>
             </thead>
             <tbody>
@@ -89,8 +87,8 @@ export function AppsPage() {
                 const r = repOf(a.slug)
                 return (
                   <Tr key={a.slug} onClick={() => navigate({ to: '/apps/$slug', params: { slug: a.slug } })}>
-                    <Td>
-                      <Link to="/apps/$slug" params={{ slug: a.slug }} className="font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                    <Td cell="title" className="@5xl/table:min-w-72">
+                      <Link to="/apps/$slug" params={{ slug: a.slug }} className="tap touch:inline-block font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
                         {a.name || a.slug}
                       </Link>
                       <div className="flex flex-wrap items-center gap-2">
@@ -107,18 +105,7 @@ export function AppsPage() {
                         )}
                       </div>
                     </Td>
-                    <Td className="max-w-72">
-                      <span className="line-clamp-2 font-mono text-[12.5px] text-ink-2">
-                        {(a.sender_rules ?? []).join(', ') || <span className="font-sans text-muted">none</span>}
-                      </span>
-                    </Td>
-                    <Td className="text-right tabular">
-                      {number(a.hourly_limit)} / {number(a.daily_limit)}
-                    </Td>
-                    <Td className="text-[13px] whitespace-nowrap text-ink-2">
-                      up to {priorityLabel[a.max_priority]?.toLowerCase()}
-                    </Td>
-                    <Td>
+                    <Td label="Reputation (24 h)" className="@5xl/table:whitespace-nowrap">
                       {a.reputation_paused ? (
                         <Badge tone="rose">
                           <ShieldAlert /> stopped
@@ -130,6 +117,26 @@ export function AppsPage() {
                       ) : (
                         <span className="text-muted">—</span>
                       )}
+                    </Td>
+                    <Td label="Senders" className="min-w-36 wrap-anywhere">
+                      <Clamp className="line-clamp-6 font-mono text-[12.5px] text-ink-2">
+                        {(a.sender_rules ?? []).map((rule, i, all) => (
+                          // A block, so a rule that does not fit beside the one before it starts a line.
+                          <Fragment key={rule}>
+                            <span className="inline-block max-w-full">
+                              <Address>{rule}</Address>
+                              {i < all.length - 1 && ','}
+                            </span>{' '}
+                          </Fragment>
+                        ))}
+                        {!a.sender_rules?.length && <span className="font-sans text-muted">none</span>}
+                      </Clamp>
+                    </Td>
+                    <Td label="Limits (hour / day)" className="text-right tabular">
+                      {number(a.hourly_limit)} / {number(a.daily_limit)}
+                    </Td>
+                    <Td label="Priority" className="text-[13px] whitespace-nowrap text-ink-2">
+                      up to {priorityLabel[a.max_priority]?.toLowerCase()}
                     </Td>
                   </Tr>
                 )
@@ -215,7 +222,7 @@ function AppDialog({ open, onOpenChange, app, apps }: { open: boolean; onOpenCha
         </>
       }
     >
-      <form id="app-form" onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <form id="app-form" onSubmit={submit} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <ErrorNote error={err} className="sm:col-span-2" />
         <Field label="Slug" hint={app ? 'The slug cannot be changed.' : 'Lowercase letters, digits and dashes. Used in logs and metrics.'}>
           {(id) => (
@@ -254,10 +261,10 @@ function AppDialog({ open, onOpenChange, app, apps }: { open: boolean; onOpenCha
           ) : (
             <div className="flex flex-wrap gap-x-4 gap-y-1.5 pt-1">
               {others.map((o) => (
-                <label key={o.slug} className="inline-flex items-center gap-2 text-[13px]">
+                <label key={o.slug} className="inline-flex max-w-full items-center gap-2 text-[13px] touch:min-h-10">
                   <input
                     type="checkbox"
-                    className="size-4 accent-[var(--accent)]"
+                    className="size-4 shrink-0 accent-[var(--accent)]"
                     checked={f.acts_for.includes(o.slug)}
                     onChange={(e) =>
                       setF((x) => ({
@@ -266,7 +273,7 @@ function AppDialog({ open, onOpenChange, app, apps }: { open: boolean; onOpenCha
                       }))
                     }
                   />
-                  <Mono>{o.slug}</Mono>
+                  <Mono className="min-w-0">{o.slug}</Mono>
                 </label>
               ))}
             </div>
@@ -352,9 +359,9 @@ function ValueList({
   return (
     <ul className="divide-y divide-rule">
       {values.map((v) => (
-        <li key={v} className="flex items-center gap-2 px-4 py-2">
+        <li key={v} className={cn('flex items-center gap-2 px-4 py-2', aside && 'max-sm:flex-wrap')}>
           <span className="text-muted [&_svg]:size-3.5">{icon}</span>
-          <span className="min-w-0 flex-1">
+          <span className={cn('min-w-0 flex-1', aside && 'max-sm:basis-[calc(100%-1.5rem)]')}>
             <Mono className="break-all text-ink">{v}</Mono>
             {describe && <span className="block text-[12px] text-muted">{describe(v)}</span>}
           </span>
@@ -407,6 +414,19 @@ function Setting({ label, children }: { label: string; children: React.ReactNode
   )
 }
 
+/** Short values beside each other; one that does not fit goes to a line of its own. */
+function Values({ values }: { values: string[] }) {
+  return (
+    <span className="flex flex-wrap gap-x-2">
+      {values.map((v) => (
+        <Mono key={v} className="max-w-full">
+          {v}
+        </Mono>
+      ))}
+    </span>
+  )
+}
+
 export function AppPage() {
   const { slug } = useParams({ from: '/app/apps/$slug' })
   const q = useApp(slug)
@@ -427,7 +447,7 @@ export function AppPage() {
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['apps'] })
 
-  if (q.isError) {
+  if (q.isLoadingError) {
     return (
       <>
         <PageHeader title={slug} back={<BackLink to="/apps">Applications</BackLink>} />
@@ -459,6 +479,7 @@ export function AppPage() {
           </AdminOnly>
         }
       />
+      <ReadError q={q} className="p-0 pb-5" />
       {a?.reputation_paused && (
         <Note
           tone="rose"
@@ -486,7 +507,7 @@ export function AppPage() {
           {a.reputation_snapshot && <StopSnapshot s={a.reputation_snapshot} />}
         </Note>
       )}
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <Panel>
           <PanelHeader title="Limits and priority" />
           {a ? (
@@ -501,16 +522,12 @@ export function AppPage() {
                 {a.default_priority} · {priorityLabel[a.default_priority]}
               </Setting>
               <Setting label="Acts for">
-                {(a.acts_for ?? []).length ? (a.acts_for ?? []).map((s) => <Mono key={s} className="mr-2">{s}</Mono>) : <span className="text-muted">none</span>}
+                {(a.acts_for ?? []).length ? <Values values={a.acts_for ?? []} /> : <span className="text-muted">none</span>}
               </Setting>
               <Setting label="Created">{dateTime(a.created_at)}</Setting>
               {(a.sender_zones ?? []).length > 0 && (
                 <Setting label="Sender zones">
-                  {(a.sender_zones ?? []).map((z) => (
-                    <Mono key={z} className="mr-2">
-                      {z}
-                    </Mono>
-                  ))}
+                  <Values values={a.sender_zones ?? []} />
                 </Setting>
               )}
             </dl>
@@ -535,8 +552,9 @@ export function AppPage() {
               )
             }
           />
+          <ReadError q={rep} />
           {r && t ? (
-            <dl className="grid gap-4 px-4 py-4 sm:grid-cols-3">
+            <dl className="grid grid-cols-1 gap-4 px-4 py-4 sm:grid-cols-3">
               <Setting label="Sent">{number(r.sent)}</Setting>
               <Setting label={`Bounce rate · stop ${percent(t.bounce_stop)}`}>
                 <span className="tabular">{percent(r.bounce_rate)}</span>
@@ -553,15 +571,11 @@ export function AppPage() {
                 />
               </Setting>
             </dl>
-          ) : rep.isError ? (
-            <div className="p-4">
-              <ErrorNote error={rep.error} />
-            </div>
-          ) : (
+          ) : rep.isLoadingError ? null : (
             <p className="px-4 py-4 text-[13px] text-muted">{rep.data ? 'No live mail in the last 24 hours.' : ''}</p>
           )}
           <div className="border-t border-rule px-4 py-2.5 text-[13px]">
-            <Link to="/reputation" className="text-accent hover:underline">
+            <Link to="/reputation" className="tap touch:inline-block text-accent hover:underline">
               All applications and feedback events →
             </Link>
           </div>
@@ -580,7 +594,7 @@ export function AppPage() {
             describe={describeRule}
             aside={(v) =>
               a && (
-                <span className="flex items-center gap-1">
+                <span className="flex items-center gap-1 max-sm:grow max-sm:justify-between max-sm:pl-5.5">
                   <RulePriorityBadge app={a} rule={v} />
                   <AdminOnly>
                     <Button size="icon" variant="ghost" aria-label={`Priorities of ${v}`} title="Priorities" onClick={() => setPrioRule(v)}>
@@ -689,7 +703,7 @@ export function AppPage() {
           ) : (
             <Table>
               <thead>
-                <tr>
+                <tr role="row">
                   <Th>Domain</Th>
                   <Th>Status</Th>
                   <Th>DNS</Th>
@@ -702,17 +716,17 @@ export function AppPage() {
                   const needsDns = row && row.dns_mode !== 'auto' && row.status !== 'ready'
                   return (
                     <Tr key={d}>
-                      <Td>
+                      <Td cell="title">
                         <span className="inline-flex items-center gap-2">
-                          <Globe className="size-3.5 text-muted" aria-hidden />
+                          <Globe className="size-3.5 shrink-0 text-muted" aria-hidden />
                           <Mono className="text-ink">{d}</Mono>
                         </span>
                       </Td>
-                      <Td>{row ? <DomainStatusBadge status={row.status} /> : doms.data ? <Badge>not set up</Badge> : null}</Td>
-                      <Td className="text-[13px] text-muted">
+                      <Td cell="status">{row ? <DomainStatusBadge status={row.status} /> : doms.data ? <Badge>not set up</Badge> : null}</Td>
+                      <Td label="DNS" className="text-[13px] text-muted">
                         {row ? (row.dns_mode === 'auto' ? 'Cloudflare (automatic)' : row.dns_mode === 'manual' ? 'Manual' : 'Not decided') : '—'}
                       </Td>
-                      <Td className="text-right">
+                      <Td cell="actions" className="text-right">
                         {row ? (
                           <Button size="sm" variant={needsDns ? 'primary' : 'ghost'} asChild>
                             <Link to="/domains/$domain" params={{ domain: d }}>

@@ -7,7 +7,7 @@ import { get, patch, qs } from '@/lib/api'
 import { useIsAdmin, useMe } from '@/lib/session'
 import { inviteUser, passwordLink } from '@/lib/secrets'
 import type { AuditEntry, Role, Setting, User } from '@/lib/types'
-import { dateTime, dateTimeFull, days, relative } from '@/lib/format'
+import { dateTime, dateTimeFull, days, number, relative } from '@/lib/format'
 import { localToRFC3339 } from '@/lib/time'
 import { PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
@@ -19,7 +19,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
-import { Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
+import { Address, Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, ReadError, Skeleton } from '@/components/ui/misc'
 
 export function SettingsPage() {
   const search = useSearch({ from: '/app/settings' })
@@ -103,7 +103,7 @@ function SettingRow({ s, hashDays }: { s: Setting; hashDays?: number }) {
     void save(isDays ? n : v)
   }
   return (
-    <li className="grid gap-3 px-4 py-4 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+    <li className="grid grid-cols-1 gap-3 px-4 py-4 md:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
       <div className="min-w-0">
         <p className="flex flex-wrap items-center gap-2 font-medium">
           {text.label} <SourceBadge s={s} />
@@ -120,7 +120,7 @@ function SettingRow({ s, hashDays }: { s: Setting; hashDays?: number }) {
           </p>
         )}
         <p className="mt-1 text-[12.5px] text-muted">
-          Environment value: <Mono>{isDays ? `${s.env_value} days` : modeLabel[s.env_value] ?? s.env_value}</Mono>
+          Environment value: <Mono>{isDays ? `${number(Number(s.env_value))} days` : modeLabel[s.env_value] ?? s.env_value}</Mono>
           {s.source === 'db' && s.updated_at && <> · changed here {relative(s.updated_at)}</>}
         </p>
       </div>
@@ -169,7 +169,7 @@ function SettingRow({ s, hashDays }: { s: Setting; hashDays?: number }) {
         </div>
         {isDays && (
           <p className={valid ? 'text-[12.5px] text-muted' : 'text-[12.5px] text-rose'}>
-            Allowed: {s.min} to {s.max} days ({days(s.min ?? 1)} to {days(s.max ?? 1)}).
+            Allowed: {number(s.min ?? 1)} to {number(s.max ?? 1)} days ({days(s.min ?? 1)} to {days(s.max ?? 1)}).
           </p>
         )}
         <ErrorNote error={err} />
@@ -183,7 +183,7 @@ function SettingRow({ s, hashDays }: { s: Setting; hashDays?: number }) {
       >
         <p className="text-ink-2">
           The value set here is removed and{' '}
-          <Mono className="text-ink">{isDays ? `${s.env_value} days` : modeLabel[s.env_value] ?? s.env_value}</Mono> applies again from the
+          <Mono className="text-ink">{isDays ? `${number(Number(s.env_value))} days` : modeLabel[s.env_value] ?? s.env_value}</Mono> applies again from the
           next run of the retention job.
         </p>
       </Confirm>
@@ -209,11 +209,8 @@ function Retention() {
           title="Retention periods"
           description={`Values set here override the environment (OPENOUTBOX_RETENTION_*); the job reads them at its next hourly run.${isAdmin ? '' : ' Read only.'}`}
         />
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <div className="space-y-3 p-4">
             <Skeleton className="h-16" />
             <Skeleton className="h-16" />
@@ -253,18 +250,15 @@ function UsersPanel() {
           </Button>
         }
       />
-      {q.isError ? (
-        <div className="p-4">
-          <ErrorNote error={q.error} />
-        </div>
-      ) : !q.data ? (
-        <TableSkeleton columns={[{ label: 'User', bar: 'w-32', sub: 'w-40' }, { label: 'Role', shape: 'badge' }, { label: 'Sign-in' }, { label: 'Last sign-in' }, { label: '' }]} />
+      <ReadError q={q} />
+      {q.isLoadingError ? null : !q.data ? (
+        <TableSkeleton columns={[{ label: 'User', cell: 'title', bar: 'w-32', sub: 'w-40' }, { label: 'Role', shape: 'badge' }, { label: 'Sign-in' }, { label: 'Last sign-in' }, { label: '', cell: 'actions' }]} />
       ) : q.data.length === 0 ? (
         <Empty icon={<Users />} title="No users" />
       ) : (
         <Table>
           <thead>
-            <tr>
+            <tr role="row">
               <Th>User</Th>
               <Th>Role</Th>
               <Th>Sign-in</Th>
@@ -277,7 +271,7 @@ function UsersPanel() {
               const self = u.id === me.user.id
               return (
                 <Tr key={u.id} className={u.disabled_at ? 'opacity-60' : undefined}>
-                  <Td>
+                  <Td cell="title">
                     <span className="font-medium">{u.name || u.email}</span>
                     {self && <Badge className="ml-2">you</Badge>}
                     {u.disabled_at && (
@@ -285,9 +279,13 @@ function UsersPanel() {
                         disabled
                       </Badge>
                     )}
-                    {u.name && <div className="text-[12.5px] text-muted">{u.email}</div>}
+                    {u.name && (
+                      <div className="text-[12.5px] text-muted">
+                        <Address>{u.email}</Address>
+                      </div>
+                    )}
                   </Td>
-                  <Td>
+                  <Td label="Role">
                     {self || u.disabled_at ? (
                       <RoleBadge role={u.role} />
                     ) : (
@@ -305,13 +303,13 @@ function UsersPanel() {
                       </div>
                     )}
                   </Td>
-                  <Td className="text-[13px] text-ink-2">
+                  <Td label="Sign-in" className="text-[13px] text-ink-2">
                     {u.sso ? 'Single sign-on' : u.has_password ? 'Password' : <span className="text-amber">Not set up yet</span>}
                   </Td>
-                  <Td className="whitespace-nowrap text-muted">{u.last_login_at ? relative(u.last_login_at) : 'never'}</Td>
-                  <Td className="text-right whitespace-nowrap">
+                  <Td label="Last sign-in" className="whitespace-nowrap text-muted">{u.last_login_at ? relative(u.last_login_at) : 'never'}</Td>
+                  <Td cell="actions" className="text-right whitespace-nowrap">
                     {!self && (
-                      <>
+                      <div className="inline-flex">
                         {me.local_auth && !u.sso && !u.disabled_at && (
                           <Button size="sm" variant="ghost" onClick={() => setLinkFor(u)}>
                             <Link2 /> Password link
@@ -320,7 +318,7 @@ function UsersPanel() {
                         <Button size="sm" variant="ghost" className={u.disabled_at ? undefined : 'text-rose'} onClick={() => setToggling(u)}>
                           {u.disabled_at ? 'Enable' : 'Disable'}
                         </Button>
-                      </>
+                      </div>
                     )}
                   </Td>
                 </Tr>
@@ -551,7 +549,7 @@ function Audit() {
           e.preventDefault()
           setApplied(f)
         }}
-        className="grid gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[repeat(5,minmax(0,1fr))_auto]"
+        className="grid grid-cols-1 gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[repeat(5,minmax(0,1fr))_auto]"
         aria-label="Filter the audit log"
       >
         <Field label="Action">{(id) => <Input id={id} placeholder="app.update" value={f.action} onChange={(e) => setF({ ...f, action: e.target.value })} />}</Field>
@@ -572,19 +570,16 @@ function Audit() {
           <Button type="submit">Filter</Button>
         </div>
       </form>
-      {q.isError ? (
-        <div className="p-4">
-          <ErrorNote error={q.error} />
-        </div>
-      ) : !q.data ? (
-        <TableSkeleton columns={[{ label: 'When', bar: 'w-28' }, { label: 'Who', bar: 'w-32' }, { label: 'Action', bar: 'w-28' }, { label: 'Target', bar: 'w-32' }, { label: '' }]} />
+      <ReadError q={q} />
+      {q.isLoadingError ? null : !q.data ? (
+        <TableSkeleton columns={[{ label: 'When', bar: 'w-28' }, { label: 'Who', bar: 'w-32' }, { label: 'Action', cell: 'title', bar: 'w-28' }, { label: 'Target', bar: 'w-32' }, { label: '', cell: 'actions' }]} />
       ) : rows.length === 0 ? (
         <Empty icon={<ScrollText />} title="No entries match" />
       ) : (
         <>
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>When</Th>
                 <Th>Who</Th>
                 <Th>Action</Th>
@@ -598,8 +593,13 @@ function Audit() {
               ))}
             </tbody>
           </Table>
+          {q.isFetchNextPageError && (
+            <div className="border-t border-rule p-4">
+              <ErrorNote error={q.error} />
+            </div>
+          )}
           <div className="flex items-center justify-between border-t border-rule px-4 py-2.5 text-[13px] text-muted">
-            <span>{rows.length} shown</span>
+            <span>{number(rows.length)} shown</span>
             {q.hasNextPage ? (
               <Button size="sm" onClick={() => q.fetchNextPage()} loading={q.isFetchingNextPage}>
                 Load older
@@ -619,17 +619,19 @@ function AuditRow({ e, open, onToggle }: { e: AuditEntry; open: boolean; onToggl
   return (
     <>
       <Tr>
-        <Td className="whitespace-nowrap" >
+        <Td label="When" className="whitespace-nowrap">
           <span title={dateTimeFull(e.at)}>{dateTime(e.at)}</span>
         </Td>
-        <Td className="max-w-56 truncate">{e.actor}</Td>
-        <Td>
+        <Td label="Who" className="min-w-40 wrap-anywhere">
+          <Address>{e.actor}</Address>
+        </Td>
+        <Td cell="title" className="xl:min-w-52">
           <Mono className="text-ink">{e.action}</Mono>
         </Td>
-        <Td className="max-w-72 truncate">
+        <Td label="Target" className="min-w-40 wrap-anywhere">
           <Mono>{e.target || '—'}</Mono>
         </Td>
-        <Td className="text-right">
+        <Td cell="actions" className="text-right">
           {has && (
             <Button size="sm" variant="ghost" aria-expanded={open} onClick={onToggle}>
               {open ? 'Hide' : 'Changes'}
@@ -638,9 +640,9 @@ function AuditRow({ e, open, onToggle }: { e: AuditEntry; open: boolean; onToggl
         </Td>
       </Tr>
       {open && (
-        <tr>
-          <td colSpan={5} className="border-b border-rule bg-paper px-4 py-3">
-            <div className="grid gap-3 md:grid-cols-2">
+        <tr role="row" className="@max-2xl/table:block">
+          <td role="cell" colSpan={5} aria-colspan={5} className="border-b border-rule bg-paper px-4 py-3 @max-2xl/table:block">
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
                 <p className="mb-1 text-xs text-muted">Before</p>
                 <Json v={e.before} />

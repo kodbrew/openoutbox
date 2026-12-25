@@ -16,13 +16,13 @@ export function Tabs<V extends string>({
 }) {
   return (
     <T.Root value={value} onValueChange={(v) => onChange(v as V)}>
-      <T.List aria-label={label} className="mb-5 flex gap-1 overflow-x-auto overflow-y-hidden shadow-[inset_0_-1px_0_var(--rule)]">
+      <T.List aria-label={label} className="mb-5 flex gap-1 overflow-x-auto max-sm:gap-0 overflow-y-hidden shadow-[inset_0_-1px_0_var(--rule)]">
         {tabs.map((t) => (
           <T.Trigger
             key={t.value}
             value={t.value}
             className={cn(
-              'border-b-2 border-transparent px-3 py-2 text-[13.5px] whitespace-nowrap text-muted hover:text-ink',
+              'border-b-2 border-transparent px-3 py-2 text-[13.5px] whitespace-nowrap text-muted hover:text-ink touch:min-h-10 max-sm:px-1.5',
               'data-[state=active]:border-accent data-[state=active]:font-medium data-[state=active]:text-ink',
             )}
           >

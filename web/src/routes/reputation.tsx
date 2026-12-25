@@ -6,7 +6,7 @@ import { get, post, qs } from '@/lib/api'
 import { AdminOnly } from '@/lib/session'
 import { useReputation } from '@/lib/queries'
 import type { FeedbackEvent, FeedbackSummary, Suppression } from '@/lib/types'
-import { dateTime, number, percent, relative } from '@/lib/format'
+import { dateTime, number, percent, plural, relative } from '@/lib/format'
 import { localToRFC3339 } from '@/lib/time'
 import { PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
@@ -17,7 +17,7 @@ import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
-import { Badge, Empty, ErrorNote, Mono, Panel, PanelHeader } from '@/components/ui/misc'
+import { Address, Badge, Empty, Mono, Panel, PanelHeader, ReadError } from '@/components/ui/misc'
 
 export function ReputationPage() {
   const search = useSearch({ from: '/app/reputation' })
@@ -63,18 +63,15 @@ function Rates() {
               : undefined
           }
         />
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <TableSkeleton
             columns={[
-              { label: 'Application', bar: 'w-24' },
+              { label: 'Application', cell: 'title', bar: 'w-24' },
+              { label: 'State', cell: 'status', shape: 'badge' },
               { label: 'Sent', bar: 'w-12' },
               { label: 'Bounce rate', bar: 'w-36' },
               { label: 'Complaint rate', bar: 'w-36' },
-              { label: 'State', shape: 'badge' },
             ]}
           />
         ) : q.data.apps.length === 0 ? (
@@ -82,12 +79,12 @@ function Rates() {
         ) : (
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Application</Th>
+                <Th>State</Th>
                 <Th className="text-right">Sent</Th>
                 <Th>Bounce rate</Th>
                 <Th>Complaint rate</Th>
-                <Th>State</Th>
               </tr>
             </thead>
             <tbody>
@@ -95,33 +92,12 @@ function Rates() {
                 const judged = r.sent >= t!.min_sent
                 return (
                   <Tr key={r.app}>
-                    <Td>
-                      <Link to="/apps/$slug" params={{ slug: r.app }} className="font-medium hover:underline">
+                    <Td cell="title">
+                      <Link to="/apps/$slug" params={{ slug: r.app }} className="tap touch:inline-block font-medium hover:underline">
                         {r.app}
                       </Link>
                     </Td>
-                    <Td className="text-right tabular">{number(r.sent)}</Td>
-                    <Td>
-                      <div className="flex items-center gap-3">
-                        <span className="w-14 text-right tabular">{percent(r.bounce_rate)}</span>
-                        <RateMeter rate={r.bounce_rate} resume={t!.bounce_resume} stop={t!.bounce_stop} judged={judged} label={`Bounce rate of ${r.app}`} />
-                      </div>
-                      <span className="text-[12px] text-muted">{number(r.bounced)} bounced</span>
-                    </Td>
-                    <Td>
-                      <div className="flex items-center gap-3">
-                        <span className="w-14 text-right tabular">{percent(r.complaint_rate)}</span>
-                        <RateMeter
-                          rate={r.complaint_rate}
-                          resume={t!.complaint_resume}
-                          stop={t!.complaint_stop}
-                          judged={judged}
-                          label={`Complaint rate of ${r.app}`}
-                        />
-                      </div>
-                      <span className="text-[12px] text-muted">{number(r.complained)} complaints</span>
-                    </Td>
-                    <Td>
+                    <Td cell="status" className="min-w-48">
                       {r.paused ? (
                         <Badge tone="rose">
                           <ShieldAlert /> stopped {relative(r.paused_at)}
@@ -138,16 +114,41 @@ function Rates() {
                           {r.snapshot ? (
                             <>
                               Stopped{r.paused_at ? ` on ${dateTime(r.paused_at)}` : ''} at {snapshotRate(r.reason, r.snapshot)}. The
-                              rates beside it are the last 24 hours now.
+                              rates in this row are for the last 24 hours.
                             </>
                           ) : (
                             <>
-                              Stopped{r.paused_at ? ` ${relative(r.paused_at)}` : ''} because {stopReason(r.reason, t)}. The rates beside it
-                              are the last 24 hours now.
+                              Stopped{r.paused_at ? ` ${relative(r.paused_at)}` : ''} because {stopReason(r.reason, t)}. The rates in this
+                              row are for the last 24 hours.
                             </>
                           )}
                         </div>
                       )}
+                    </Td>
+                    <Td label="Sent" className="text-right tabular">{number(r.sent)}</Td>
+                    <Td label="Bounce rate">
+                      <div className="flex items-center gap-3">
+                        <span className="w-14 text-right tabular">{percent(r.bounce_rate)}</span>
+                        <div className="min-w-36 @max-2xl/table:min-w-24">
+                          <RateMeter rate={r.bounce_rate} resume={t!.bounce_resume} stop={t!.bounce_stop} judged={judged} label={`Bounce rate of ${r.app}`} />
+                        </div>
+                      </div>
+                      <span className="text-[12px] text-muted">{number(r.bounced)} bounced</span>
+                    </Td>
+                    <Td label="Complaint rate">
+                      <div className="flex items-center gap-3">
+                        <span className="w-14 text-right tabular">{percent(r.complaint_rate)}</span>
+                        <div className="min-w-36 @max-2xl/table:min-w-24">
+                          <RateMeter
+                            rate={r.complaint_rate}
+                            resume={t!.complaint_resume}
+                            stop={t!.complaint_stop}
+                            judged={judged}
+                            label={`Complaint rate of ${r.app}`}
+                          />
+                        </div>
+                      </div>
+                      <span className="text-[12px] text-muted">{plural(r.complained, 'complaint')}</span>
                     </Td>
                   </Tr>
                 )
@@ -178,18 +179,15 @@ function Rates() {
             </div>
           }
         />
-        {sum.isError ? (
-          <div className="p-4">
-            <ErrorNote error={sum.error} />
-          </div>
-        ) : !sum.data ? (
-          <TableSkeleton columns={[{ label: 'Domain', bar: 'w-32' }, { label: 'Bounces' }, { label: 'Complaints' }, { label: 'Suppressed' }]} rows={3} />
+        <ReadError q={sum} />
+        {sum.isLoadingError ? null : !sum.data ? (
+          <TableSkeleton columns={[{ label: 'Sender domain', cell: 'title', bar: 'w-32' }, { label: 'Bounces', className: 'text-right' }, { label: 'Complaints', className: 'text-right' }, { label: 'Suppressed addresses' }]} rows={3} />
         ) : sum.data.domains.length === 0 ? (
           <p className="px-4 py-4 text-[13px] text-muted">No bounces, complaints or suppressions in this period.</p>
         ) : (
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Sender domain</Th>
                 <Th className="text-right">Bounces</Th>
                 <Th className="text-right">Complaints</Th>
@@ -199,12 +197,14 @@ function Rates() {
             <tbody>
               {sum.data.domains.map((d) => (
                 <Tr key={d.sender_domain}>
-                  <Td>
-                    <Mono className="text-ink">{d.sender_domain}</Mono>
+                  <Td cell="title">
+                    <Mono className="text-ink">
+                      <Address>{d.sender_domain}</Address>
+                    </Mono>
                   </Td>
-                  <Td className="text-right tabular">{number(d.bounces)}</Td>
-                  <Td className="text-right tabular">{number(d.complaints)}</Td>
-                  <Td>
+                  <Td label="Bounces" className="text-right tabular">{number(d.bounces)}</Td>
+                  <Td label="Complaints" className="text-right tabular">{number(d.complaints)}</Td>
+                  <Td label="Suppressed addresses">
                     <div className="flex flex-wrap gap-1">
                       {Object.entries(d.suppressions ?? {}).map(([reason, n]) => (
                         <Badge key={reason} tone={reason === 'complaint' ? 'rose' : reason === 'bounce' ? 'amber' : 'neutral'}>
@@ -266,7 +266,7 @@ function Events() {
   }
   return (
     <Panel>
-      <form onSubmit={submit} className="grid gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[10rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]" aria-label="Filter events">
+      <form onSubmit={submit} className="grid grid-cols-1 gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[10rem_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]" aria-label="Filter events">
         <Field label="Type">
           {(id) => (
             <Select
@@ -290,19 +290,19 @@ function Events() {
           <Button type="submit">Filter</Button>
         </div>
       </form>
-      {q.isError ? (
-        <div className="p-4">
-          <ErrorNote error={q.error} />
-        </div>
+      <ReadError q={q} />
+      {q.isLoadingError ? (
+        // Another page could not be read: the way back stays.
+        offset > 0 && <Pager offset={offset} count={0} onChange={setOffset} />
       ) : !q.data ? (
-        <TableSkeleton columns={[{ label: 'When', bar: 'w-24' }, { label: 'Type', shape: 'badge' }, { label: 'Application' }, { label: 'Sender domain' }, { label: 'Detail', bar: 'w-48' }]} />
+        <TableSkeleton columns={[{ label: 'When', bar: 'w-24' }, { label: 'Type', cell: 'status', shape: 'badge' }, { label: 'Application', cell: 'title' }, { label: 'Sender domain' }, { label: 'Detail', bar: 'w-48' }, { cell: 'actions', bar: 'w-16' }]} />
       ) : q.data.events.length === 0 ? (
         <Empty icon={<ShieldCheck />} title="No bounces or complaints match" />
       ) : (
         <>
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>When</Th>
                 <Th>Type</Th>
                 <Th>Application</Th>
@@ -314,17 +314,19 @@ function Events() {
             <tbody>
               {q.data.events.map((e) => (
                 <Tr key={e.id}>
-                  <Td className="whitespace-nowrap">{dateTime(e.occurred_at)}</Td>
-                  <Td>
+                  <Td label="When" className="whitespace-nowrap">{dateTime(e.occurred_at)}</Td>
+                  <Td cell="status">
                     <Badge tone={e.type === 'complained' ? 'rose' : 'amber'}>{e.type === 'complained' ? 'complaint' : 'bounce'}</Badge>
                   </Td>
-                  <Td>{e.app}</Td>
-                  <Td>
-                    <Mono className="whitespace-nowrap">{e.sender_domain}</Mono>
+                  <Td cell="title">{e.app}</Td>
+                  <Td label="Sender domain" className="min-w-36 wrap-anywhere">
+                    <Mono>
+                      <Address>{e.sender_domain}</Address>
+                    </Mono>
                   </Td>
-                  <Td className="font-mono text-[12.5px] text-ink-2">{e.detail || '—'}</Td>
-                  <Td className="text-right">
-                    <Link to="/messages/$id" params={{ id: e.message_id }} className="text-[13px] whitespace-nowrap text-accent hover:underline">
+                  <Td label="Detail" className="min-w-36 font-mono text-[12.5px] text-ink-2 wrap-anywhere">{e.detail || '—'}</Td>
+                  <Td cell="actions" className="text-right">
+                    <Link to="/messages/$id" params={{ id: e.message_id }} className="tap touch:inline-block text-[13px] whitespace-nowrap text-accent hover:underline">
                       Message →
                     </Link>
                   </Td>
@@ -365,7 +367,7 @@ function Suppressions() {
   }
   return (
     <Panel>
-      <form onSubmit={submit} className="grid gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10rem_auto]" aria-label="Search suppressions">
+      <form onSubmit={submit} className="grid grid-cols-1 gap-3 border-b border-rule p-4 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10rem_auto]" aria-label="Search suppressions">
         <Field label="Address" hint="An exact address; matched by its keyed hash.">
           {(id) => <Input id={id} type="email" placeholder="name@example.com" value={f.address} onChange={(e) => setF({ ...f, address: e.target.value })} />}
         </Field>
@@ -397,12 +399,12 @@ function Suppressions() {
           </AdminOnly>
         </div>
       </form>
-      {q.isError ? (
-        <div className="p-4">
-          <ErrorNote error={q.error} />
-        </div>
+      <ReadError q={q} />
+      {q.isLoadingError ? (
+        // Another page could not be read: the way back stays.
+        offset > 0 && <Pager offset={offset} count={0} onChange={setOffset} />
       ) : !q.data ? (
-        <TableSkeleton columns={[{ label: 'Address', bar: 'w-32' }, { label: 'Sender domain' }, { label: 'Reason', shape: 'badge' }, { label: 'Since' }, { label: 'Ends' }]} />
+        <TableSkeleton columns={[{ label: 'Address', cell: 'title', bar: 'w-32' }, { label: 'Reason', cell: 'status', shape: 'badge' }, { label: 'Sender domain' }, { label: 'Since' }, { label: 'Last event' }, { label: 'Ends' }, { cell: 'actions', bar: 'none' }]} />
       ) : q.data.suppressions.length === 0 ? (
         <Empty icon={<ShieldCheck />} title="No suppressions match">
           An address is suppressed after a hard bounce or a complaint, per sender domain.
@@ -411,10 +413,10 @@ function Suppressions() {
         <>
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Address</Th>
-                <Th>Sender domain</Th>
                 <Th>Reason</Th>
+                <Th>Sender domain</Th>
                 <Th>Since</Th>
                 <Th>Last event</Th>
                 <Th>Ends</Th>
@@ -424,19 +426,23 @@ function Suppressions() {
             <tbody>
               {q.data.suppressions.map((s, i) => (
                 <Tr key={s.sender_domain + s.masked + i}>
-                  <Td>
-                    <Mono className="text-ink">{s.masked}</Mono>
+                  <Td cell="title">
+                    <Mono className="text-ink">
+                      <Address>{s.masked}</Address>
+                    </Mono>
                   </Td>
-                  <Td>
-                    <Mono className="whitespace-nowrap">{s.sender_domain}</Mono>
-                  </Td>
-                  <Td>
+                  <Td cell="status">
                     <Badge tone={s.reason === 'complaint' ? 'rose' : s.reason === 'bounce' ? 'amber' : 'neutral'}>{s.reason}</Badge>
                   </Td>
-                  <Td className="whitespace-nowrap">{dateTime(s.created_at)}</Td>
-                  <Td className="whitespace-nowrap text-muted">{relative(s.last_at)}</Td>
-                  <Td className="whitespace-nowrap text-muted">{s.expires_at ? dateTime(s.expires_at) : 'permanent'}</Td>
-                  <Td className="text-right">
+                  <Td label="Sender domain" className="min-w-36 wrap-anywhere">
+                    <Mono>
+                      <Address>{s.sender_domain}</Address>
+                    </Mono>
+                  </Td>
+                  <Td label="Since" className="xl:whitespace-nowrap">{dateTime(s.created_at)}</Td>
+                  <Td label="Last event" className="text-muted xl:whitespace-nowrap">{relative(s.last_at)}</Td>
+                  <Td label="Ends" className="text-muted xl:whitespace-nowrap">{s.expires_at ? dateTime(s.expires_at) : 'permanent'}</Td>
+                  <Td cell="actions" className="text-right">
                     <AdminOnly>
                       <Button
                         size="icon"

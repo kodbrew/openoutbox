@@ -50,7 +50,7 @@ export function resumeRule(reason: string, t?: Thresholds): string {
 /** The gate's rule for the reputation panel. */
 export function gateRule(t: Thresholds): string {
   return (
-    `Live mail only. An application with at least ${t.min_sent} sent messages in 24 hours is stopped when its bounce ` +
+    `Live mail only. An application with at least ${number(t.min_sent)} sent messages in 24 hours is stopped when its bounce ` +
     `rate is over ${percent(t.bounce_stop)} or its complaint rate over ${percent(t.complaint_stop)}. A stop lifts by ` +
     `itself after at least ${duration(t.min_paused_minutes)}, once the rates are back under those lines and two hourly ` +
     `windows were under the resume lines (${percent(t.bounce_resume)} bounces, ${percent(t.complaint_resume)} ` +

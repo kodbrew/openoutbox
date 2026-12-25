@@ -111,7 +111,7 @@ export function LoginPage() {
   }
 
   return (
-    <div className="grid min-h-dvh lg:grid-cols-[minmax(420px,1fr)_1.1fr]">
+    <div className="grid grid-cols-1 min-h-dvh lg:grid-cols-[minmax(420px,1fr)_1.1fr]">
       <div className="flex flex-col px-6 py-8 sm:px-12">
         <Logo suffix="admin" />
         <main className="my-auto w-full max-w-sm py-12">
@@ -121,7 +121,7 @@ export function LoginPage() {
             {error && <ErrorNote error={error} />}
             {cfg.isError && <ErrorNote error={cfg.error} />}
             {cfg.data?.oidc && (
-              <Button asChild variant={cfg.data.local ? 'secondary' : 'primary'} className="w-full justify-center">
+              <Button asChild variant={cfg.data.local ? 'secondary' : 'primary'} className="h-auto min-h-9 w-full justify-center py-1.5 text-center whitespace-normal touch:h-auto touch:min-h-10">
                 <a href={`/admin/auth/oidc/start?return=${encodeURIComponent('/admin' + ret)}`}>
                   <KeyRound /> {cfg.data.oidc_label || 'Single sign-on'}
                 </a>
@@ -209,7 +209,7 @@ export function SetupPage() {
   }
 
   return (
-    <div className="grid min-h-dvh place-items-center px-6 py-10">
+    <div className="grid grid-cols-1 min-h-dvh place-items-center px-6 py-10">
       <main className="w-full max-w-sm">
         <Logo suffix="admin" />
         {info.isError || token === '' ? (

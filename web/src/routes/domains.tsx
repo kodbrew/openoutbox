@@ -7,7 +7,7 @@ import { put, seg } from '@/lib/api'
 import { AdminOnly, useIsAdmin } from '@/lib/session'
 import { useApps, useDomains, domainOf } from '@/lib/queries'
 import type { Domain, DomainDns, DomainStatus } from '@/lib/types'
-import { dateTime, relative } from '@/lib/format'
+import { dateTime, plural, relative } from '@/lib/format'
 import { BackLink, PageHeader } from '@/components/shell'
 import { Table, TableSkeleton, Td, Th, Tr } from '@/components/table'
 import { DnsCard, dnsKey, useDomainDns } from '@/components/dns-card'
@@ -21,10 +21,11 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Empty, ErrorNote, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
+import { Address, Badge, Clamp, Empty, ErrorNote, Note, Panel, PanelHeader, ReadError, Skeleton } from '@/components/ui/misc'
 
 /** A domain's status detail in plain words. */
-export function explainDetail(detail: string): string {
+/** brief: the reason alone, for a list; what to do about it is on the domain's page. */
+export function explainDetail(detail: string, brief = false): string {
   if (!detail) return ''
   const [code, arg] = detail.split(/:(.*)/s)
   switch (code) {
@@ -41,7 +42,10 @@ export function explainDetail(detail: string): string {
     case 'verification_pending':
       return 'Waiting for SES to verify the domain'
     case 'mail_from_rejects':
-      return 'SES refuses to send until the custom MAIL FROM succeeds: its setting says REJECT_MESSAGE. Publish its MX record, or change the MAIL FROM behavior in SES to "use default MAIL FROM" (USE_DEFAULT_VALUE)'
+      return (
+        'SES refuses to send until the custom MAIL FROM succeeds' +
+        (brief ? '' : ': its setting says REJECT_MESSAGE. Publish its MX record, or change the MAIL FROM behavior in SES to "use default MAIL FROM" (USE_DEFAULT_VALUE)')
+      )
     case 'identity_missing':
       return 'SES has no identity for this domain or a parent domain, and OpenOutbox creates none for a domain it only checks'
     case 'not_in_cloudflare':
@@ -93,7 +97,7 @@ export function DomainsPage() {
           tone="amber"
           icon={<TriangleAlert />}
           className="mb-5"
-          title={needing.length === 1 ? '1 domain needs DNS records' : `${needing.length} domains need DNS records`}
+          title={`${plural(needing.length, 'domain needs', 'domains need')} DNS records`}
           action={
             needing.length === 1 ? (
               <Button size="sm" variant="primary" asChild>
@@ -108,17 +112,15 @@ export function DomainsPage() {
         </Note>
       )}
       <Panel>
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <TableSkeleton
             columns={[
-              { label: 'Domain', bar: 'w-36' },
-              { label: 'Status', shape: 'badge' },
+              { label: 'Domain', cell: 'title', bar: 'w-36' },
+              { label: 'Status', cell: 'status', shape: 'badge' },
               { label: 'DNS', bar: 'w-16' },
               { label: 'Detail', bar: 'w-40' },
+              { label: 'Used by', bar: 'w-20' },
               { label: 'Checked', bar: 'w-16' },
             ]}
           />
@@ -129,7 +131,7 @@ export function DomainsPage() {
         ) : (
           <Table>
             <thead>
-              <tr>
+              <tr role="row">
                 <Th>Domain</Th>
                 <Th>Status</Th>
                 <Th>DNS</Th>
@@ -141,27 +143,27 @@ export function DomainsPage() {
             <tbody>
               {q.data.map((d) => (
                 <Tr key={d.domain} onClick={() => navigate({ to: '/domains/$domain', params: { domain: d.domain } })}>
-                  <Td>
-                    <Link to="/domains/$domain" params={{ domain: d.domain }} className="font-mono text-[13px] font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
-                      {d.domain}
+                  <Td cell="title">
+                    <Link to="/domains/$domain" params={{ domain: d.domain }} className="tap touch:inline-block font-mono text-[13px] font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
+                      <Address>{d.domain}</Address>
                     </Link>
                   </Td>
-                  <Td>
+                  <Td cell="status">
                     <DomainStatusBadge status={d.status} />
                   </Td>
-                  <Td className="whitespace-nowrap">
-                    {modeLabel(d.dns_mode)}
-                    {d.dns_mode !== 'auto' && d.status !== 'ready' && d.status !== 'external' && (
-                      <Badge tone="amber" className="ml-2">
-                        DNS needed
-                      </Badge>
-                    )}
+                  <Td label="DNS">
+                    <div className="flex flex-wrap gap-x-2 gap-y-1 @5xl/table:flex-nowrap">
+                      <span className="whitespace-nowrap">{modeLabel(d.dns_mode)}</span>
+                      {d.dns_mode !== 'auto' && d.status !== 'ready' && d.status !== 'external' && <Badge tone="amber">DNS needed</Badge>}
+                    </div>
                   </Td>
-                  <Td className="max-w-80 text-[13px] text-muted">
-                    <span className="line-clamp-2">{explainDetail(d.detail) || (d.status === 'ready' ? `Ready since ${relative(d.ready_since)}` : '')}</span>
+                  <Td label="Detail" className="min-w-44 text-[13px] text-muted wrap-anywhere">
+                    {(d.detail || d.status === 'ready') && <Clamp className="line-clamp-3">{explainDetail(d.detail, true) || `Ready since ${relative(d.ready_since)}`}</Clamp>}
                   </Td>
-                  <Td className="text-[13px] text-ink-2">{usedBy(d.domain).join(', ') || <span className="text-muted">—</span>}</Td>
-                  <Td className="whitespace-nowrap text-muted">{relative(d.checked_at)}</Td>
+                  <Td label="Used by" className="min-w-32 @5xl/table:min-w-44 text-[13px] text-ink-2 wrap-anywhere">
+                    <Clamp>{usedBy(d.domain).join(', ') || <span className="text-muted">—</span>}</Clamp>
+                  </Td>
+                  <Td label="Checked" className="whitespace-nowrap text-muted">{relative(d.checked_at)}</Td>
                 </Tr>
               ))}
             </tbody>
@@ -277,7 +279,7 @@ export function DomainPage() {
           </>
         }
       />
-      {q.isError && <ErrorNote error={q.error} />}
+      <ReadError q={q} className="p-0 pb-5" />
       {q.data && !d && <ErrorNote error="There is no domain with this name." />}
       {search.new && d && (
         <Note icon={<Globe />} className="mb-5" title={`${domain} was added`}>
@@ -288,7 +290,7 @@ export function DomainPage() {
               : 'Publish the records below at your DNS provider. The DKIM records appear after the first check, usually within a minute.'}
         </Note>
       )}
-      <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[minmax(0,1fr)_300px]">
         <div className="min-w-0 space-y-5">
           {d ? <DnsCard domain={domain} highlight={search.new || manualNotReady} /> : !q.data ? <Skeleton className="h-64" /> : null}
           {d && apps.data && <PurposeAdvice d={d} apps={apps.data} />}
@@ -311,7 +313,7 @@ export function DomainPage() {
                 <dt className="flex items-center justify-between text-xs text-muted">
                   Purpose
                   <AdminOnly>
-                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5" onClick={() => setPurposeOpen(true)}>
+                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5 touch:my-0" onClick={() => setPurposeOpen(true)}>
                       <Pencil /> Change
                     </Button>
                   </AdminOnly>
@@ -331,7 +333,7 @@ export function DomainPage() {
                 <dt className="flex items-center justify-between text-xs text-muted">
                   MAIL FROM domain
                   <AdminOnly>
-                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5" onClick={() => setMailFromOpen(true)}>
+                    <Button size="sm" variant="ghost" className="-my-1 h-6 px-1.5 touch:my-0" onClick={() => setMailFromOpen(true)}>
                       <Pencil /> Change
                     </Button>
                   </AdminOnly>
@@ -351,7 +353,7 @@ export function DomainPage() {
                     <span className="text-muted">No application has a sender rule for it.</span>
                   ) : (
                     users.map((a) => (
-                      <Link key={a.slug} to="/apps/$slug" params={{ slug: a.slug }} className="mr-2 text-accent hover:underline">
+                      <Link key={a.slug} to="/apps/$slug" params={{ slug: a.slug }} className="mr-2 text-accent hover:underline touch:inline-block touch:py-2.5">
                         {a.name || a.slug}
                       </Link>
                     ))

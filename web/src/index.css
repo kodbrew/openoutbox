@@ -5,6 +5,33 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* A phone, or any screen used with a finger: controls are at least 40 px high and fields have 16 px text (iOS zooms the
+ * page when a smaller field gets the focus). With a mouse on a wide screen nothing changes. */
+@custom-variant touch {
+  @media (width < 40rem), (pointer: coarse) {
+    @slot;
+  }
+}
+
+/* A screen too low for a dialog with a scrolling middle: a phone on its side, or with its keyboard open. */
+@custom-variant short (@media (height < 30rem));
+
+/* A 40 px high area to tap around a small link or button, without changing its size. */
+@utility tap {
+  @variant touch {
+    position: relative;
+    z-index: 1;
+    &::after {
+      content: '';
+      position: absolute;
+      inset-inline: 0;
+      top: 50%;
+      height: 2.5rem;
+      transform: translateY(-50%);
+    }
+  }
+}
+
 /*
  * OpenOutbox admin tokens (same structure as the OpenConsentry panel).
  * Ink: text and quiet controls. Paper: the page; Sheet: panels.
@@ -91,6 +118,12 @@
     @apply bg-paper text-ink font-sans antialiased;
     font-size: 14px;
     line-height: 1.5;
+    /* A long address, domain or id wraps instead of running out of its box. Column widths do not change. */
+    overflow-wrap: break-word;
+  }
+  /* A browser never makes a fieldset narrower than its longest word. */
+  fieldset {
+    min-width: 0;
   }
   :focus-visible {
     outline: 2px solid var(--focus);
