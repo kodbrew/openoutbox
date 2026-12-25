@@ -18,7 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Clamp, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Segmented, Skeleton } from '@/components/ui/misc'
+import { Address, Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, ReadError, Segmented, Skeleton } from '@/components/ui/misc'
 
 export interface MessageSearch {
   app?: string
@@ -148,11 +148,8 @@ export function MessagesPage() {
         </form>
       </Panel>
       <Panel>
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <TableSkeleton
             rows={8}
             columns={[
@@ -171,7 +168,7 @@ export function MessagesPage() {
           </Empty>
         ) : (
           <>
-            <Table>
+            <Table className="@2xl/table:[&_:is(th,td)+:is(th,td)]:px-3">
               <thead>
                 <tr role="row">
                   <Th>Created</Th>
@@ -196,9 +193,9 @@ export function MessagesPage() {
                       {isAdmin ? (
                         <Td label="Created" className="whitespace-nowrap">{dateTime(m.created_at)}</Td>
                       ) : (
-                        <Td cell="title" className="whitespace-nowrap">{link(dateTime(m.created_at))}</Td>
+                        <Td cell="title" className="min-w-0 whitespace-nowrap">{link(dateTime(m.created_at))}</Td>
                       )}
-                      <Td cell="status">
+                      <Td cell="status" className="@5xl/table:min-w-48">
                         <div className="flex flex-wrap gap-1">
                           <MessageStatusBadge status={m.status} />
                           {m.mode === 'test' && <Badge>test</Badge>}
@@ -211,10 +208,10 @@ export function MessagesPage() {
                       </Td>
                       <SubjectCell m={m} link={link} />
                       <Td label="From" className="min-w-36 font-mono text-[12.5px] wrap-anywhere">
-                        <Clamp>{m.from}</Clamp>
+                        <Address>{m.from}</Address>
                       </Td>
                       <Td label="To" className="min-w-36 font-mono text-[12.5px] wrap-anywhere">
-                        {`*@${m.recipient_domain}`}
+                        <Address>{`*@${m.recipient_domain}`}</Address>
                         {m.recipient_count > 1 && <span className="font-sans text-muted"> +{number(m.recipient_count - 1)}</span>}
                       </Td>
                       <Td label="Priority" className="text-[13px] text-ink-2">{priorityLabel[m.priority] ?? m.priority}</Td>
@@ -223,6 +220,11 @@ export function MessagesPage() {
                 })}
               </tbody>
             </Table>
+            {q.isFetchNextPageError && (
+              <div className="border-t border-rule p-4">
+                <ErrorNote error={q.error} />
+              </div>
+            )}
             <div className="flex items-center justify-between border-t border-rule px-4 py-2.5 text-[13px] text-muted">
               <span>{number(rows.length)} shown</span>
               {q.hasNextPage ? (
@@ -265,7 +267,8 @@ export function MessagePage() {
         description={<Mono>{id}</Mono>}
         actions={m && <MessageStatusBadge status={m.status} />}
       />
-      {q.isError ? (
+      {m && <ReadError q={q} className="p-0 pb-5" />}
+      {q.isLoadingError ? (
         <ErrorNote error={q.error instanceof ApiError && q.error.status === 404 ? 'There is no message with this id (it may be past its retention period).' : q.error} />
       ) : (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">

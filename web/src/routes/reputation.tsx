@@ -17,7 +17,7 @@ import { Button } from '@/components/ui/button'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
-import { Badge, Empty, ErrorNote, Mono, Panel, PanelHeader } from '@/components/ui/misc'
+import { Address, Badge, Empty, Mono, Panel, PanelHeader, ReadError } from '@/components/ui/misc'
 
 export function ReputationPage() {
   const search = useSearch({ from: '/app/reputation' })
@@ -63,11 +63,8 @@ function Rates() {
               : undefined
           }
         />
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <TableSkeleton
             columns={[
               { label: 'Application', cell: 'title', bar: 'w-24' },
@@ -182,11 +179,8 @@ function Rates() {
             </div>
           }
         />
-        {sum.isError ? (
-          <div className="p-4">
-            <ErrorNote error={sum.error} />
-          </div>
-        ) : !sum.data ? (
+        <ReadError q={sum} />
+        {sum.isLoadingError ? null : !sum.data ? (
           <TableSkeleton columns={[{ label: 'Sender domain', cell: 'title', bar: 'w-32' }, { label: 'Bounces', className: 'text-right' }, { label: 'Complaints', className: 'text-right' }, { label: 'Suppressed addresses' }]} rows={3} />
         ) : sum.data.domains.length === 0 ? (
           <p className="px-4 py-4 text-[13px] text-muted">No bounces, complaints or suppressions in this period.</p>
@@ -204,7 +198,9 @@ function Rates() {
               {sum.data.domains.map((d) => (
                 <Tr key={d.sender_domain}>
                   <Td cell="title">
-                    <Mono className="text-ink">{d.sender_domain}</Mono>
+                    <Mono className="text-ink">
+                      <Address>{d.sender_domain}</Address>
+                    </Mono>
                   </Td>
                   <Td label="Bounces" className="text-right tabular">{number(d.bounces)}</Td>
                   <Td label="Complaints" className="text-right tabular">{number(d.complaints)}</Td>
@@ -294,10 +290,10 @@ function Events() {
           <Button type="submit">Filter</Button>
         </div>
       </form>
-      {q.isError ? (
-        <div className="p-4">
-          <ErrorNote error={q.error} />
-        </div>
+      <ReadError q={q} />
+      {q.isLoadingError ? (
+        // Another page could not be read: the way back stays.
+        offset > 0 && <Pager offset={offset} count={0} onChange={setOffset} />
       ) : !q.data ? (
         <TableSkeleton columns={[{ label: 'When', bar: 'w-24' }, { label: 'Type', cell: 'status', shape: 'badge' }, { label: 'Application', cell: 'title' }, { label: 'Sender domain' }, { label: 'Detail', bar: 'w-48' }, { cell: 'actions', bar: 'w-16' }]} />
       ) : q.data.events.length === 0 ? (
@@ -324,7 +320,9 @@ function Events() {
                   </Td>
                   <Td cell="title">{e.app}</Td>
                   <Td label="Sender domain" className="min-w-36 wrap-anywhere">
-                    <Mono>{e.sender_domain}</Mono>
+                    <Mono>
+                      <Address>{e.sender_domain}</Address>
+                    </Mono>
                   </Td>
                   <Td label="Detail" className="min-w-36 font-mono text-[12.5px] text-ink-2 wrap-anywhere">{e.detail || '—'}</Td>
                   <Td cell="actions" className="text-right">
@@ -401,10 +399,10 @@ function Suppressions() {
           </AdminOnly>
         </div>
       </form>
-      {q.isError ? (
-        <div className="p-4">
-          <ErrorNote error={q.error} />
-        </div>
+      <ReadError q={q} />
+      {q.isLoadingError ? (
+        // Another page could not be read: the way back stays.
+        offset > 0 && <Pager offset={offset} count={0} onChange={setOffset} />
       ) : !q.data ? (
         <TableSkeleton columns={[{ label: 'Address', cell: 'title', bar: 'w-32' }, { label: 'Reason', cell: 'status', shape: 'badge' }, { label: 'Sender domain' }, { label: 'Since' }, { label: 'Last event' }, { label: 'Ends' }, { cell: 'actions', bar: 'none' }]} />
       ) : q.data.suppressions.length === 0 ? (
@@ -429,13 +427,17 @@ function Suppressions() {
               {q.data.suppressions.map((s, i) => (
                 <Tr key={s.sender_domain + s.masked + i}>
                   <Td cell="title">
-                    <Mono className="text-ink">{s.masked}</Mono>
+                    <Mono className="text-ink">
+                      <Address>{s.masked}</Address>
+                    </Mono>
                   </Td>
                   <Td cell="status">
                     <Badge tone={s.reason === 'complaint' ? 'rose' : s.reason === 'bounce' ? 'amber' : 'neutral'}>{s.reason}</Badge>
                   </Td>
                   <Td label="Sender domain" className="min-w-36 wrap-anywhere">
-                    <Mono>{s.sender_domain}</Mono>
+                    <Mono>
+                      <Address>{s.sender_domain}</Address>
+                    </Mono>
                   </Td>
                   <Td label="Since" className="xl:whitespace-nowrap">{dateTime(s.created_at)}</Td>
                   <Td label="Last event" className="text-muted xl:whitespace-nowrap">{relative(s.last_at)}</Td>

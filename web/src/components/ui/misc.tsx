@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, type ReactNode } from 'react'
 import { Tooltip as T } from 'radix-ui'
 import { cn } from '@/lib/utils'
 import { errorMessage } from '@/lib/api'
@@ -39,6 +39,28 @@ export function Mono({ children, className }: { children: ReactNode; className?:
  */
 export function Clamp({ children, className }: { children: ReactNode; className?: string }) {
   return <span className={cn('line-clamp-2 touch:line-clamp-none @max-2xl/table:line-clamp-none', className)}>{children}</span>
+}
+
+/** The parts of the usual addresses are not longer than this. */
+const USUAL_PART = 24
+
+/**
+ * An address (or a rule like *@example.com) or a domain where a line of it may not fit. It breaks before the "@"; a part
+ * breaks inside only when it is longer than usual, before a dot if it can. Copied or read by a screen reader it is the
+ * plain address: the parts are inline, because an inline block would put a space into the cell's name.
+ */
+export function Address({ children }: { children: string }) {
+  const at = children.lastIndexOf('@')
+  // "*@example.com" stays in one piece: a line for the "*" alone tells nothing.
+  const parts = at > 1 ? [children.slice(0, at), children.slice(at)] : [children]
+  return parts
+    .flatMap((p) => (p.length > USUAL_PART ? p.split(/(?=\.)/) : [p]))
+    .map((p, i) => (
+      <Fragment key={i}>
+        {i > 0 && <wbr />}
+        <span className={p.length > USUAL_PART ? undefined : 'whitespace-nowrap'}>{p}</span>
+      </Fragment>
+    ))
 }
 
 export function Tip({ content, children }: { content: ReactNode; children: ReactNode }) {
@@ -130,6 +152,19 @@ export function ErrorNote({ error, className }: { error: unknown; className?: st
     <p ref={ref} role="alert" className={cn('rounded-md border border-rose/30 bg-rose-wash px-3 py-2 text-[13px] text-rose', className)}>
       {errorMessage(error)}
     </p>
+  )
+}
+
+/**
+ * A read that failed, above what the page shows. What an earlier read brought stays on the page (rows, open forms), so a
+ * page leaves out its data only for `isLoadingError`. "Load older" shows its own error, beside the button.
+ */
+export function ReadError({ q, className }: { q: { data: unknown; isError: boolean; error: unknown; isFetchNextPageError?: boolean }; className?: string }) {
+  if (!q.isError || q.isFetchNextPageError) return null
+  return (
+    <div className={cn('p-4', className)}>
+      <ErrorNote error={q.data === undefined ? q.error : `This could not be read again and may be out of date: ${errorMessage(q.error)}`} />
+    </div>
   )
 }
 

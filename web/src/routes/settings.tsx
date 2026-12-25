@@ -19,7 +19,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
 import { Tabs } from '@/components/ui/tabs'
-import { Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
+import { Address, Badge, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, ReadError, Skeleton } from '@/components/ui/misc'
 
 export function SettingsPage() {
   const search = useSearch({ from: '/app/settings' })
@@ -209,11 +209,8 @@ function Retention() {
           title="Retention periods"
           description={`Values set here override the environment (OPENOUTBOX_RETENTION_*); the job reads them at its next hourly run.${isAdmin ? '' : ' Read only.'}`}
         />
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <div className="space-y-3 p-4">
             <Skeleton className="h-16" />
             <Skeleton className="h-16" />
@@ -253,11 +250,8 @@ function UsersPanel() {
           </Button>
         }
       />
-      {q.isError ? (
-        <div className="p-4">
-          <ErrorNote error={q.error} />
-        </div>
-      ) : !q.data ? (
+      <ReadError q={q} />
+      {q.isLoadingError ? null : !q.data ? (
         <TableSkeleton columns={[{ label: 'User', cell: 'title', bar: 'w-32', sub: 'w-40' }, { label: 'Role', shape: 'badge' }, { label: 'Sign-in' }, { label: 'Last sign-in' }, { label: '', cell: 'actions' }]} />
       ) : q.data.length === 0 ? (
         <Empty icon={<Users />} title="No users" />
@@ -285,7 +279,11 @@ function UsersPanel() {
                         disabled
                       </Badge>
                     )}
-                    {u.name && <div className="text-[12.5px] text-muted">{u.email}</div>}
+                    {u.name && (
+                      <div className="text-[12.5px] text-muted">
+                        <Address>{u.email}</Address>
+                      </div>
+                    )}
                   </Td>
                   <Td label="Role">
                     {self || u.disabled_at ? (
@@ -572,11 +570,8 @@ function Audit() {
           <Button type="submit">Filter</Button>
         </div>
       </form>
-      {q.isError ? (
-        <div className="p-4">
-          <ErrorNote error={q.error} />
-        </div>
-      ) : !q.data ? (
+      <ReadError q={q} />
+      {q.isLoadingError ? null : !q.data ? (
         <TableSkeleton columns={[{ label: 'When', bar: 'w-28' }, { label: 'Who', bar: 'w-32' }, { label: 'Action', cell: 'title', bar: 'w-28' }, { label: 'Target', bar: 'w-32' }, { label: '', cell: 'actions' }]} />
       ) : rows.length === 0 ? (
         <Empty icon={<ScrollText />} title="No entries match" />
@@ -598,6 +593,11 @@ function Audit() {
               ))}
             </tbody>
           </Table>
+          {q.isFetchNextPageError && (
+            <div className="border-t border-rule p-4">
+              <ErrorNote error={q.error} />
+            </div>
+          )}
           <div className="flex items-center justify-between border-t border-rule px-4 py-2.5 text-[13px] text-muted">
             <span>{number(rows.length)} shown</span>
             {q.hasNextPage ? (
@@ -622,7 +622,9 @@ function AuditRow({ e, open, onToggle }: { e: AuditEntry; open: boolean; onToggl
         <Td label="When" className="whitespace-nowrap">
           <span title={dateTimeFull(e.at)}>{dateTime(e.at)}</span>
         </Td>
-        <Td label="Who" className="min-w-40 wrap-anywhere">{e.actor}</Td>
+        <Td label="Who" className="min-w-40 wrap-anywhere">
+          <Address>{e.actor}</Address>
+        </Td>
         <Td cell="title" className="xl:min-w-52">
           <Mono className="text-ink">{e.action}</Mono>
         </Td>

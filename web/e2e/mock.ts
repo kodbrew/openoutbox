@@ -92,12 +92,19 @@ export interface Mock {
   missing: string[]
   /** Calls not answered yet. */
   pending: () => number
+  /**
+   * Ends every call that got no answer, and each that still comes. Without it WebKit sends them on when the page closes,
+   * to the server the panel is developed against.
+   */
+  close: () => Promise<void>
 }
 
 /** Answers every /admin/api call of the page in the browser; nothing reaches a server. */
 export async function mockApi(page: Page, o: MockOptions): Promise<Mock> {
   const missing: string[] = []
   let pending = 0
+  let closed = false
+  const held: Route[] = []
   const answer = (method: string, path: string, query: URLSearchParams): unknown => {
     const find = <T,>(m: Record<string, T>) => {
       for (const k of Object.keys(m)) {
@@ -120,9 +127,13 @@ export async function mockApi(page: Page, o: MockOptions): Promise<Mock> {
     return new Refusal(501, 'not_mocked', 'not mocked')
   }
   await page.route(/\/admin\/(api|auth)\//, async (route: Route) => {
+    if (closed) return route.abort()
     const url = new URL(route.request().url())
     const a = answer(route.request().method(), url.pathname.replace(/^\/admin\/api/, ''), url.searchParams)
-    if (a === undefined) return // never answered: the page keeps its placeholders
+    if (a === undefined) {
+      held.push(route) // never answered: the page keeps its placeholders
+      return
+    }
     pending++
     try {
       if (a instanceof Refusal) await route.fulfill({ status: a.status, json: { error: { code: a.code, message: a.message } } })
@@ -131,5 +142,12 @@ export async function mockApi(page: Page, o: MockOptions): Promise<Mock> {
       pending--
     }
   })
-  return { missing, pending: () => pending }
+  return {
+    missing,
+    pending: () => pending,
+    close: async () => {
+      closed = true
+      await Promise.all(held.splice(0).map((r) => r.abort()))
+    },
+  }
 }

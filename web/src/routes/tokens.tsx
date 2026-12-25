@@ -17,7 +17,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Empty, ErrorNote, Mono, Panel, Segmented } from '@/components/ui/misc'
+import { Badge, Empty, ErrorNote, Mono, Panel, ReadError, Segmented } from '@/components/ui/misc'
 
 const scopeHint: Record<string, string> = {
   send: 'send mail',
@@ -69,11 +69,8 @@ export function TokensPage() {
         )}
       </div>
       <Panel>
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <TableSkeleton
             columns={[
               { label: 'Key', cell: 'title', bar: 'w-40', sub: 'w-24' },

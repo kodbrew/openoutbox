@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { Fragment, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -24,7 +24,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Clamp, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
+import { Address, Badge, Clamp, Empty, ErrorNote, Mono, Note, Panel, PanelHeader, ReadError, Skeleton } from '@/components/ui/misc'
 
 export function AppsPage() {
   const q = useApps()
@@ -46,11 +46,8 @@ export function AppsPage() {
         }
       />
       <Panel>
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <TableSkeleton
             columns={[
               { label: 'Application', cell: 'title', bar: 'w-28', sub: 'w-16' },
@@ -75,7 +72,7 @@ export function AppsPage() {
             Create one for each service that sends mail, then give it sender rules and an API key.
           </Empty>
         ) : (
-          <Table>
+          <Table className="@2xl/table:[&_:is(th,td)+:is(th,td)]:px-3">
             <thead>
               <tr role="row">
                 <Th>Application</Th>
@@ -90,7 +87,7 @@ export function AppsPage() {
                 const r = repOf(a.slug)
                 return (
                   <Tr key={a.slug} onClick={() => navigate({ to: '/apps/$slug', params: { slug: a.slug } })}>
-                    <Td cell="title">
+                    <Td cell="title" className="@5xl/table:min-w-72">
                       <Link to="/apps/$slug" params={{ slug: a.slug }} className="tap touch:inline-block font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
                         {a.name || a.slug}
                       </Link>
@@ -108,7 +105,7 @@ export function AppsPage() {
                         )}
                       </div>
                     </Td>
-                    <Td label="Reputation (24 h)">
+                    <Td label="Reputation (24 h)" className="@5xl/table:whitespace-nowrap">
                       {a.reputation_paused ? (
                         <Badge tone="rose">
                           <ShieldAlert /> stopped
@@ -122,8 +119,17 @@ export function AppsPage() {
                       )}
                     </Td>
                     <Td label="Senders" className="min-w-36 wrap-anywhere">
-                      <Clamp className="font-mono text-[12.5px] text-ink-2">
-                        {(a.sender_rules ?? []).join(', ') || <span className="font-sans text-muted">none</span>}
+                      <Clamp className="line-clamp-6 font-mono text-[12.5px] text-ink-2">
+                        {(a.sender_rules ?? []).map((rule, i, all) => (
+                          // A block, so a rule that does not fit beside the one before it starts a line.
+                          <Fragment key={rule}>
+                            <span className="inline-block max-w-full">
+                              <Address>{rule}</Address>
+                              {i < all.length - 1 && ','}
+                            </span>{' '}
+                          </Fragment>
+                        ))}
+                        {!a.sender_rules?.length && <span className="font-sans text-muted">none</span>}
                       </Clamp>
                     </Td>
                     <Td label="Limits (hour / day)" className="text-right tabular">
@@ -441,7 +447,7 @@ export function AppPage() {
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['apps'] })
 
-  if (q.isError) {
+  if (q.isLoadingError) {
     return (
       <>
         <PageHeader title={slug} back={<BackLink to="/apps">Applications</BackLink>} />
@@ -473,6 +479,7 @@ export function AppPage() {
           </AdminOnly>
         }
       />
+      <ReadError q={q} className="p-0 pb-5" />
       {a?.reputation_paused && (
         <Note
           tone="rose"
@@ -545,6 +552,7 @@ export function AppPage() {
               )
             }
           />
+          <ReadError q={rep} />
           {r && t ? (
             <dl className="grid grid-cols-1 gap-4 px-4 py-4 sm:grid-cols-3">
               <Setting label="Sent">{number(r.sent)}</Setting>
@@ -563,11 +571,7 @@ export function AppPage() {
                 />
               </Setting>
             </dl>
-          ) : rep.isError ? (
-            <div className="p-4">
-              <ErrorNote error={rep.error} />
-            </div>
-          ) : (
+          ) : rep.isLoadingError ? null : (
             <p className="px-4 py-4 text-[13px] text-muted">{rep.data ? 'No live mail in the last 24 hours.' : ''}</p>
           )}
           <div className="border-t border-rule px-4 py-2.5 text-[13px]">

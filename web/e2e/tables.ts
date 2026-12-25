@@ -15,7 +15,7 @@ interface Options {
   loading: boolean
   /** The state columns must be in view, and what is out of view must not make a row taller. */
   wide: boolean
-  /** Nothing may need scrolling sideways: for values of ordinary length. */
+  /** Nothing may need scrolling sideways, be cut, or break an address other than before its "@": for values of ordinary length. */
   fits: boolean
 }
 
@@ -60,6 +60,22 @@ export function readTables({ tables, loading, wide, fits }: Options): { problems
       const read = cells.filter((c) => c.matches('[role=cell]') && inTree(c)).reduce((sum, c) => sum + Number(c.getAttribute('aria-colspan') ?? 1), 0)
       if (read !== heads.length) problems.add(`row ${r + 1} has ${read} cells for a screen reader, not ${heads.length}`)
       if (loading) return []
+      if (fits)
+        cells.forEach((c, i) => {
+          for (const el of c.querySelectorAll('*')) {
+            const s = getComputedStyle(el)
+            const cut = s.overflowX !== 'visible' && (el.scrollWidth > el.clientWidth + 1 || (s.webkitLineClamp !== 'none' && el.scrollHeight > el.clientHeight + 1))
+            if (cut) problems.add(`cut: "${squash(el.textContent)}" of ${at(i)}`)
+          }
+          for (const t of texts(c)) {
+            const range = document.createRange()
+            range.selectNodeContents(t)
+            const lines = new Set([...range.getClientRects()].map((b) => Math.round(b.top)))
+            // The part before the "@" has a <wbr> after it.
+            const part = /^\S*@\S+$/.test(t.textContent!.trim()) || t.parentElement!.nextElementSibling?.tagName === 'WBR'
+            if (part && lines.size > 1) problems.add(`the address breaks inside a part: "${t.textContent!.trim()}" of ${at(i)}`)
+          }
+        })
 
       const need = cells.map((c) => {
         const range = document.createRange()

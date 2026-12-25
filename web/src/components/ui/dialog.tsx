@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Dialog as D } from 'radix-ui'
 import { X } from 'lucide-react'
+import { returnFocus } from '@/lib/focus'
 import { cn } from '@/lib/utils'
 
 export function Dialog({
@@ -35,6 +36,11 @@ export function Dialog({
         <D.Overlay className="fixed inset-0 z-40 bg-ink/30 backdrop-blur-[1px] data-[state=open]:animate-in" />
         <D.Content
           {...(description ? {} : { 'aria-describedby': undefined })}
+          onCloseAutoFocus={returnFocus}
+          // From the last control Tab goes to the first one, and Radix moves the focus there without scrolling.
+          onKeyDown={(e) => {
+            if (e.key === 'Tab') requestAnimationFrame(() => document.activeElement?.scrollIntoView({ block: 'nearest' }))
+          }}
           className={cn(
             'fixed top-1/2 left-1/2 z-50 flex max-h-[88dvh] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col',
             'rounded-lg border border-rule bg-sheet shadow-[0_24px_60px_-20px_rgb(14_18_34/0.35)]',

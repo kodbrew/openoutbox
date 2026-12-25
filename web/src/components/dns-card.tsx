@@ -208,9 +208,8 @@ export function DnsCardView({
       />
       <div className="space-y-3 p-4" aria-labelledby={`dns-${domain}`}>
         <ErrorNote error={checkError} />
-        {error ? (
-          <ErrorNote error={error} />
-        ) : !data ? (
+        <ErrorNote error={error} />
+        {error && !data ? null : !data ? (
           <div className="space-y-2" aria-busy="true">
             <Skeleton className="h-14" />
             <Skeleton className="h-14" />

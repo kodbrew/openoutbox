@@ -11,7 +11,7 @@ import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
 import { Field } from './ui/field'
 import { Select } from './ui/select'
-import { ErrorNote, Note, Panel, PanelHeader, Skeleton } from './ui/misc'
+import { ErrorNote, Note, Panel, PanelHeader, ReadError, Skeleton } from './ui/misc'
 
 const icons = { ok: <CircleCheck />, amber: <TriangleAlert />, accent: <Info /> }
 
@@ -92,11 +92,8 @@ export function DomainRatesPanel({ domain }: { domain: string }) {
         title={`Mail from this domain, last ${r?.window_hours ?? 24} hours`}
         description="Live mail with a From address on this domain, counted as the reputation gate counts. The gate stops applications, not domains; its lines are drawn for comparison."
       />
-      {q.isError ? (
-        <div className="p-4">
-          <ErrorNote error={q.error} />
-        </div>
-      ) : !r || !t ? (
+      <ReadError q={q} />
+      {q.isLoadingError ? null : !r || !t ? (
         <div className="p-4">
           <Skeleton className="h-14" />
         </div>

@@ -21,10 +21,11 @@ import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { Field, Input } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { Badge, Clamp, Empty, ErrorNote, Note, Panel, PanelHeader, Skeleton } from '@/components/ui/misc'
+import { Address, Badge, Clamp, Empty, ErrorNote, Note, Panel, PanelHeader, ReadError, Skeleton } from '@/components/ui/misc'
 
 /** A domain's status detail in plain words. */
-export function explainDetail(detail: string): string {
+/** brief: the reason alone, for a list; what to do about it is on the domain's page. */
+export function explainDetail(detail: string, brief = false): string {
   if (!detail) return ''
   const [code, arg] = detail.split(/:(.*)/s)
   switch (code) {
@@ -41,7 +42,10 @@ export function explainDetail(detail: string): string {
     case 'verification_pending':
       return 'Waiting for SES to verify the domain'
     case 'mail_from_rejects':
-      return 'SES refuses to send until the custom MAIL FROM succeeds: its setting says REJECT_MESSAGE. Publish its MX record, or change the MAIL FROM behavior in SES to "use default MAIL FROM" (USE_DEFAULT_VALUE)'
+      return (
+        'SES refuses to send until the custom MAIL FROM succeeds' +
+        (brief ? '' : ': its setting says REJECT_MESSAGE. Publish its MX record, or change the MAIL FROM behavior in SES to "use default MAIL FROM" (USE_DEFAULT_VALUE)')
+      )
     case 'identity_missing':
       return 'SES has no identity for this domain or a parent domain, and OpenOutbox creates none for a domain it only checks'
     case 'not_in_cloudflare':
@@ -108,11 +112,8 @@ export function DomainsPage() {
         </Note>
       )}
       <Panel>
-        {q.isError ? (
-          <div className="p-4">
-            <ErrorNote error={q.error} />
-          </div>
-        ) : !q.data ? (
+        <ReadError q={q} />
+        {q.isLoadingError ? null : !q.data ? (
           <TableSkeleton
             columns={[
               { label: 'Domain', cell: 'title', bar: 'w-36' },
@@ -142,24 +143,24 @@ export function DomainsPage() {
             <tbody>
               {q.data.map((d) => (
                 <Tr key={d.domain} onClick={() => navigate({ to: '/domains/$domain', params: { domain: d.domain } })}>
-                  <Td cell="title" className="xl:min-w-52">
+                  <Td cell="title">
                     <Link to="/domains/$domain" params={{ domain: d.domain }} className="tap touch:inline-block font-mono text-[13px] font-medium hover:underline" onClick={(e) => e.stopPropagation()}>
-                      {d.domain}
+                      <Address>{d.domain}</Address>
                     </Link>
                   </Td>
                   <Td cell="status">
                     <DomainStatusBadge status={d.status} />
                   </Td>
                   <Td label="DNS">
-                    <div className="flex flex-wrap gap-x-2 gap-y-1">
+                    <div className="flex flex-wrap gap-x-2 gap-y-1 @5xl/table:flex-nowrap">
                       <span className="whitespace-nowrap">{modeLabel(d.dns_mode)}</span>
                       {d.dns_mode !== 'auto' && d.status !== 'ready' && d.status !== 'external' && <Badge tone="amber">DNS needed</Badge>}
                     </div>
                   </Td>
                   <Td label="Detail" className="min-w-44 text-[13px] text-muted wrap-anywhere">
-                    {(d.detail || d.status === 'ready') && <Clamp>{explainDetail(d.detail) || `Ready since ${relative(d.ready_since)}`}</Clamp>}
+                    {(d.detail || d.status === 'ready') && <Clamp className="line-clamp-3">{explainDetail(d.detail, true) || `Ready since ${relative(d.ready_since)}`}</Clamp>}
                   </Td>
-                  <Td label="Used by" className="min-w-32 text-[13px] text-ink-2 wrap-anywhere">
+                  <Td label="Used by" className="min-w-32 @5xl/table:min-w-44 text-[13px] text-ink-2 wrap-anywhere">
                     <Clamp>{usedBy(d.domain).join(', ') || <span className="text-muted">—</span>}</Clamp>
                   </Td>
                   <Td label="Checked" className="whitespace-nowrap text-muted">{relative(d.checked_at)}</Td>
@@ -278,7 +279,7 @@ export function DomainPage() {
           </>
         }
       />
-      {q.isError && <ErrorNote error={q.error} />}
+      <ReadError q={q} className="p-0 pb-5" />
       {q.data && !d && <ErrorNote error="There is no domain with this name." />}
       {search.new && d && (
         <Note icon={<Globe />} className="mb-5" title={`${domain} was added`}>

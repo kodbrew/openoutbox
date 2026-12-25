@@ -16,7 +16,7 @@ import { Confirm } from '@/components/confirm'
 import { Button } from '@/components/ui/button'
 import { Field, Textarea } from '@/components/ui/field'
 import { Select } from '@/components/ui/select'
-import { ErrorNote, Note, Panel, PanelHeader, Segmented, Skeleton } from '@/components/ui/misc'
+import { Note, Panel, PanelHeader, ReadError, Segmented, Skeleton } from '@/components/ui/misc'
 
 const ranges = {
   '24h': { label: 'Last 24 hours', hours: 24, bucket: 'hour' },
@@ -60,11 +60,8 @@ function SendingState() {
           )
         }
       />
-      {q.isError ? (
-        <div className="p-4">
-          <ErrorNote error={q.error} />
-        </div>
-      ) : !s ? (
+      <ReadError q={q} />
+      {q.isLoadingError ? null : !s ? (
         <div className="p-4">
           <Skeleton className="h-20" />
         </div>
@@ -274,9 +271,8 @@ function VolumePanel() {
         }
       />
       <div className="px-4 pt-3 pb-4">
-        {q.isError ? (
-          <ErrorNote error={q.error} />
-        ) : !q.data ? (
+        <ReadError q={q} className="p-0 pb-3" />
+        {q.isLoadingError ? null : !q.data ? (
           <Skeleton className="h-[250px]" />
         ) : (
           <>

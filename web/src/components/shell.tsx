@@ -24,6 +24,7 @@ import { polled, post } from '@/lib/api'
 import { SessionContext, useSession } from '@/lib/session'
 import type { Session, Sending } from '@/lib/types'
 import { relative } from '@/lib/format'
+import { returnFocus } from '@/lib/focus'
 import { appPath, cn } from '@/lib/utils'
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from './ui/menu'
 import { Logo } from './logo'
@@ -206,7 +207,7 @@ export function AppShell({ me }: { me: Session }) {
       <D.Root open={mobileOpen} onOpenChange={setMobileOpen}>
         <D.Portal>
           <D.Overlay className="fixed inset-0 z-40 bg-ink/30 lg:hidden" />
-          <D.Content className="fixed inset-y-0 left-0 z-50 w-[280px] border-r border-rule bg-sidebar lg:hidden" aria-describedby={undefined}>
+          <D.Content className="fixed inset-y-0 left-0 z-50 w-[280px] border-r border-rule bg-sidebar lg:hidden" aria-describedby={undefined} onCloseAutoFocus={returnFocus}>
             <D.Title className="sr-only">Navigation</D.Title>
             <D.Close className="absolute top-1.5 right-1.5 z-10 grid size-10 place-items-center rounded text-muted hover:bg-wash" aria-label="Close navigation">
               <X className="size-4" />
@@ -271,9 +272,10 @@ export function AuthGate() {
   const navigate = useNavigate()
   const href = appPath(useRouterState({ select: (st) => st.location.href }))
   useEffect(() => {
-    if (s.isError) navigate({ to: '/login', search: { return: href } })
+    // Only without a session: one that cannot be read again for a moment does not close the page (a 401 does, in main.tsx).
+    if (s.isLoadingError) navigate({ to: '/login', search: { return: href } })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.isError])
+  }, [s.isLoadingError])
   if (!s.data) {
     return (
       <div className="grid grid-cols-1 min-h-dvh place-items-center">

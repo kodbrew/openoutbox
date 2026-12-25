@@ -35,11 +35,19 @@ const screens: Screen[] = [
   { width: 1440, height: 900, scenarios: [...all, 'ordinary'] },
 ]
 
+/** The mock of the running test (each worker runs one at a time). */
+let running: Mock | undefined
+test.afterEach(async () => {
+  await running?.close()
+  running = undefined
+})
+
 async function open(page: Page, view: View, scenario: Scenario, screen: Screen) {
   const errors: string[] = []
   page.on('pageerror', (e) => errors.push(String(e)))
   await page.clock.setFixedTime(NOW)
   const mock = await mockApi(page, { scenario, role: view.role, signedIn: view.signedIn, over: view.over })
+  running = mock
   const withData = scenario === 'long' || scenario === 'ordinary'
   const text = (s: string) => (scenario === 'ordinary' ? ordinary(s) : s)
   await page.goto('/admin' + text(view.path))

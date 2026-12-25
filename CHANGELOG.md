@@ -18,6 +18,11 @@ has its own tag and may be released on its own; see [Releasing](docs/development
   does not zoom the page. On a low screen, such as a phone on its side with its keyboard open, the whole dialog scrolls.
 - On a wide screen a row's state (status, reputation, mode, reason) is near the front and in view without scrolling
   sideways, also with long names. Tables with values of ordinary length fit from 1280 px.
+- An address breaks before its "@" when a line of it does not fit instead of being cut.
+- When a list or a page cannot be read again, after a change or with "Load older", its rows and open forms stay, with the
+  error above them or beside the button. Before, the error replaced them.
+- A closed dialog gives the keyboard focus back to the button that opened it, and in a low dialog the control that gets
+  the focus scrolls into view.
 - A message without a subject says so in the list ("No subject", "Subject cleared"), and its subject is the link.
 - The volume chart no longer cuts numbers of six digits on its axis.
 - CI opens every page and dialog in a browser from 360 px to 1440 px and fails when something does not fit, a table
