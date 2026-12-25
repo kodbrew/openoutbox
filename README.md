@@ -103,7 +103,7 @@ docker run -d --name openoutbox-db --network openoutbox -p 127.0.0.1:5432:5432 \
 docker run -d --name openoutbox --network openoutbox --restart unless-stopped \
   -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 -v openoutbox-data:/var/lib/openoutbox \
   -e OPENOUTBOX_DATABASE_URL='postgres://openoutbox:openoutbox@openoutbox-db:5432/openoutbox?sslmode=disable' \
-  -e OPENOUTBOX_AUTO_MIGRATE=true -e OPENOUTBOX_SENDER=log ghcr.io/kodbrew/openoutbox:0.2.1
+  -e OPENOUTBOX_AUTO_MIGRATE=true -e OPENOUTBOX_SENDER=log ghcr.io/kodbrew/openoutbox:0.3.0
 ```
 
 Within 15 minutes, open the admin panel at <http://127.0.0.1:8081/admin/> and create the first admin on its setup
