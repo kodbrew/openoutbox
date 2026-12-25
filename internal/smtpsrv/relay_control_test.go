@@ -11,6 +11,7 @@ import (
 	"github.com/kodbrew/openoutbox/internal/limiter"
 	"github.com/kodbrew/openoutbox/internal/sendctl"
 	"github.com/kodbrew/openoutbox/internal/ses"
+	"github.com/kodbrew/openoutbox/internal/store"
 )
 
 var relayLimits = limiter.Config{WarmupStart: 1, WarmupStep: 30 * time.Second, CooldownBase: time.Minute, CooldownMax: 15 * time.Minute}
@@ -196,5 +197,69 @@ func TestRelayRetryAfterTheDatabaseWasAway(t *testing.T) {
 				t.Fatalf("the retry was answered 250 and %d messages were sent", n)
 			}
 		})
+	}
+}
+
+// SES took a relayed message, but it was swept before that could be recorded: the mail server gets its 250, and one line
+// names both ids.
+func TestRelayAcceptedButNotRecorded(t *testing.T) {
+	e := newEnv(t)
+	id, secret := relayToken(t, e)
+	e.ses.during = func() { sweep(t, e) }
+	if err := relayDeliver(t, e, id, secret, "ada@example.org", []string{"ali@example.com"}, humanMsg("ada@example.org", "late@x")); err != nil {
+		t.Fatal(err)
+	}
+	if l := e.logs.String(); strings.Count(l, `"event":"message.sent_not_recorded"`) != 1 || strings.Contains(l, `"event":"relay.error"`) {
+		t.Fatalf("logs = %s", l)
+	}
+}
+
+// SES took a relayed message, but the database does not let it be recorded for longer than one try: the mail server gets
+// its 250, and the record follows, with the time at which it was made.
+func TestRelayRecordIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	id, secret := relayToken(t, e)
+	ctx := context.Background()
+	const held = 8 * time.Second
+	released := make(chan time.Time, 1)
+	e.ses.during = func() {
+		tx, err := e.db.Begin(ctx)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM messages FOR UPDATE`); err != nil {
+			t.Error(err)
+		}
+		time.AfterFunc(held, func() { _ = tx.Rollback(ctx); released <- time.Now() })
+	}
+	start := time.Now()
+	if err := relayDeliver(t, e, id, secret, "ada@example.org", []string{"ali@example.com"}, humanMsg("ada@example.org", "held@x")); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took >= held {
+		t.Errorf("the mail server waited %s for its answer", took)
+	}
+	end := <-released
+	for i := 0; ; i++ {
+		var status string
+		var at *time.Time
+		if err := e.db.QueryRow(ctx, `SELECT status, sent_at FROM messages`).Scan(&status, &at); err != nil {
+			t.Fatal(err)
+		}
+		if status == store.StatusSent {
+			if behind := end.Sub(*at); behind > 6*time.Second { // a write that waited for the lock from the start
+				t.Errorf("recorded %s before it was committed", behind)
+			}
+			break
+		}
+		if i > 100 {
+			t.Fatalf("status = %q", status)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if u, err := e.st.SentUsage(ctx, time.Now()); err != nil || u.Relay != 1 {
+		t.Errorf("daily use = %+v, %v", u, err)
 	}
 }

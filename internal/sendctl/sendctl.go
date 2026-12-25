@@ -50,6 +50,9 @@ type Shared struct {
 // ErrUnreadable wraps a failure to read or lock the row; callers fail closed on it.
 var ErrUnreadable = errors.New("send_control unreadable")
 
+// dbTimeout bounds one read or change of the row, also when the network to the database is gone and nobody answers.
+const dbTimeout = 10 * time.Second
+
 func (s *Shared) lockTimeout() time.Duration {
 	if s.LockTimeout > 0 {
 		return s.LockTimeout
@@ -80,7 +83,9 @@ func (s *Shared) Current(ctx context.Context, now time.Time) (store.SendControl,
 		return row, s.advanced(row, now), nil
 	}
 	s.mu.Unlock()
-	row, err := s.Store.ReadSendControl(ctx)
+	rctx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
+	row, err := s.Store.ReadSendControl(rctx)
 	if err != nil {
 		return store.SendControl{}, limiter.Control{}, errors.Join(ErrUnreadable, err)
 	}
@@ -114,6 +119,8 @@ func (s *Shared) remember(row store.SendControl, now time.Time) {
 
 // apply locks the row, runs op on a limiter in the row's state (and on the row itself), and writes the result back.
 func (s *Shared) apply(ctx context.Context, now time.Time, op func(*limiter.Limiter, *store.SendControl)) (limiter.Control, error) {
+	ctx, cancel := context.WithTimeout(ctx, dbTimeout)
+	defer cancel()
 	row, err := s.Store.UpdateSendControl(ctx, s.lockTimeout(), func(r *store.SendControl) error {
 		l := limiter.FromControl(s.machine(*r), ToControl(*r), now)
 		op(l, r)
@@ -195,7 +202,7 @@ func (s *Shared) RefreshAccount(ctx context.Context, api AccountAPI, now time.Ti
 		err = errors.New("sendctl: GetAccount returned no 24-hour quota")
 	}
 	// The write has a time of its own: a call to SES that hung until its end must still be recorded.
-	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	wctx, cancel := context.WithTimeout(ctx, dbTimeout)
 	defer cancel()
 	var before store.SendControl
 	row, werr := s.Store.UpdateSendControl(wctx, s.lockTimeout(), func(r *store.SendControl) error {

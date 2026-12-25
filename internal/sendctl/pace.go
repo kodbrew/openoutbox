@@ -104,15 +104,22 @@ func (s *Shared) takeShare(ctx context.Context, bucket string, share float64, n 
 	if share <= 0 {
 		return pausedWait, nil
 	}
-	if ok, err := s.Store.TakeTokens(ctx, bucket, n, share); err != nil || !ok {
+	if ok, err := s.tokens(ctx, bucket, n, share); err != nil || !ok {
 		return pausedWait, err
 	}
 	rest, err := s.Take(ctx, n, maxWait)
 	if err == nil && rest == 0 {
 		return 0, nil
 	}
-	_, terr := s.Store.TakeTokens(context.WithoutCancel(ctx), bucket, -n, share) // not used: give it back
+	_, terr := s.tokens(context.WithoutCancel(ctx), bucket, -n, share) // not used: give it back
 	return rest, errors.Join(err, terr)
+}
+
+// tokens has a limit of its own: a bounce report waits for hours, and the ones behind it wait with it.
+func (s *Shared) tokens(ctx context.Context, bucket string, n int, share float64) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.lockTimeout())
+	defer cancel()
+	return s.Store.TakeTokens(ctx, bucket, n, share)
 }
 
 const (

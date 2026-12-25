@@ -23,6 +23,9 @@ const (
 // delivery after a complaint does not undo it).
 var statusRank = map[string]int{StatusSent: 1, StatusDelivered: 2, StatusBounced: 3, StatusComplained: 4}
 
+// eventLockWait is how long an event waits for a row that someone else holds.
+const eventLockWait = 5 * time.Second
+
 // EventResult says what ApplySESEvent did.
 type EventResult struct {
 	Duplicate  bool   // the event id was already applied
@@ -53,6 +56,10 @@ func (s *Store) ApplySESEvent(ctx context.Context, e sesevents.Event) (EventResu
 		return EventResult{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	// The message's row is locked for the rest of the transaction. An error leaves the event for redelivery.
+	if err := boundRowLock(ctx, tx, eventLockWait, rowHold); err != nil {
+		return EventResult{}, err
+	}
 
 	tag, err := tx.Exec(ctx, `INSERT INTO ses_events_seen (id) VALUES ($1) ON CONFLICT DO NOTHING`, e.ID)
 	if err != nil {
@@ -93,7 +100,11 @@ func (s *Store) ApplySESEvent(ctx context.Context, e sesevents.Event) (EventResu
 		newStatus = StatusComplained
 	}
 	if newStatus != "" && statusRank[newStatus] > statusRank[status] {
-		if _, err := tx.Exec(ctx, `UPDATE messages SET status = $2, updated_at = now() WHERE id = $1`, id, newStatus); err != nil {
+		// The event may be here before the sender recorded that SES took the message, or that record was never made: then
+		// this is the record. Without sent_at the message would be missing in the daily use. Not now(), which is
+		// when this transaction began: the row's lock may have been waited for.
+		if _, err := tx.Exec(ctx, `UPDATE messages SET status = $2, updated_at = now(), sent_at = coalesce(sent_at, clock_timestamp()),
+			ses_message_id = CASE ses_message_id WHEN '' THEN $3 ELSE ses_message_id END WHERE id = $1`, id, newStatus, e.SESMessageID); err != nil {
 			return EventResult{}, err
 		}
 		res.Status = newStatus

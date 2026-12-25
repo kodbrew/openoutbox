@@ -44,19 +44,21 @@ secret. See [SMTP submission](/sending/smtp-submission/) for how to turn the end
 | Reply | Meaning |
 |---|---|
 | `250` | SES took the message (or an earlier attempt did). |
-| `451` | Nothing was sent. Try later. SES throttling, an exhausted relay share, a message to more recipients than the relay's daily share, a pause, an unready domain or a store error all end here. |
+| `451` | SES did not confirm the message. Try later. SES throttling, an exhausted relay share, a message to more recipients than the relay's daily share, a pause, an unready domain or a store error all end here. |
 | `554` | SES refused this message. The client should return it to the sender. |
 | `550` | A rule refused it: sender not allowed, a sender rule that does not allow the relay priority, `Relay is not enabled`, or a suppressed recipient. |
 
 ## Idempotency
 
-The key is derived from the token, the `Message-ID` and the recipients, so an SMTP retry after a lost reply is sent once.
-Like every idempotency key it is remembered for 24 hours. A message without a `Message-ID` cannot be recognised and gets
-a random key.
+The key is derived from the token, the `Message-ID` and the recipients, so an SMTP retry after a lost reply is not
+sent again. Like every idempotency key it is remembered for 24 hours. A message without a `Message-ID` cannot be
+recognised and gets a random key.
 
-There is one gap. If the database is away when SES refuses a message for now, and the server stops or the database stays
-away for more than 5 minutes, OpenOutbox cannot record that the message was not sent. Its outcome then counts as
-unknown, and the client's next try is answered `250` without sending it again.
+There are two gaps. When SES's answer does not arrive (it takes longer than 3 minutes, or the connection breaks), the
+client gets `451` and its next try is sent, although SES may have taken the first one: that message can go out twice.
+
+And if the database is away when SES refuses a message for now, and the server stops or the database stays away for
+more than 5 minutes, OpenOutbox cannot record that the message was not sent. Its outcome then counts as unknown, and the client's next try is answered `250` without sending it again.
 
 ## Bounces after SES accepted the mail
 

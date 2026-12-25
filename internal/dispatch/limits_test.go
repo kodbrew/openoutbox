@@ -20,7 +20,8 @@ import (
 	"github.com/kodbrew/openoutbox/internal/testdb"
 )
 
-// used plants sent messages to n recipients in all, handed to SES age ago.
+// used plants sent messages to n recipients in all, handed to SES age ago. The store starts afresh: what it knows of the
+// past does not change in real life.
 func (e *env) used(t *testing.T, kind string, prio, n int, age time.Duration) {
 	t.Helper()
 	at := time.Now().Add(-age)
@@ -31,6 +32,7 @@ func (e *env) used(t *testing.T, kind string, prio, n int, age time.Duration) {
 			t.Fatal(err)
 		}
 	}
+	*e.st = *store.New(e.st.Pool(), []byte("test-pepper-test-pepper-test-pep"))
 }
 
 func (e *env) steps(t *testing.T, n int) {

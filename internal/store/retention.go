@@ -73,6 +73,9 @@ func (s *Store) RetentionWith(ctx context.Context, now time.Time, w RetentionWin
 		return c, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
+	if err := boundRowLock(ctx, tx, longRowHold, longRowHold); err != nil {
+		return c, err
+	}
 
 	// First, before any message (and its events) goes: date the suppressions that predate last_at.
 	if c.SuppressionsDated, err = s.dateSuppressions(ctx, tx); err != nil {

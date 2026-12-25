@@ -63,16 +63,20 @@ func (s *Store) ReadSendControl(ctx context.Context) (SendControl, error) {
 	return scanSendControl(s.db.QueryRow(ctx, `SELECT `+sendControlCols+` FROM send_control WHERE id = 1`))
 }
 
-// rowHold ends a transaction that holds the send_control row and stopped talking (its replica vanished): without it the
-// row would stay locked for every replica until the TCP connection is given up. It is shorter than the callers' lock
-// timeout (2s), so whoever waits meanwhile gets the row.
-const rowHold = time.Second
+// rowHold ends a transaction that holds a row others need and stopped talking (its replica was frozen or vanished):
+// without it the row would stay locked for every replica until the TCP connection is given up. It is shorter than the
+// callers' lock timeout (2s), so whoever waits meanwhile gets the row. longRowHold is for transactions that work, or send
+// much, between two statements; it is shorter than the sender's lease.
+const (
+	rowHold     = time.Second
+	longRowHold = 10 * time.Second
+)
 
 // boundRowLock limits the wait for a row's lock, and how long this transaction may hold one while idle. Both are
 // transaction scoped, safe under PgBouncer transaction pooling.
-func boundRowLock(ctx context.Context, tx pgx.Tx, wait time.Duration) error {
+func boundRowLock(ctx context.Context, tx pgx.Tx, wait, hold time.Duration) error {
 	_, err := tx.Exec(ctx, `SELECT set_config('lock_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true)`,
-		millis(wait), millis(rowHold))
+		millis(wait), millis(hold))
 	return err
 }
 
@@ -87,7 +91,7 @@ func (s *Store) UpdateSendControl(ctx context.Context, lockTimeout time.Duration
 		return SendControl{}, err
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
-	if err := boundRowLock(ctx, tx, lockTimeout); err != nil {
+	if err := boundRowLock(ctx, tx, lockTimeout, rowHold); err != nil {
 		return SendControl{}, err
 	}
 	c, err := scanSendControl(tx.QueryRow(ctx, `SELECT `+sendControlCols+` FROM send_control WHERE id = 1 FOR UPDATE`))
@@ -154,42 +158,6 @@ func (s *Store) BookSend(ctx context.Context, b Booking) (wait time.Duration, ok
 		SELECT (extract(epoch FROM start - now) * 1000000)::bigint, EXISTS (SELECT 1 FROM u) FROM b`,
 		b.N, b.Rate, b.PerSecond, min(b.MaxWait, MaxBookAhead).Microseconds(), now, MaxBookAhead.Microseconds()).Scan(&micros, &ok)
 	return time.Duration(micros) * time.Microsecond, ok, err
-}
-
-// Usage is what was handed to SES in a rolling 24 hours, in recipients, and when the oldest message of each kind leaves
-// the window (zero when none).
-type Usage struct {
-	App, Relay           int
-	AppFrees, RelayFrees time.Time
-}
-
-// Total is both kinds together: what SES counts.
-func (u Usage) Total() int { return u.App + u.Relay }
-
-// Frees is when the oldest message of either kind leaves the window.
-func (u Usage) Frees() time.Time {
-	if u.AppFrees.IsZero() || (!u.RelayFrees.IsZero() && u.RelayFrees.Before(u.AppFrees)) {
-		return u.RelayFrees
-	}
-	return u.AppFrees
-}
-
-// SentUsage counts the recipients handed to SES in the 24 hours before now, by kind. The relay's bounce reports are relay mail.
-func (s *Store) SentUsage(ctx context.Context, now time.Time) (Usage, error) {
-	var u Usage
-	var app, relay *time.Time
-	err := s.db.QueryRow(ctx, `SELECT coalesce(sum(n) FILTER (WHERE kind = 'app'), 0), min(sent_at) FILTER (WHERE kind = 'app'),
-			coalesce(sum(n) FILTER (WHERE kind = 'relay'), 0), min(sent_at) FILTER (WHERE kind = 'relay')
-		FROM (SELECT kind, recipient_count AS n, sent_at FROM messages WHERE sent_at > $1::timestamptz - interval '24 hours'
-			UNION ALL SELECT 'relay', recipients, sent_at FROM relay_reports WHERE sent_at > $1::timestamptz - interval '24 hours') m`, now).
-		Scan(&u.App, &app, &u.Relay, &relay)
-	if app != nil {
-		u.AppFrees = app.Add(24 * time.Hour)
-	}
-	if relay != nil {
-		u.RelayFrees = relay.Add(24 * time.Hour)
-	}
-	return u, err
 }
 
 // ReportSent counts a bounce report of the relay to n recipients that SES took, and drops the ones past the window.

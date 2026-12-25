@@ -17,10 +17,27 @@ before it had each of these retries: it may have waited that long for a limit or
 SES throttling and quota errors do not count as failures of the message. They pause sending for all messages and the
 message is put back. See [SES limits and quota](/concepts/ses-limits/).
 
-## Never twice
+## At least once
 
-If the leader stops in the middle of a call to SES, the outcome is unknown. A message left in `sending` for more than 5
-minutes is marked `failed` and is **not** sent again, because OpenOutbox cannot know that SES did not already send it.
+OpenOutbox sends a message **at least once**, or ends it as `failed`, `rejected` or `suppressed`. In rare cases a message
+can go out **twice**:
+
+- **SES's answer does not arrive.** A call to SES has a limit of 30 seconds. When the answer takes longer, or the
+  connection breaks before it, the call counts as failed and the message is tried again, although SES may have taken it.
+- **The process is frozen** past that limit during a call, for example with its virtual machine. When it goes on, the call
+  counts as failed in the same way.
+
+In both cases OpenOutbox cannot know whether SES took the message, and prefers a possible duplicate to a lost message.
+
+It is the other way round when a replica **stops** (crash, kill, power loss) in the middle of a call. The message stays in
+`sending`. After 5 minutes it is marked `failed` with an unknown outcome and is not sent again: it may have gone out or
+not. Look for such messages by the `failed` status; the error says `outcome unknown`.
+
+When a replica gets SES's answer so late that its message was marked `failed` meanwhile, it logs
+`message.sent_not_recorded` with the message id and the SES message id: that message did go out. With
+[feedback](/concepts/feedback/) set up, SES's own event then changes the status to `delivered`, `bounced` or `complained`.
+When that event comes first, the message is recorded as sent by it, and nothing is logged. When the message already has
+another SES message id, it went out twice, and the same line is logged.
 
 ## Idempotency
 

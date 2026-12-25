@@ -35,6 +35,9 @@ Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operatio
   and its page in the admin UI says so.
 - A message that waited more than 24 hours for a limit or a pause still gets its retries when SES fails for now.
 - The relay's bounce reports wait for their turn and count in the daily limit.
+- `queue.depth` and `sender.state` are reported by every replica and not only by the leader, every 15 seconds. The names
+  and attributes stay; **take the maximum over the replicas, not the sum**. A replica that cannot read them reports
+  nothing. Before, a former leader went on reporting its last values.
 - `GET /admin/api/sending` describes both limits under `limits` and the use under `usage`; `max_rate`, `rate_factor` and
   `quota` are gone.
 
@@ -45,6 +48,10 @@ Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operatio
   before the environment, and never above a known SES limit. Changes are audited (`sending.limit`).
 - **Sending and limits** shows the SES limit, the value that applies and why, and the last read from SES, also when it
   failed.
+- Metric `queue.oldest_age`: how long the oldest message of a priority has been due and not finished, in seconds. Every
+  replica reports it, also when the sender hangs. The docs have an example alert.
+- A warning in the log, `message.sent_not_recorded`, when SES took a message that had been marked `failed` before that
+  could be recorded, or that had already gone out under another SES id.
 - Metrics `sender.daily_usage`, `sender.daily_used` and `sender.daily_limit`, with an example alert at 80%.
 
 ### Fixed
@@ -57,6 +64,19 @@ Upgrading needs two migrations (`00027`, `00028`); see [Upgrading](docs/operatio
   than five minutes, right after SES refused it.
 - A leader that was frozen for longer than its lease no longer puts a message back that the new leader is sending, which
   sent it twice.
+- **A replica that froze or lost its network while it recorded a message as sent could stop the whole queue** five minutes
+  later, for as long as its connection lived: the leader waited for the locked row, and so did the next one. The record is
+  now one statement, the sweep and the sender pass by a message that someone holds, and every database call of the sender
+  has a time limit. This was also in earlier releases.
+- **A very long queue, or very much mail in the last 24 hours, no longer slows down every message.** The sender read the
+  whole queue and the whole day again for each one. Now it looks up only the message that is next, by application and
+  priority, and reads the day once. When a lookup is still too slow, the other priorities go on.
+- A message whose delivery event came before the sender had recorded it as sent now counts in the daily use.
+- When the database does not answer while a relayed message is recorded as sent, the mail server gets its `250` after 5
+  seconds at most, and the record is tried again for 5 minutes. Before, both waited without a limit.
+- The docs said that a message is never sent twice. OpenOutbox sends at least once: a call to SES that gets no answer
+  within 30 seconds, or during which the process was frozen, is tried again, and SES may get the message twice. The
+  behaviour did not change; see [Retries](docs/concepts/retries.md#at-least-once).
 - A replica that vanishes while it changes the shared sending state no longer blocks the others until its connection
   times out.
 
