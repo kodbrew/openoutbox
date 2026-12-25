@@ -13,6 +13,7 @@ import type {
   ReputationSnapshot,
   Role,
   Sending,
+  SendingLimit,
   Session,
   Setting,
   Suppression,
@@ -197,19 +198,46 @@ export const messageContent: MessageContent = {
   content_purged: false, addresses_reduced: false, event_details: [{ id: 9, type: 'failed', detail: LONG_ERROR, occurred_at: ago(48) }],
 }
 
-/**
- * Sending and limits: the only fixture of GET /sending. A field added to the answer (the rate and the daily limit, for
- * example) is added here, once.
- */
+const limit = (over: Partial<SendingLimit>): SendingLimit => ({
+  ses: null, ses_unlimited: false, manual: null, setting: null, applied: null, source: 'ses', capped: false, queue: null, relay: 0, read_at: ago(8),
+  failed_at: null, ...over,
+})
+
+/** Sending and limits, the only fixture of GET /sending: paused by hand, the relay is on, and both limits are set by hand. */
 export const sending = (over: Partial<Sending> = {}): Sending => ({
   state: 'manual', resume_at: ago(-40), warm_start: null, changed_at: ago(95), manual_by: 'alex.morgan@example.com',
-  manual_reason: `Bounces rose after an import of old addresses; see the incident notes (${LONG_WORD})`, rate_factor: 0.35, max_rate: 1400,
-  quota: {
-    account_daily: 25_000_000, from_ses: true, read_at: ago(8), margin: 0.05, app_daily: 23_250_000, relay_daily: 500_000, relay_share: 0.02,
-    app_sent_24h: 23_250_000, relay_sent_24h: 123_456, app_window_frees_at: ago(-75), relay_window_frees_at: null,
+  manual_reason: `Bounces rose after an import of old addresses; see the incident notes (${LONG_WORD})`,
+  ses_sender: true, relay_enabled: true, relay_daily: 500_000, rate_now: 0,
+  limits: {
+    revision: 7,
+    rate: limit({ ses: 1_400, manual: 1_250.25, setting: 9_999.99, applied: 1_250.25, source: 'manual', queue: 1_150.25, relay: 100 }),
+    daily: limit({ ses: 25_000_000, manual: 100_000_000, applied: 25_000_000, source: 'manual', capped: true, queue: 24_500_000, relay: 500_000, failed_at: ago(3) }),
   },
+  usage: { app_sent_24h: 24_500_000, relay_sent_24h: 123_456, app_window_frees_at: ago(-75), relay_window_frees_at: null },
   ...over,
 })
+/** The relay is off; the limits follow SES while the rate warms up. */
+export const warmingUp = () =>
+  sending({
+    state: 'warmup', warm_start: ago(30), resume_at: null, relay_enabled: false, rate_now: 490.5,
+    limits: {
+      revision: 8,
+      rate: limit({ ses: 1_400, applied: 1_400, queue: 1_400 }),
+      daily: limit({ ses_unlimited: true }),
+    },
+    usage: { app_sent_24h: 23_250_000, relay_sent_24h: 0, app_window_frees_at: null, relay_window_frees_at: null },
+  })
+/** A new server that never could read SES. */
+export const neverRead = () =>
+  sending({
+    state: 'normal', resume_at: null, manual_reason: '', relay_enabled: false, rate_now: 1,
+    limits: {
+      revision: 0,
+      rate: limit({ applied: 1, queue: 1, source: 'not_read', read_at: null, failed_at: ago(2) }),
+      daily: limit({ setting: 200, applied: 200, queue: 200, source: 'setting', read_at: null, failed_at: ago(2) }),
+    },
+    usage: { app_sent_24h: 0, relay_sent_24h: 0, app_window_frees_at: null, relay_window_frees_at: null },
+  })
 
 /** Volume for the time range the page asked for. */
 export const volume = (from: string, to: string, bucket: Volume['bucket']): Volume => {

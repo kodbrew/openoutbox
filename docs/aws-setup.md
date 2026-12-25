@@ -208,9 +208,10 @@ In the sandbox you can still test with the SES mailbox simulator (for example `s
 `bounce@simulator.amazonses.com`). OpenOutbox's test tokens really send only to the simulator and to the addresses in
 `OPENOUTBOX_TEST_ALLOW`.
 
-After production access is granted, note the account's sending rate and set `OPENOUTBOX_MAX_RATE` (recipients per
-second for queued mail) a little below it. OpenOutbox reads the 24-hour quota from SES itself every 15 minutes
-(`OPENOUTBOX_ACCOUNT_DAILY` is used only until the first read).
+There is nothing to set for the account's limits. OpenOutbox reads the sending rate and the 24-hour quota from SES
+every 15 minutes and uses them as they are, so a raised limit applies by itself. This needs the `ses:GetAccount`
+permission from step 4: without it, sending stays at 1 per second, unless you set `OPENOUTBOX_MAX_RATE`.
+See [SES limits](/concepts/ses-limits/).
 
 ## 3. Feedback events: configuration set, SNS and SQS
 
@@ -352,7 +353,7 @@ What each statement is for:
 | Statement | Calls | When it is needed |
 |---|---|---|
 | `SendFromOwnIdentities` | SES v2 `SendEmail` (raw MIME) | always, with `OPENOUTBOX_SENDER=ses` |
-| `ReadAccountQuota` | SES v2 `GetAccount` (24-hour quota) | always, with `OPENOUTBOX_SENDER=ses`; this action does not take a resource |
+| `ReadAccountQuota` | SES v2 `GetAccount` (sending rate and 24-hour quota) | always, with `OPENOUTBOX_SENDER=ses`; this action does not take a resource |
 | `ReadFeedbackQueue` | SQS `ReceiveMessage`, `DeleteMessage` | with `OPENOUTBOX_SQS_QUEUE_URL` |
 | `OptionalDomainAutomation` | SES v2 `GetEmailIdentity`, `CreateEmailIdentity`, `PutEmailIdentityMailFromAttributes` | the domain checks, with `OPENOUTBOX_SENDER=ses`. `GetEmailIdentity` is always used; the other two only when OpenOutbox creates an identity (option B, or a manual domain without one). Without them, domains whose identities you create yourself still work |
 
@@ -385,7 +386,7 @@ AWS_SHARED_CREDENTIALS_FILE=/run/openoutbox/aws_credentials
 AWS_EC2_METADATA_DISABLED=true            # when not running on AWS
 OPENOUTBOX_SES_CONFIG_SET=<CONFIG_SET_NAME>
 OPENOUTBOX_SQS_QUEUE_URL=https://sqs.<REGION>.amazonaws.com/<ACCOUNT_ID>/<QUEUE_NAME>
-OPENOUTBOX_MAX_RATE=12                    # below your SES sending rate
+# OPENOUTBOX_MAX_RATE=12                  # optional: stay below the account's own rate, which is read from SES
 ```
 
 `compose.yaml` in the repository shows the same settings. If outbound traffic goes through a proxy, set `HTTPS_PROXY`;

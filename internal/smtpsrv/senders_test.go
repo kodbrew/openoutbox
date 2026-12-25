@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/kodbrew/openoutbox/internal/store"
+	"github.com/kodbrew/openoutbox/internal/testdb"
 )
 
 func (e *env) otherApp() store.App { return store.App{Slug: "billing", Name: "Billing"} }
@@ -72,7 +73,7 @@ func TestSubmitDefaultFromName(t *testing.T) {
 		if got := e.submit(t, "noreply@example.org", plainMsg(c.header, "", "n"+string(rune('0'+i)))); got != "ok" {
 			t.Fatalf("%s: %s", c.header, got)
 		}
-		o, err := e.st.Claim(ctx, 1, e.auth.ID)
+		o, err := testdb.ClaimNext(ctx, e.st, 1, e.auth.ID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,7 +97,7 @@ func TestSubmitIgnoresADisallowedDefaultFrom(t *testing.T) {
 	if got := e.submit(t, "noreply@example.org", plainMsg("noreply@example.org", "", "g1")); got != "ok" {
 		t.Fatalf("own From: %s", got)
 	}
-	o, err := e.st.Claim(ctx, 1, e.auth.ID)
+	o, err := testdb.ClaimNext(ctx, e.st, 1, e.auth.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +191,7 @@ func TestReplyFieldsFollowTheReplyToPolicy(t *testing.T) {
 	if got := e.submit(t, "noreply@example.org", msg); got != "ok" {
 		t.Fatalf("submit: %s", got)
 	}
-	o, err := e.st.Claim(ctx, 1, e.auth.ID)
+	o, err := testdb.ClaimNext(ctx, e.st, 1, e.auth.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

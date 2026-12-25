@@ -143,6 +143,47 @@ Migrations `00021` to `00024` change nothing for existing applications until an 
 - **Test email.** Admins can send test emails from the panel (at most 5 per admin per hour). They are live mail and
   count against the application's limits and reputation like its own.
 
+### Upgrading to the release with the SES sending rate
+
+Migration `00027` adds the SES account's sending rate to the shared state, and `00028` the limits an admin sets by hand. Run `openoutbox migrate` first, as always:
+replicas of the release before keep working next to the new schema.
+
+- **The rate comes from SES.** Without `OPENOUTBOX_MAX_RATE`, the queue sent 12 recipients per second. Now queue and
+  relay together send at the account's own rate, which may be higher or lower.
+- **`OPENOUTBOX_MAX_RATE` covers the relay too, and never exceeds SES.** It was the queue's rate alone, with the relay's
+  2 per second on top. Now it is the total, and a value above the SES rate is lowered to it.
+- **`ses:GetAccount` is needed for the rate.** The documented policy has had it all along. Without the permission and
+  without `OPENOUTBOX_MAX_RATE`, sending stays at **1 per second**. With the setting, the configured value is used as it
+  is and the log has a warning. Until the new leader has read the account once, about 10 seconds after it starts to lead,
+  the same rules apply.
+- **Admins can set both limits by hand** under [Sending and limits](/concepts/ses-limits/#set-a-limit-by-hand). A manual
+  value goes before the environment and never above SES. Nothing is set by the upgrade.
+- **The daily limit is the SES quota as it is.** The 3% safety margin is gone.
+- **Without the SMTP relay nothing is set aside for it.** If `OPENOUTBOX_SMTP_LISTEN` is not set, the queue's daily share
+  grows by `OPENOUTBOX_RELAY_DAILY` (5000 by default). With the relay on, its share is now at most half of each limit.
+- **Bulk waits at 80%.** Once the queue has used 80% of its daily share, bulk mail waits, and critical and
+  transactional mail go on.
+- **`OPENOUTBOX_MAX_RATE=0` stops the start.** Before, a rate of 0 stopped the queue. The same goes for any value of 0 or
+  less, also of `OPENOUTBOX_ACCOUNT_DAILY`. Remove such a setting [in this order](#a-rate-or-daily-limit-of-0), or
+  waiting mail goes out. The check runs before `OPENOUTBOX_AUTO_MIGRATE` changes the database. A value that is not a
+  number is ignored as before, now with a warning.
+- **Messages larger than the daily limit wait.** A message to more recipients than the queue's whole daily share stays
+  queued until the limit is raised, and the others go on. Its page in the admin UI says why.
+- While replicas of both releases run, the old ones keep their own fixed rates. Keep the rolling update short, or set
+  `OPENOUTBOX_MAX_RATE` below the account's rate until it is done.
+
+#### A rate or daily limit of 0
+
+If `OPENOUTBOX_MAX_RATE` or `OPENOUTBOX_ACCOUNT_DAILY` is 0 or less, the server does not start. To remove the setting
+without releasing the mail that waits, use the new version's image in this order:
+
+1. `openoutbox migrate`
+2. `openoutbox admin pause -by <name> -reason <text>`. It works with the setting still in place.
+3. Remove the setting and start the server. Sending stays paused.
+4. When the mail may go out, resume in the admin UI or with `openoutbox admin resume -by <name> -reason <text>`.
+
+If nothing has to wait, remove the setting and start.
+
 ## Compatibility
 
 - `OPENOUTBOX_` variables are preferred. `KBMAIL_` ones are still read.

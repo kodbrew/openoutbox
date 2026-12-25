@@ -50,5 +50,11 @@ An application stopped by the [reputation gate](/concepts/reputation/) sends onl
 
 ## Bulk share
 
-Bulk mail may use at most 30% of the queue's [daily share](/concepts/ses-limits/#daily-quota) in a rolling 24 hours. Past that, bulk waits while the other
+Bulk mail may use at most 30% of the queue's [daily share](/concepts/ses-limits/#daily-limit) in a rolling 24 hours. Past that, bulk waits while the other
 classes keep going.
+
+Bulk also waits first when the day runs short: once the queue, all classes together, has used 80% of its daily share,
+no bulk goes out. Critical and transactional mail go on to the full share.
+
+In both cases bulk resumes by itself as the 24-hour window frees room, and starvation protection does not let it through
+earlier.

@@ -34,7 +34,7 @@ const refused = (page: Page) => page.getByText(f.LONG_WORD).last().waitFor()
 const domainsOfApp: TableSpec = { columns: ['Domain', 'Status', 'DNS', ''], state: 'Status' }
 const appsTable: TableSpec = { columns: ['Application', 'Reputation (24 h)', 'Senders', 'Limits (hour / day)', 'Priority'], state: 'Reputation (24 h)' }
 const volumeTable: TableSpec = { columns: ['Application', 'Messages', 'Recipients', 'Bounced, complained or failed'] }
-const sendingData = { tables: [volumeTable], shows: ['25,000,000'] }
+const sendingData = { tables: [volumeTable], shows: ['25,000,000', 'of this is kept for the SMTP relay'] }
 
 /**
  * Every route of the panel (src/router.tsx) and what to look at on it. routes.spec.ts fails when a route is missing here.
@@ -286,6 +286,12 @@ export const pages: Record<string, Record<string, View>> = {
         ),
       },
     },
+    'waiting for the daily limit': {
+      path: `/messages/${f.messages[0].id}`,
+      heading: 'Message',
+      shows: ['Waiting for the daily limit', 'the queue may send to 20 in 24 hours'],
+      over: { 'GET /messages/:id': () => ({ message: { ...f.messages[0], status: 'queued', daily_share: 20 } }) },
+    },
     'detail for a viewer': { path: `/messages/${f.messages[0].id}`, heading: 'Message', role: 'viewer', shows: [f.LONG_ADDRESS, 'delivery_delay'] },
   },
   '/reputation': {
@@ -336,6 +342,42 @@ export const pages: Record<string, Record<string, View>> = {
           await inDialog(p, 'Resume sending')
           await refused(p)
         },
+        'limit per second': (p) => button(p, 'Change the limit per second'),
+        'limit per second, refused': async (p) => {
+          await button(p, 'Change the limit per second')
+          await p.getByLabel('Recipients per second').fill('5000')
+          await p.getByText('Above the SES limit', { exact: true }).waitFor()
+          await inDialog(p, 'Save')
+          await refused(p)
+        },
+        'limit per second, not clear': async (p) => {
+          await button(p, 'Change the limit per second')
+          await p.getByLabel('Recipients per second').fill('1,500')
+          await inDialog(p, 'Save')
+          await p.getByText('This can be read in two ways').waitFor()
+        },
+        'limit per second, changed meanwhile': async (p) => {
+          await p.route('**/admin/api/sending/limits/rate', (r) => r.fulfill({ status: 409, json: { error: { code: 'concurrent_change', message: 'changed' } } }))
+          await button(p, 'Change the limit per second')
+          await inDialog(p, 'Save')
+          await p.getByText('Someone changed the limits meanwhile').waitFor()
+        },
+        'limit per second, automatic': async (p) => {
+          await button(p, 'Change the limit per second')
+          await p.getByRole('radio', { name: /^Automatic/ }).click()
+        },
+        'daily limit, small and refused': async (p) => {
+          await button(p, 'Change the limit per 24 hours')
+          await p.getByLabel('Recipients per rolling 24 hours').fill('60')
+          await p.getByText('Small for large messages').waitFor()
+          await inDialog(p, 'Save')
+          await refused(p)
+        },
+        'back to automatic, refused': async (p) => {
+          await button(p, 'Back to automatic')
+          await inDialog(p, 'Back to automatic')
+          await refused(p)
+        },
         'application list': (p) => list(p, 'Application'),
         'last 90 days': async (p) => {
           await list(p, 'Time range')
@@ -346,9 +388,17 @@ export const pages: Record<string, Record<string, View>> = {
     running: {
       path: '/sending',
       heading: 'Sending and limits',
-      ...sendingData,
-      over: { 'GET /sending': () => f.sending({ state: 'warmup', warm_start: '2026-01-15T09:50:00Z', resume_at: null }) },
-      steps: { pause: (p) => button(p, 'Pause all sending') },
+      tables: [volumeTable],
+      shows: ['The SES limit, as it is.', 'SES sets no daily limit for this account.', '490.5 / s'],
+      over: { 'GET /sending': f.warmingUp },
+      steps: {
+        pause: (p) => button(p, 'Pause all sending'),
+        'daily limit by hand': async (p) => {
+          await button(p, 'Change the limit per 24 hours')
+          await p.getByRole('radio', { name: 'Manual' }).click()
+          await p.getByLabel('Recipients per rolling 24 hours').fill('60')
+        },
+      },
     },
     'for a viewer': {
       path: '/sending',

@@ -53,7 +53,7 @@ const reads: Record<string, { long: Answer; empty: Answer }> = {
   'GET /feedback/summary': { long: () => f.feedbackSummary, empty: () => ({ days: 30, domains: [] }) },
   'GET /feedback/events': { long: () => ({ events: f.feedbackEvents }), empty: () => ({ events: [] }) },
   'POST /suppressions/search': { long: () => ({ suppressions: f.suppressions, total: 123_456 }), empty: () => ({ suppressions: [], total: 0 }) },
-  'GET /sending': { long: () => f.sending(), empty: () => f.sending({ state: 'normal', resume_at: null, manual_reason: '' }) },
+  'GET /sending': { long: () => f.sending(), empty: () => f.neverRead() },
   'GET /stats/volume': {
     long: ({ query: q }) => f.volume(q.get('from')!, q.get('to')!, q.get('bucket') as 'hour' | 'day'),
     empty: ({ query: q }) => ({ from: q.get('from'), to: q.get('to'), bucket: q.get('bucket'), rows: [] }),
@@ -69,7 +69,7 @@ const writes = [
   'DELETE /apps/:slug/rules/:rule', 'POST /apps/:slug/reserved', 'DELETE /apps/:slug/reserved/:address', 'POST /apps/:slug/reputation/reset',
   'POST /apps/:slug/test-send', 'PUT /domains/:domain/status', 'PUT /domains/:domain/purpose', 'PUT /domains/:domain/mail-from',
   'POST /domains/:domain/mail-from/retry', 'POST /domains/:domain/dns/check', 'POST /tokens', 'POST /tokens/:id/revoke',
-  'POST /messages/:id/content', 'POST /suppressions/remove', 'POST /sending/pause', 'POST /sending/resume', 'PATCH /settings', 'POST /users',
+  'POST /messages/:id/content', 'POST /suppressions/remove', 'POST /sending/pause', 'POST /sending/resume', 'PUT /sending/limits/:kind', 'PATCH /settings', 'POST /users',
   'PATCH /users/:id', 'POST /users/:id/password-link',
 ]
 

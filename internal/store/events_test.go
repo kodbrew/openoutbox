@@ -7,6 +7,7 @@ import (
 
 	"github.com/kodbrew/openoutbox/internal/sesevents"
 	"github.com/kodbrew/openoutbox/internal/store"
+	"github.com/kodbrew/openoutbox/internal/testdb"
 )
 
 // sent queues and sends one message to rcpt and returns its id.
@@ -17,11 +18,11 @@ func sent(t *testing.T, f fixture, key, rcpt string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, err := f.s.Claim(ctx, 2, f.app.ID)
+	o, err := testdb.ClaimNext(ctx, f.s, 2, f.app.ID)
 	if err != nil || o.ID != e.ID {
 		t.Fatalf("claim %v %v", o.ID, err)
 	}
-	if err := f.s.MarkSent(ctx, o.ID, "ses-"+key); err != nil {
+	if err := f.s.MarkSent(ctx, o.ID, o.ClaimID, "ses-"+key); err != nil {
 		t.Fatal(err)
 	}
 	return e.ID.String()
@@ -138,14 +139,14 @@ func TestReputationStop(t *testing.T) {
 	_, _ = f.s.Enqueue(ctx, msg(f, "held", 2, "new@example.com"))
 	crit := msg(f, "crit", 1, "new2@example.com")
 	_, _ = f.s.Enqueue(ctx, crit)
-	heads, _ := f.s.Heads(ctx)
+	heads, _ := f.s.Heads(ctx, store.AnySize)
 	if len(heads) != 1 || heads[0].Priority != 1 {
 		t.Fatalf("heads while paused = %+v", heads)
 	}
 	if err := f.s.ResetReputation(ctx, "acme"); err != nil {
 		t.Fatal(err)
 	}
-	if heads, _ := f.s.Heads(ctx); len(heads) != 2 {
+	if heads, _ := f.s.Heads(ctx, store.AnySize); len(heads) != 2 {
 		t.Fatalf("heads after reset = %+v", heads)
 	}
 }
@@ -206,7 +207,7 @@ func TestReputationRecoversByItself(t *testing.T) {
 	if _, _, resumed, err := f.s.Reputation(ctx, pol); err != nil || len(resumed) != 1 || resumed[0] != "acme" {
 		t.Fatalf("not resumed: %v %v", resumed, err)
 	}
-	if heads, _ := f.s.Heads(ctx); len(heads) != 0 { // nothing queued; just make sure the app is open again
+	if heads, _ := f.s.Heads(ctx, store.AnySize); len(heads) != 0 { // nothing queued; just make sure the app is open again
 		t.Fatalf("heads = %+v", heads)
 	}
 	var paused bool

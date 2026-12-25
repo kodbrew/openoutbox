@@ -78,7 +78,7 @@ func Bool(suffix string, def bool) (bool, error) {
 
 // Int returns the value of suffix as an integer, or def when it is unset or not a number.
 func Int(suffix string, def int) int {
-	if v, err := strconv.Atoi(Get(suffix)); err == nil {
+	if v, err := strconv.Atoi(strings.TrimSpace(Get(suffix))); err == nil {
 		return v
 	}
 	return def
@@ -86,7 +86,7 @@ func Int(suffix string, def int) int {
 
 // Float returns the value of suffix as a number, or def when it is unset or not a number.
 func Float(suffix string, def float64) float64 {
-	if v, err := strconv.ParseFloat(Get(suffix), 64); err == nil {
+	if v, err := strconv.ParseFloat(strings.TrimSpace(Get(suffix)), 64); err == nil {
 		return v
 	}
 	return def

@@ -34,6 +34,7 @@ openoutbox serve | migrate | healthcheck | user password-link [flags] | admin <c
 | `admin reputation-reset` | `-app` | Lifts a reputation stop. |
 | `admin pause` | `-by` `-reason` | Stops all sending, queue and relay, on every replica. |
 | `admin resume` | `-by` `-reason` | Resumes sending with a warm-up. |
+| `admin limit-set` | `-limit` (`rate` or `daily`) `-value` (a number, or `auto`) `-by` | Sets a [sending limit](/concepts/ses-limits/#set-a-limit-by-hand) by hand, or goes back to the automatic one. Says so when the value is above the SES limit. Audited. |
 
 ## Admin UI users
 

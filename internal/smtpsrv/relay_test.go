@@ -18,14 +18,19 @@ import (
 
 // fakeSES records what the relay hands to SES; next, when set, is returned once instead of a message id.
 type fakeSES struct {
-	mu   sync.Mutex
-	sent []ses.Raw
-	next error
+	mu     sync.Mutex
+	sent   []ses.Raw
+	next   error
+	during func() // called once, inside the next call
 }
 
 func (f *fakeSES) Send(_ context.Context, m ses.Raw) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.during != nil {
+		f.during()
+		f.during = nil
+	}
 	if err := f.next; err != nil {
 		f.next = nil
 		return "", err
@@ -120,11 +125,11 @@ func TestRelaySendsTheMessageUnchanged(t *testing.T) {
 	}
 	// Nothing is queued: the relay sent it during the transaction. Both recipients count against the daily quota.
 	ctx := context.Background()
-	if heads, err := e.st.Heads(ctx); err != nil || len(heads) != 0 {
+	if heads, err := e.st.Heads(ctx, store.AnySize); err != nil || len(heads) != 0 {
 		t.Errorf("heads = %v, %v", heads, err)
 	}
-	if n, _, err := e.st.SentInWindow(ctx, time.Now()); err != nil || n != 2 {
-		t.Errorf("sent in window = %d, %v", n, err)
+	if u, err := e.st.SentUsage(ctx, time.Now()); err != nil || u.Relay != 2 {
+		t.Errorf("sent in window = %+v, %v", u, err)
 	}
 
 	// An SMTP retry of the same transaction (the 250 was lost) is not sent twice.
@@ -208,8 +213,8 @@ func TestRelayAnswersWithSESOutcome(t *testing.T) {
 	if err := relayDeliver(t, e, id, secret, "ada@example.org", []string{"ali@example.com"}, msg); code(err) != "451" {
 		t.Fatalf("throttled = %v, want 451", err)
 	}
-	if n, _, _ := e.st.SentInWindow(ctx, time.Now()); n != 0 {
-		t.Errorf("a deferred message counts: %d", n)
+	if u, _ := e.st.SentUsage(ctx, time.Now()); u.Total() != 0 {
+		t.Errorf("a deferred message counts: %+v", u)
 	}
 	// The mail server retries the same transaction: the deferred attempt left nothing behind, so it is sent now.
 	if err := relayDeliver(t, e, id, secret, "ada@example.org", []string{"ali@example.com"}, msg); err != nil {
@@ -264,7 +269,9 @@ func TestRelayOriginatorHeaders(t *testing.T) {
 
 func TestRelayTakesItsRateShare(t *testing.T) {
 	e := newEnv(t)
-	e.api.RelayRate = 2 // recipients per second, shared by every replica through the database
+	// Two recipients per second, shared by every replica through the database.
+	withControl(e, 5000)
+	e.api.Control.Settings.RelayRate = 2
 	id, secret := relayToken(t, e)
 	rcpts := []string{"a@example.com", "b@example.com", "c@example.com", "d@example.com", "e@example.com"}
 	// The bucket fills within a second of the migration; wait for the first send to pass.

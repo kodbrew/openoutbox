@@ -1,7 +1,7 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { Eye, EyeOff, Inbox, Paperclip, Search, ShieldCheck } from 'lucide-react'
+import { Eye, EyeOff, Inbox, Paperclip, Search, ShieldCheck, TriangleAlert } from 'lucide-react'
 import { ApiError, get, post, seg } from '@/lib/api'
 import { useIsAdmin } from '@/lib/session'
 import { useApps } from '@/lib/queries'
@@ -272,6 +272,7 @@ export function MessagePage() {
         <ErrorNote error={q.error instanceof ApiError && q.error.status === 404 ? 'There is no message with this id (it may be past its retention period).' : q.error} />
       ) : (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+          {m && <DailyLimitNote m={m} />}
           <Panel>
             <PanelHeader title="Details" />
             {m ? (
@@ -366,6 +367,17 @@ export function MessagePage() {
         </div>
       )}
     </>
+  )
+}
+
+/** Why a message with more recipients than the queue's daily share stays queued; nothing for any other message. */
+export function DailyLimitNote({ m }: { m: Message }) {
+  if (m.daily_share === undefined) return null
+  return (
+    <Note className="lg:col-span-2" tone="amber" icon={<TriangleAlert />} title="Waiting for the daily limit">
+      This message goes to {m.recipient_count} recipients, and the queue may send to {number(m.daily_share)} in 24 hours. It stays queued and goes out once the
+      limit is high enough.
+    </Note>
   )
 }
 

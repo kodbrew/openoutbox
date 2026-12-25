@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
@@ -66,8 +67,8 @@ func TestPollAppliesAndDeletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, _ := st.Claim(ctx, 2, app.ID)
-	_ = st.MarkSent(ctx, o.ID, "ses-1")
+	o, _ := testdb.ClaimNext(ctx, st, 2, app.ID)
+	_ = st.MarkSent(ctx, o.ID, o.ClaimID, "ses-1")
 
 	bounce := `{"eventType":"Bounce","bounce":{"bounceType":"Permanent","bounceSubType":"General","bouncedRecipients":[{"emailAddress":"kotu@example.com"}]},
 "mail":{"messageId":"ses-1","tags":{"kbmail_message":["` + e.ID.String() + `"]}}}`
@@ -127,8 +128,8 @@ func TestDeliveryLoggedAtInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o, _ := st.Claim(ctx, 2, app.ID)
-	_ = st.MarkSent(ctx, o.ID, "ses-2")
+	o, _ := testdb.ClaimNext(ctx, st, 2, app.ID)
+	_ = st.MarkSent(ctx, o.ID, o.ClaimID, "ses-2")
 	tags := `"mail":{"messageId":"ses-2","tags":{"kbmail_message":["` + e.ID.String() + `"]}}`
 	q := &fakeSQS{queue: []types.Message{
 		{Body: snsBody(t, "d1", `{"eventType":"Delivery","delivery":{"recipients":["iyi@example.com"]},`+tags+`}`), ReceiptHandle: aws.String("r1")},
@@ -161,6 +162,18 @@ func (d *dsnSender) Send(_ context.Context, m ses.Raw) (string, error) {
 	return "ses-dsn", nil
 }
 
+type lockedBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
 // A bounce of relay mail from a DSN domain sends one report to the human sender; app mail, another sender domain and a
 // redelivered event send none.
 func TestRelayBounceSendsOneDSN(t *testing.T) {
@@ -176,12 +189,15 @@ func TestRelayBounceSendsOneDSN(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		claim := e.ID // a relay row's claim is its own id
 		if !relay {
-			if o, err := st.Claim(ctx, 1, app.ID); err != nil || o.ID != e.ID {
+			o, err := testdb.ClaimNext(ctx, st, 1, app.ID)
+			if err != nil || o.ID != e.ID {
 				t.Fatalf("claim %v %v", o.ID, err)
 			}
+			claim = o.ClaimID
 		}
-		if err := st.MarkSent(ctx, e.ID, "ses-"+key); err != nil {
+		if err := st.MarkSent(ctx, e.ID, claim, "ses-"+key); err != nil {
 			t.Fatal(err)
 		}
 		return e.ID.String()
@@ -201,12 +217,18 @@ func TestRelayBounceSendsOneDSN(t *testing.T) {
 		{Body: snsBody(t, "b3", ev(appQ, "a1")), ReceiptHandle: aws.String("h4")},
 	}}
 	ds := &dsnSender{}
-	var log bytes.Buffer
+	var log lockedBuf
 	lg := slog.New(slog.NewJSONHandler(&log, nil))
 	c := &feedback.Consumer{SQS: q, QueueURL: "u", Store: st, WaitSeconds: -1, Log: lg,
 		DSN: &dsn.Notifier{Sender: ds, Domains: map[string]bool{"globex.example": true}, Log: lg}}
 	if n, err := c.Poll(ctx); err != nil || n != 3 {
 		t.Fatalf("applied %d, %v", n, err)
+	}
+	for range 100 { // reports go out in the background
+		if strings.Contains(log.String(), `"event":"relay.dsn_sent"`) {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	if len(ds.sent) != 1 || ds.sent[0].To[0] != "ayse@globex.example" || ds.sent[0].From != "mailer-daemon@globex.example" ||
 		!bytes.Contains(ds.sent[0].Data, []byte("Final-Recipient: rfc822; yok@example.com")) {

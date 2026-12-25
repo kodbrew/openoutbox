@@ -124,7 +124,8 @@ func (c *Consumer) Poll(ctx context.Context) (int, error) {
 			// The event is applied and deleted first: a failed report is logged (relay.dsn_failed) and not retried by
 			// redelivery, so a store or SQS problem can never send the same report twice.
 			if ev.Type == sesevents.Bounce && res.Relay && c.DSN.Wants(res.From) {
-				_ = c.DSN.Notify(ctx, ev, res.From, res.App)
+				// It may wait long for room in the sending limits: the events behind it do not wait with it.
+				obs.Go(ctx, "bounce-report", func(ctx context.Context) { _ = c.DSN.Notify(ctx, ev, res.From, res.App) })
 			}
 		case sesevents.Delivery:
 			// Info, so an application can see its delivery in the logs (one line per delivered message).

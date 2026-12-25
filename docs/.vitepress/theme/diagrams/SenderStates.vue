@@ -25,7 +25,7 @@ const rows: [string, string, string][] = [
       <ul>
         <li>normal sends at the maximum rate. When SES throttles (or reports the account paused), it goes to paused.</li>
         <li>paused sends nothing until the cooldown ends: 60 seconds the first time, doubled by each throttle during a pause or warm-up, up to 15 minutes. Then it goes to warmup.</li>
-        <li>warmup starts at 1 recipient per second and doubles every 30 seconds. When it reaches the maximum rate it goes to normal; a throttle sends it back to paused.</li>
+        <li>warmup starts at 1 recipient per second and doubles every 30 seconds. When it reaches the maximum rate (after 30 seconds at the earliest) it goes to normal; a throttle sends it back to paused.</li>
         <li>When the daily quota is used up, normal goes to paused_quota. When the rolling 24-hour window frees room, it goes straight back to normal, without a warm-up.</li>
         <li>An operator's admin pause moves any state to manual. Only admin resume ends it, and sending restarts with a warm-up.</li>
       </ul>

@@ -43,20 +43,20 @@ func TestSetControlKeepsTheLocalQuotaPause(t *testing.T) {
 	}
 }
 
-func TestRateFactor(t *testing.T) {
+func TestRateAt(t *testing.T) {
 	for name, tc := range map[string]struct {
 		c    Control
 		want float64
 	}{
-		"normal":       {Control{State: Normal}, 1},
+		"normal":       {Control{State: Normal}, 12},
 		"manual":       {Control{State: Manual}, 0},
 		"paused":       {Control{State: Paused, ResumeAt: t0.Add(time.Minute)}, 0},
-		"pause ended":  {Control{State: Paused, ResumeAt: t0.Add(-time.Second)}, 1.0 / 12},
-		"warmup x4":    {Control{State: Warmup, WarmStart: t0.Add(-61 * time.Second)}, 4.0 / 12},
+		"pause ended":  {Control{State: Paused, ResumeAt: t0.Add(-time.Second)}, 1},
+		"warmup x4":    {Control{State: Warmup, WarmStart: t0.Add(-61 * time.Second)}, 4},
 		"quota paused": {Control{State: PausedQuota, ResumeAt: t0.Add(time.Hour)}, 0},
 	} {
-		if got := RateFactor(cfg(), tc.c, t0); got != tc.want {
-			t.Errorf("%s: factor = %v, want %v", name, got, tc.want)
+		if got := RateAt(cfg(), tc.c, t0); got != tc.want {
+			t.Errorf("%s: rate = %v, want %v", name, got, tc.want)
 		}
 	}
 }

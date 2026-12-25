@@ -11,6 +11,7 @@ import { PageHeader } from '@/components/shell'
 import { Table, Td, Th, Tr } from '@/components/table'
 import { SendStateBadge, sendStateLabel } from '@/components/status'
 import { UsageBar } from '@/components/meter'
+import { SendingLimits } from '@/components/sending-rate'
 import { VolumeChart, bucketize, groups } from '@/components/volume-chart'
 import { Confirm } from '@/components/confirm'
 import { Button } from '@/components/ui/button'
@@ -78,12 +79,6 @@ function SendingState() {
           )}
           <dl className="grid grid-cols-2 gap-4 text-[13.5px] sm:grid-cols-4">
             <div>
-              <dt className="text-xs text-muted">Rate now</dt>
-              <dd className="tabular">
-                {number(Math.round(s.max_rate * s.rate_factor * 10) / 10)} / s <span className="text-muted">of {number(s.max_rate)}</span>
-              </dd>
-            </div>
-            <div>
               <dt className="text-xs text-muted">Since</dt>
               <dd>{dateTime(s.changed_at)}</dd>
             </div>
@@ -135,51 +130,48 @@ function SendingState() {
   )
 }
 
+/** The two limits, below the sending state (which shows a load error). */
+function Limits() {
+  const s = useSending().data
+  return s ? <SendingLimits s={s} /> : null
+}
+
 function Quota() {
   const q = useSending()
   const s = q.data
   return (
     <Panel>
-      <PanelHeader
-        title="SES quota, rolling 24 hours"
-        description={
-          s
-            ? s.quota.from_ses
-              ? `Read from SES ${relative(s.quota.read_at)}.`
-              : 'Not read from SES yet: the configured fallback is used.'
-            : undefined
-        }
-      />
+      <PanelHeader title="Use of the daily limit" description="Recipients handed to SES in the last 24 hours." />
       {!s ? (
         <div className="p-4">
           <Skeleton className="h-28" />
         </div>
       ) : (
         <div className="space-y-4 px-4 py-4 text-[13.5px]">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <span className="text-muted">Account quota</span>
-            <span className="text-[18px] font-semibold tabular">{number(s.quota.account_daily)}</span>
-          </div>
           {(
             [
-              ['API and SMTP submission', s.quota.app_sent_24h, s.quota.app_daily, s.quota.app_window_frees_at],
-              ['SMTP relay', s.quota.relay_sent_24h, s.quota.relay_daily, s.quota.relay_window_frees_at],
+              ['API and SMTP submission', s.usage.app_sent_24h, s.limits.daily.queue, s.usage.app_window_frees_at],
+              ['SMTP relay', s.usage.relay_sent_24h, s.limits.daily.relay, s.usage.relay_window_frees_at],
             ] as const
-          ).map(([label, used, of, frees]) => (
-            <div key={label}>
-              <div className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
-                <span>{label}</span>
-                <span className="tabular text-ink-2">
-                  {number(used)} <span className="text-muted">of {number(of)} · {percent(of > 0 ? used / of : 0)}</span>
-                </span>
+          )
+            .filter(([label]) => label !== 'SMTP relay' || s.relay_enabled || s.usage.relay_sent_24h > 0)
+            .map(([label, used, of, frees]) => (
+              <div key={label}>
+                <div className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
+                  <span>{label}</span>
+                  <span className="tabular text-ink-2">
+                    {number(used)}{' '}
+                    <span className="text-muted">
+                      {of === null ? 'of no limit' : `of ${number(of)} · ${percent(of > 0 ? used / of : 0)}`}
+                    </span>
+                  </span>
+                </div>
+                {of !== null && <UsageBar used={used} of={of} label={`${label}: ${number(used)} of ${number(of)}`} />}
+                {frees && of !== null && used >= of && <p className="mt-1 text-[12.5px] text-amber">Frees up {relative(frees)}</p>}
               </div>
-              <UsageBar used={used} of={of} label={`${label}: ${number(used)} of ${number(of)}`} />
-              {frees && used >= of && <p className="mt-1 text-[12.5px] text-amber">Frees up {relative(frees)}</p>}
-            </div>
-          ))}
+            ))}
           <p className="text-[12.5px] text-muted">
-            The relay has a fixed daily share of {number(s.quota.relay_daily)} recipients (OPENOUTBOX_RELAY_DAILY). API and SMTP
-            submission get the account quota less that share and a {percent(s.quota.margin)} safety margin.
+            Bulk mail may use 30% of the first share, and waits once 80% of it is used. The rest is kept for critical and transactional mail.
           </p>
         </div>
       )}
@@ -329,10 +321,11 @@ function VolumePanel() {
 export function SendingPage() {
   return (
     <>
-      <PageHeader title="Sending and limits" description="The shared sending state, the SES quota, and how much mail went out." />
+      <PageHeader title="Sending and limits" description="The shared sending state, the SES limits, and how much mail went out." />
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         <SendingState />
         <Quota />
+        <Limits />
         <VolumePanel />
       </div>
       <p className="mt-4 flex items-center gap-1.5 text-[12.5px] text-muted">
