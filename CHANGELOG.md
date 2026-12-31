@@ -9,6 +9,11 @@ has its own tag and may be released on its own; see [Releasing](docs/development
 
 ## [Unreleased]
 
+### Security
+
+- The image is built with Go 1.27.5, which fixes vulnerabilities in the standard library, among them excessive memory and
+  CPU use in `net/http`, `mime/multipart` and `encoding/json`. The Go dependencies are updated as well.
+
 ## [0.3.0] - 2026-12-25
 
 Server: the sending rate and the daily limit come from the SES account, and admins can set both by hand; a replica that

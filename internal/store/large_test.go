@@ -192,6 +192,7 @@ func TestSenderReadsLittle(t *testing.T) {
 	}
 	var id uuid.UUID
 	for _, statistics := range []bool{false, true} {
+		id = uuid.Nil // the message of the round before is claimed already
 		if statistics {
 			if _, err := pool.Exec(ctx, `ANALYZE`); err != nil {
 				t.Fatal(err)
