@@ -9,6 +9,23 @@ has its own tag and may be released on its own; see [Releasing](docs/development
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-31
+
+Server only: the 0.3.0 server built with a newer Go. No migrations and no changed settings. The SDKs do not change.
+
+### Security
+
+- The image is built with Go 1.27.5 instead of 1.27.4, which fixes six vulnerabilities in the standard library:
+  [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037), [GO-2026-7038](https://pkg.go.dev/vuln/GO-2026-7038),
+  [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039), [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049),
+  [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051) and [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052).
+  They are in `net/http`, `net/http/httputil`, `mime/multipart` and `encoding/json`; most let crafted input use too much
+  memory or CPU.
+
+### Changed
+
+- The AWS SDK for Go and the panel's build image (Node 26.15.1) are updated.
+
 ## [0.3.0] - 2026-12-25
 
 Server: the sending rate and the daily limit come from the SES account, and admins can set both by hand; a replica that
@@ -437,7 +454,8 @@ relay, per-application sender rules, limits and reputation stops, feedback throu
 retention, and OpenTelemetry. Image `ghcr.io/kodbrew/openoutbox:0.1.0`, multi-platform, signed with cosign, with an
 SBOM and a provenance attestation.
 
-[Unreleased]: https://github.com/kodbrew/openoutbox/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/kodbrew/openoutbox/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/kodbrew/openoutbox/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/kodbrew/openoutbox/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/kodbrew/openoutbox/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/kodbrew/openoutbox/compare/v0.2.1...v0.2.2
